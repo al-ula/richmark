@@ -2207,3 +2207,396 @@ fn builtin_ratex_backend_renders_resvg_safe_svg_and_metrics() {
             .is_err()
     );
 }
+
+#[test]
+fn paragraph_navigation_targets_only_paragraph_blocks() {
+    use gpui_rich::model::{NavigationTarget, navigate_target};
+
+    let mut document = Document::new();
+    let heading_1 = document.add_heading(1, InlineContent::plain("Title"));
+    let para_1 = document.add_paragraph(InlineContent::plain("First"), BlockStyle::default());
+    let list_id = document.alloc_list_id();
+    let list_item = document.add_list_item(
+        list_id,
+        ListKind::Bullet,
+        0,
+        None,
+        InlineContent::plain("Bullet"),
+    );
+    let code_block =
+        document.add_code_block(Some("rust".into()), InlineContent::plain("fn main() {}"));
+    let para_2 = document.add_paragraph(InlineContent::plain("Second"), BlockStyle::default());
+    let folded_heading = document.add_heading(2, InlineContent::plain("Folded"));
+    let _hidden_para =
+        document.add_paragraph(InlineContent::plain("Hidden"), BlockStyle::default());
+    let para_3 = document.add_heading(1, InlineContent::plain("Next Section"));
+    let para_4 = document.add_paragraph(InlineContent::plain("Last"), BlockStyle::default());
+    document.toggle_heading_collapsed(folded_heading);
+
+    // Starting from None resolves the first/last visible paragraph strictly.
+    assert_eq!(
+        navigate_target(&document, &NavigationTarget::NextParagraph, None)
+            .and_then(|pos| pos.leaf_block_id()),
+        Some(para_1)
+    );
+    assert_eq!(
+        navigate_target(&document, &NavigationTarget::PreviousParagraph, None)
+            .and_then(|pos| pos.leaf_block_id()),
+        Some(para_4)
+    );
+
+    // Stepping forward from heading, para_1, list_item, code_block, and para_2 skips non-paragraphs and folded paragraphs.
+    let from_heading = document.doc_pos_for_block(heading_1, 0).unwrap();
+    assert_eq!(
+        navigate_target(
+            &document,
+            &NavigationTarget::NextParagraph,
+            Some(&from_heading)
+        )
+        .and_then(|pos| pos.leaf_block_id()),
+        Some(para_1)
+    );
+    let from_para_1 = document.doc_pos_for_block(para_1, 0).unwrap();
+    assert_eq!(
+        navigate_target(
+            &document,
+            &NavigationTarget::NextParagraph,
+            Some(&from_para_1)
+        )
+        .and_then(|pos| pos.leaf_block_id()),
+        Some(para_2)
+    );
+    let from_list = document.doc_pos_for_block(list_item, 0).unwrap();
+    assert_eq!(
+        navigate_target(
+            &document,
+            &NavigationTarget::PreviousParagraph,
+            Some(&from_list)
+        )
+        .and_then(|pos| pos.leaf_block_id()),
+        Some(para_1)
+    );
+    let from_code = document.doc_pos_for_block(code_block, 0).unwrap();
+    assert_eq!(
+        navigate_target(
+            &document,
+            &NavigationTarget::NextParagraph,
+            Some(&from_code)
+        )
+        .and_then(|pos| pos.leaf_block_id()),
+        Some(para_2)
+    );
+    let from_para_2 = document.doc_pos_for_block(para_2, 0).unwrap();
+    assert_eq!(
+        navigate_target(
+            &document,
+            &NavigationTarget::NextParagraph,
+            Some(&from_para_2)
+        )
+        .and_then(|pos| pos.leaf_block_id()),
+        Some(para_4)
+    );
+    let from_section = document.doc_pos_for_block(para_3, 0).unwrap();
+    assert_eq!(
+        navigate_target(
+            &document,
+            &NavigationTarget::PreviousParagraph,
+            Some(&from_section)
+        )
+        .and_then(|pos| pos.leaf_block_id()),
+        Some(para_2)
+    );
+    let from_para_4 = document.doc_pos_for_block(para_4, 0).unwrap();
+    assert_eq!(
+        navigate_target(
+            &document,
+            &NavigationTarget::NextParagraph,
+            Some(&from_para_4)
+        ),
+        None
+    );
+}
+
+#[test]
+fn history_savepoint_tracks_clean_and_dirty_across_undo_redo_coalescing_and_branching() {
+    use gpui_rich::model::HistoryInstant;
+    use std::time::Duration;
+
+    let mut document = Document::new();
+    let block_id = document.add_paragraph(InlineContent::empty(), BlockStyle::default());
+    let mut history = History::default().with_coalesce_window(Duration::from_millis(500));
+    let initial = history.savepoint();
+    assert!(history.is_at_savepoint(initial));
+    assert!(!history.is_dirty_since(initial));
+
+    let t0 = HistoryInstant::now();
+    let apply_insert = |doc: &mut Document, offset: usize, text: &str| {
+        doc.apply(Transaction::new(vec![Step::InsertText {
+            block_id,
+            offset,
+            text: text.to_owned(),
+            style: None,
+        }]))
+    };
+
+    // Typing burst: save mid-burst with immutable savepoint(), then coalesce another char.
+    let first = apply_insert(&mut document, 0, "a");
+    history.push_inverse_grouped_at(first.inverse, HistoryMergeGroup::Typing { block_id }, t0);
+    let mid_burst = history.savepoint();
+    assert!(history.is_at_savepoint(mid_burst));
+    assert!(history.is_dirty_since(initial));
+
+    let second = apply_insert(&mut document, 1, "b");
+    history.push_inverse_grouped_at(
+        second.inverse,
+        HistoryMergeGroup::Typing { block_id },
+        t0 + Duration::from_millis(100),
+    );
+    assert_eq!(history.undo_len(), 1);
+    assert!(history.is_dirty_since(mid_burst));
+
+    // Undoing the coalesced burst returns to initial (not mid_burst).
+    history.undo(&mut document).unwrap();
+    assert!(history.is_at_savepoint(initial));
+    assert!(history.is_dirty_since(mid_burst));
+
+    // Redoing restores the coalesced state ("ab"), then mark_saved breaks coalescing.
+    history.redo(&mut document).unwrap();
+    let saved_ab = history.mark_saved();
+    assert!(history.is_at_savepoint(saved_ab));
+
+    let third = apply_insert(&mut document, 2, "c");
+    history.push_inverse_grouped_at(
+        third.inverse,
+        HistoryMergeGroup::Typing { block_id },
+        t0 + Duration::from_millis(150),
+    );
+    assert_eq!(history.undo_len(), 2);
+    assert!(history.is_dirty_since(saved_ab));
+    let saved_abc = history.savepoint();
+
+    // Undo back to saved_ab is clean, then branching off invalidates saved_abc permanently.
+    history.undo(&mut document).unwrap();
+    assert!(history.is_at_savepoint(saved_ab));
+    let branch = apply_insert(&mut document, 2, "x");
+    history.push_inverse(branch.inverse);
+    assert!(history.is_dirty_since(saved_ab));
+    assert!(history.is_dirty_since(saved_abc));
+
+    // Merging the top two undo entries keeps current state clean against its savepoint.
+    let before_merge = history.savepoint();
+    assert!(history.merge_last_two_into_atomic());
+    assert!(history.is_at_savepoint(before_merge));
+    history.undo(&mut document).unwrap();
+    assert!(history.is_at_savepoint(initial));
+    assert!(history.is_dirty_since(saved_ab));
+
+    // A fresh History instance never matches savepoints from another History.
+    let other_history = History::default();
+    assert!(other_history.is_dirty_since(initial));
+}
+
+#[test]
+fn table_grid_properties_duplication_targeting_and_selection_invariants() {
+    use gpui_rich::model::{CellVAlign, GridCommand, PlaceholderKind, RgbaColor, TableTarget};
+    use std::collections::HashSet;
+
+    let mut document = Document::new();
+    let outside_para =
+        document.add_paragraph(InlineContent::plain("Outside"), BlockStyle::default());
+    let mut table_blocks = ClipboardFragment::from_html(
+        "<table><tr><td>A1</td><td>B1</td></tr><tr><td>A2</td><td>B2</td></tr></table>",
+    )
+    .to_block_nodes(&mut document);
+    let table_id = table_blocks[0].id;
+    document.blocks.append(&mut table_blocks);
+
+    let outside_selection = DocumentSelection::caret(
+        document.doc_pos_for_block(outside_para, 3).unwrap(),
+        Affinity::Downstream,
+    );
+
+    // Explicit targeting works even while selection is outside the table, without moving selection.
+    let toggle_header = document
+        .build_grid_transaction(
+            &GridCommand::ToggleHeaderRow {
+                target: TableTarget::row(table_id, 0),
+            },
+            Some(&outside_selection),
+        )
+        .unwrap();
+    assert_eq!(
+        toggle_header.selection_after,
+        Some(outside_selection.clone())
+    );
+    let applied_header = document.apply(toggle_header);
+    assert!(
+        document
+            .find_block(table_id)
+            .unwrap()
+            .kind
+            .table_block()
+            .unwrap()
+            .rows[0]
+            .is_header
+    );
+
+    let tint = Some(RgbaColor::rgb(0xee, 0xf2, 0xff));
+    let set_bg = document
+        .build_grid_transaction(
+            &GridCommand::SetCellBackground {
+                target: TableTarget::column(table_id, 1),
+                background: tint,
+            },
+            None,
+        )
+        .unwrap();
+    let applied_bg = document.apply(set_bg);
+    let set_valign = document
+        .build_grid_transaction(
+            &GridCommand::SetCellVAlign {
+                target: TableTarget::cell(table_id, 1, 0),
+                valign: CellVAlign::Bottom,
+            },
+            None,
+        )
+        .unwrap();
+    let applied_valign = document.apply(set_valign);
+
+    // Set column kind on column 0 and duplicate column 0 and row 1.
+    let set_kind = document
+        .build_grid_transaction(
+            &GridCommand::SetColumnKind {
+                table_id: Some(table_id),
+                column: 0,
+                kind: Some(PlaceholderKind::Date),
+            },
+            None,
+        )
+        .unwrap();
+    document.apply(set_kind);
+
+    let dup_col = document
+        .build_grid_transaction(
+            &GridCommand::DuplicateColumns {
+                target: TableTarget::column(table_id, 0),
+            },
+            None,
+        )
+        .unwrap();
+    let applied_dup_col = document.apply(dup_col);
+    {
+        let table = document
+            .find_block(table_id)
+            .unwrap()
+            .kind
+            .table_block()
+            .unwrap();
+        assert_eq!(table.grid_col_count(), 3);
+        assert_eq!(table.column_kinds.get(&0), Some(&PlaceholderKind::Date));
+        assert_eq!(table.column_kinds.get(&1), Some(&PlaceholderKind::Date));
+        assert_eq!(table.rows[0].cells[2].background, tint);
+        assert_eq!(table.rows[1].cells[0].valign, CellVAlign::Bottom);
+        assert_eq!(table.rows[1].cells[1].valign, CellVAlign::Bottom);
+    }
+
+    let dup_row = document
+        .build_grid_transaction(
+            &GridCommand::DuplicateRows {
+                target: TableTarget::row(table_id, 1),
+            },
+            None,
+        )
+        .unwrap();
+    let applied_dup_row = document.apply(dup_row);
+
+    // Every cell and inner block in the duplicated table must have a globally unique BlockId.
+    {
+        let table = document
+            .find_block(table_id)
+            .unwrap()
+            .kind
+            .table_block()
+            .unwrap();
+        assert_eq!(table.rows.len(), 3);
+        let mut seen_ids = HashSet::new();
+        for row in &table.rows {
+            for cell in &row.cells {
+                assert!(seen_ids.insert(cell.id), "duplicate TableCell BlockId");
+                for block in &cell.blocks {
+                    assert!(seen_ids.insert(block.id), "duplicate cell inner BlockId");
+                }
+            }
+        }
+    }
+
+    // Row and column range selection into DocumentSelection::TableCells is non-mutating.
+    let select_rows = GridCommand::SelectRows {
+        table_id: Some(table_id),
+        start: 1,
+        end: 3,
+    };
+    let select_cols = GridCommand::SelectColumns {
+        table_id: Some(table_id),
+        start: 0,
+        end: 2,
+    };
+    assert!(!select_rows.is_document_mutation());
+    assert!(!select_cols.is_document_mutation());
+    assert_eq!(
+        document.build_grid_selection(&select_rows, None),
+        Some(DocumentSelection::TableCells {
+            table_id,
+            anchor_cell: (1, 0),
+            focus_cell: (2, 2),
+        })
+    );
+    assert_eq!(
+        document.build_grid_selection(&select_cols, None),
+        Some(DocumentSelection::TableCells {
+            table_id,
+            anchor_cell: (0, 0),
+            focus_cell: (2, 1),
+        })
+    );
+
+    // Policy gates: SelectRows and ActivateSmartChip are allowed in viewer, rejected in static_preview.
+    let viewer = InteractionPolicy::viewer();
+    let preview = InteractionPolicy::static_preview();
+    let select_rows_cmd = RichCommand::Grid(select_rows);
+    let chip_cmd = RichCommand::ActivateSmartChip {
+        block_id: outside_para,
+        object_id: InlineObjectId(1),
+    };
+    assert!(!chip_cmd.is_document_mutation());
+    assert_eq!(
+        viewer.check_command(&select_rows_cmd, CommandSource::User),
+        None
+    );
+    assert_eq!(
+        preview.check_command(&select_rows_cmd, CommandSource::User),
+        Some(CommandOutcome::RejectedByPolicy)
+    );
+    assert_eq!(viewer.check_command(&chip_cmd, CommandSource::User), None);
+    assert_eq!(
+        preview.check_command(&chip_cmd, CommandSource::User),
+        Some(CommandOutcome::RejectedByPolicy)
+    );
+
+    // Undo restores all mutations cleanly.
+    document.apply(applied_dup_row.inverse);
+    document.apply(applied_dup_col.inverse);
+    document.apply(applied_valign.inverse);
+    document.apply(applied_bg.inverse);
+    document.apply(applied_header.inverse);
+    let table = document
+        .find_block(table_id)
+        .unwrap()
+        .kind
+        .table_block()
+        .unwrap();
+    assert_eq!((table.rows.len(), table.grid_col_count()), (2, 2));
+    assert!(!table.rows[0].is_header);
+    assert_eq!(table.rows[0].cells[1].background, None);
+    assert_eq!(table.rows[1].cells[0].valign, CellVAlign::Top);
+}

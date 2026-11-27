@@ -219,16 +219,7 @@ impl RichDocumentView {
                 self.ensure_caret_visible();
                 CommandOutcome::Executed
             }
-            Some(crate::model::TableCellStep::AtBoundary)
-                if forward
-                    && self.policy.editing.enabled
-                    && (source == CommandSource::Programmatic
-                        || self.policy.can_edit_table_structure()) =>
-            {
-                // Tab past the final cell appends a new row below and focuses its first cell.
-                self.execute_insert_table_row(true, cx)
-            }
-            _ => CommandOutcome::NoOp,
+            Some(crate::model::TableCellStep::AtBoundary) | None => CommandOutcome::NoOp,
         }
     }
 }
@@ -239,6 +230,25 @@ impl RichDocumentView {
         command: &GridCommand,
         context: &mut Context<Self>,
     ) -> CommandOutcome {
+        if matches!(
+            command,
+            GridCommand::SelectRows { .. } | GridCommand::SelectColumns { .. }
+        ) {
+            let Some(next_selection) = self
+                .document
+                .build_grid_selection(command, self.selection.as_ref())
+            else {
+                return CommandOutcome::NoOp;
+            };
+            self.ime_preedit = None;
+            self.history.break_coalescing();
+            return if self.update_selection(Some(next_selection), context) {
+                self.reset_caret_blink(context);
+                CommandOutcome::Executed
+            } else {
+                CommandOutcome::NoOp
+            };
+        }
         if let GridCommand::PasteHtml { html } = command {
             let mut fragment = ClipboardFragment::from_html(html);
             let definitions = super::clipboard::import_component_definitions(
@@ -251,10 +261,10 @@ impl RichDocumentView {
             };
             return self.execute_grid_paste(table, definitions, context);
         }
-        let Some(selection) = self.selection.as_ref() else {
-            return CommandOutcome::NoOp;
-        };
-        let Some(transaction) = self.document.build_grid_transaction(command, selection) else {
+        let Some(transaction) = self
+            .document
+            .build_grid_transaction(command, self.selection.as_ref())
+        else {
             return CommandOutcome::NoOp;
         };
         self.ime_preedit = None;

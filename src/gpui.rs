@@ -38,10 +38,11 @@ pub use equation::{
     EquationConfig, EquationExtension, EquationTheme, INLINE_EQUATION_EDITOR_OVERLAY_ID,
 };
 pub use extension::{
-    BlockRenderContext, BlockRenderer, CustomRenderOutput, DirectPaintCallback, EditCommandContext,
-    ExtensionDiagnostic, ExtensionDiagnosticKind, ExtensionNamespace, ExtensionNodeTarget,
-    ExtensionPlugin, ExtensionRegistrationError, ExtensionRegistry, InlineMeasureContext,
-    InlineRenderContext, InlineRenderer, QueryContext, ReadCommandContext, ReadCommandOutcome,
+    BlockRenderContext, BlockRenderer, CommandExecutionResult, CustomRenderOutput,
+    DirectPaintCallback, EditCommandContext, ExtensionDiagnostic, ExtensionDiagnosticKind,
+    ExtensionNamespace, ExtensionNodeTarget, ExtensionPlugin, ExtensionRegistrationError,
+    ExtensionRegistry, InlineMeasureContext, InlineRenderContext, InlineRenderer, QueryContext,
+    ReadCommandContext, ReadCommandOutcome,
 };
 pub use mermaid::{MermaidConfig, MermaidExtension, MermaidTheme};
 pub use overlay::{
@@ -67,14 +68,14 @@ pub use view::{
     ExtensionDiagnostics, ImageResizeCorner, ImePreedit, IncreaseFontSize, Indent,
     InsertTableColumnAfter, InsertTableColumnBefore, InsertTableRowAbove, InsertTableRowBelow,
     MergeTableCells, MiddlewareId, MoveDocEnd, MoveDocStart, MoveDown, MoveLeft, MoveLineEnd,
-    MoveLineStart, MoveRight, MoveUp, MoveWordLeft, MoveWordRight, Outdent, Paste, PastePlainText,
-    RICH_DOCUMENT_KEY_CONTEXT, Redo, RichDocumentEvent, RichDocumentView, RichEditor, SelectAll,
-    SelectDocEnd, SelectDocStart, SelectDown, SelectLeft, SelectLineEnd, SelectLineStart,
-    SelectRight, SelectUp, SelectWordLeft, SelectWordRight, SelectedInlineImage, SelectionBounds,
-    SelectionRects, SetHeading1, SetHeading2, SetHeading3, SetParagraph, SmartChipPopoverContext,
-    SmartChipPopoverRenderer, SoftBreak, SplitTableCell, ThemeCustomizer, ToggleBold,
-    ToggleBulletList, ToggleChecklist, ToggleDebugOverlay, ToggleInlineCode, ToggleItalic,
-    ToggleStrikethrough, ToggleSubscript, ToggleSuperscript, ToggleUnderline, ToolbarSnapshot,
-    ToolbarState, TriggerCompletion, Undo, ViewQuery, ViewSnapshot, ViewState, ViewportBounds,
-    ZoomIn, ZoomOut, ZoomReset, register_default_keybindings,
+    MoveLineStart, MoveRight, MoveUp, MoveWordLeft, MoveWordRight, Outdent, PageDown, PageUp,
+    Paste, PastePlainText, RICH_DOCUMENT_KEY_CONTEXT, Redo, RichDocumentEvent, RichDocumentView,
+    RichEditor, SelectAll, SelectDocEnd, SelectDocStart, SelectDown, SelectLeft, SelectLineEnd,
+    SelectLineStart, SelectRight, SelectUp, SelectWordLeft, SelectWordRight, SelectedInlineImage,
+    SelectionBounds, SelectionRects, SetHeading1, SetHeading2, SetHeading3, SetParagraph,
+    SmartChipPopoverContext, SmartChipPopoverRenderer, SoftBreak, SplitTableCell, ThemeCustomizer,
+    ToggleBold, ToggleBulletList, ToggleChecklist, ToggleDebugOverlay, ToggleInlineCode,
+    ToggleItalic, ToggleStrikethrough, ToggleSubscript, ToggleSuperscript, ToggleUnderline,
+    ToolbarSnapshot, ToolbarState, TriggerCompletion, Undo, ViewQuery, ViewSnapshot, ViewState,
+    ViewportBounds, ZoomIn, ZoomOut, ZoomReset, register_default_keybindings,
 };

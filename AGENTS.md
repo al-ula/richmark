@@ -27,7 +27,9 @@ On Linux, `gpui-kit` transitively uses `yeslogic-fontconfig-sys`, which queries 
 * Implement strictly what is requested. Avoid speculative features or unrequested additions.
 * Use full words for variable names without abbreviations (for example, `queue`, `index`, `context`), except framework-idiomatic names such as GPUI's `cx`.
 * Use `cargo add` to add crate dependencies.
-* Prefer rustdocs (`///` and `//!`) for documenting current code over separate standalone documentation files. Plans and progress trackers (such as `ARCHITECTURE.md`) are outside this rule and belong in the repository.
+* Prefer rustdocs (`///` and `//!`) for documenting current code over separate standalone documentation files. Architecture docs and plans (such as `ARCHITECTURE.md` and `ROADMAP.md`) are outside this rule and belong in the repository:
+  * Update the active plan file when finishing a step or phase to record completed work and current status.
+  * Clean up completed plans once all phases finish, folding any lasting architectural changes into `ARCHITECTURE.md` and removing or archiving the finished plan file.
 
 ## UI & Styling Guidelines
 

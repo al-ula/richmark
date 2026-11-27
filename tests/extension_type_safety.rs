@@ -4,19 +4,20 @@ use gpui_kit::{
 };
 use gpui_rich::gpui::{
     BlockRenderContext, BlockRenderer, CustomRenderOutput, ExtensionDiagnosticKind,
-    ExtensionNamespace, ExtensionNodeTarget, ExtensionRegistrationError, ImageAssetError,
-    InlineRenderContext, InlineRenderer, LoadedAsset, MemoryAssetProvider, ReadCommandOutcome,
-    RichDocumentEvent, RichDocumentView, register_default_keybindings,
+    ExtensionNamespace, ExtensionNodeTarget, ExtensionRegistrationError, ImageAssetError, Indent,
+    InlineRenderContext, InlineRenderer, LoadedAsset, MemoryAssetProvider, PageDown, PageUp,
+    ReadCommandOutcome, RichDocumentEvent, RichDocumentView, register_default_keybindings,
 };
 use gpui_rich::layout::{InlineBoxMetrics, Insets, Size};
 use gpui_rich::model::{
     Affinity, BlockByteOffset, BlockByteRange, BlockId, BlockKind, BlockNode, BlockShapeKind,
-    BlockSpec, BlockStyle, ClipboardCustomFormatter, ColumnSpec, CommandDecision,
-    CommandEffectKind, CommandMiddleware, CommandOutcome, CommandResolution, CommandSource, DocPos,
-    Document, DocumentCodec, DocumentSelection, Edit, EncodedDocument, ExtensionCommand,
-    ImageAssetId, InlineContent, InlineDecorationStyle, InlineObject, InlineObjectId, InlineSpec,
-    InlineStyle, InlineVAlign, InteractionPolicy, JsonCodec, ReadOnly, ResolvedCommand, RgbaColor,
-    RichCommand, Step, TableBlock, TableBorderStyle, TableCell, TableRow, Transaction, block_shape,
+    BlockSpec, BlockStyle, ChipKind, ClipboardCustomFormatter, ColumnSpec, CommandDecision,
+    CommandEffectKind, CommandMiddleware, CommandOutcome, CommandResolution, DocPos, Document,
+    DocumentCodec, DocumentSelection, Edit, EncodedDocument, ExtensionCommand, ImageAssetId,
+    InlineContent, InlineDecorationStyle, InlineObject, InlineObjectId, InlineSpec, InlineStyle,
+    InlineVAlign, InteractionPolicy, JsonCodec, MiddlewareContext, ReadOnly, ResolvedCommand,
+    RgbaColor, RichCommand, Step, TableBlock, TableBorderStyle, TableCell, TableRow, Transaction,
+    block_shape,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -343,9 +344,7 @@ impl CommandMiddleware for TestCommandMiddleware {
     fn before_command(
         &mut self,
         command: &ResolvedCommand<'_>,
-        _source: CommandSource,
-        _document: &Document,
-        _selection: Option<&DocumentSelection>,
+        _context: &MiddlewareContext<'_>,
     ) -> CommandDecision {
         if let Some(rename) = command.args::<RenameBadge>()
             && rename.new_label == "FORBIDDEN"
@@ -1310,6 +1309,294 @@ fn verify_source_preserving_editing(cx: &mut App) {
     });
 }
 
+fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
+    struct Phase4Middleware {
+        cancel_chips: Rc<RefCell<bool>>,
+        observed: Rc<RefCell<Vec<(&'static str, bool)>>>,
+    }
+
+    impl CommandMiddleware for Phase4Middleware {
+        fn before_command(
+            &mut self,
+            command: &ResolvedCommand<'_>,
+            context: &MiddlewareContext<'_>,
+        ) -> CommandDecision {
+            self.observed
+                .borrow_mut()
+                .push((command.id(), context.policy.can_activate_smart_chips()));
+            if matches!(command.command(), RichCommand::ActivateSmartChip { .. })
+                && *self.cancel_chips.borrow()
+            {
+                return CommandDecision::Cancel;
+            }
+            CommandDecision::Continue
+        }
+    }
+
+    let mut document = Document::new();
+    let mut chip_inline = InlineContent::empty();
+    let chip_object_id = chip_inline.push_object(
+        InlineObject::SmartChip {
+            kind: ChipKind::Person,
+            label: "Ada".to_owned(),
+            accent: None,
+        },
+        InlineStyle::default(),
+    );
+    let chip_block_id = document.add_paragraph(chip_inline, BlockStyle::default());
+    let cell_0_para = document.alloc_block_id();
+    let cell_1_para = document.alloc_block_id();
+    let cell_0_id = document.alloc_block_id();
+    let cell_1_id = document.alloc_block_id();
+    let table_id = document.alloc_block_id();
+    document.blocks.push(BlockNode::new(
+        table_id,
+        BlockKind::table(TableBlock {
+            columns: vec![ColumnSpec::Auto, ColumnSpec::Auto],
+            column_kinds: Default::default(),
+            rows: vec![TableRow {
+                is_header: false,
+                cells: vec![
+                    TableCell::simple(
+                        cell_0_id,
+                        vec![BlockNode::new(
+                            cell_0_para,
+                            BlockKind::paragraph(InlineContent::plain("A")),
+                            BlockStyle::default(),
+                        )],
+                    ),
+                    TableCell::simple(
+                        cell_1_id,
+                        vec![BlockNode::new(
+                            cell_1_para,
+                            BlockKind::paragraph(InlineContent::plain("B")),
+                            BlockStyle::default(),
+                        )],
+                    ),
+                ],
+            }],
+            border_style: TableBorderStyle::default(),
+        }),
+        BlockStyle::default(),
+    ));
+    for index in 0..30 {
+        document.add_paragraph(
+            InlineContent::plain(format!("Spacer line {index} for page scrolling.")),
+            BlockStyle::default(),
+        );
+    }
+
+    let cancel_chips = Rc::new(RefCell::new(false));
+    let observed = Rc::new(RefCell::new(Vec::new()));
+    let chip_events = Rc::new(RefCell::new(0usize));
+
+    let view_slot: Rc<RefCell<Option<Entity<RichDocumentView>>>> = Rc::new(RefCell::new(None));
+    let view_capture = Rc::clone(&view_slot);
+    let cancel_for_build = Rc::clone(&cancel_chips);
+    let observed_for_build = Rc::clone(&observed);
+    let window = cx
+        .open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.0), px(0.0)),
+                    size(px(800.0), px(300.0)),
+                ))),
+                ..Default::default()
+            },
+            move |_window, cx| {
+                let view = cx.new(|cx| {
+                    let mut view = RichDocumentView::new(document, cx)
+                        .with_policy(InteractionPolicy::viewer());
+                    view.add_middleware(Phase4Middleware {
+                        cancel_chips: cancel_for_build,
+                        observed: observed_for_build,
+                    });
+                    view
+                });
+                *view_capture.borrow_mut() = Some(view.clone());
+                view
+            },
+        )
+        .expect("open phase 4 window");
+    let view = view_slot.borrow().clone().expect("phase 4 view");
+    let chip_events_sub = Rc::clone(&chip_events);
+    cx.subscribe(&view, move |_view, event, _cx| {
+        if matches!(event, RichDocumentEvent::SmartChipActivated { .. }) {
+            *chip_events_sub.borrow_mut() += 1;
+        }
+    })
+    .detach();
+
+    draw_window(window.into(), cx);
+
+    // 1. Read-only Tab navigation inside a table never mutates document or history.
+    view.update(cx, |view, cx| {
+        let pos = view.document.doc_pos_for_block(cell_0_para, 0).unwrap();
+        view.dispatch_command(
+            RichCommand::SetSelection(Some(Box::new(DocumentSelection::caret(
+                pos,
+                Affinity::Downstream,
+            )))),
+            cx,
+        );
+    });
+    window
+        .update(cx, |view, window, cx| {
+            window.focus(&view.focus_handle, cx);
+            window.dispatch_action(Box::new(Indent), cx);
+        })
+        .expect("focus and tab in read-only table");
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.selection.as_ref().and_then(|sel| match sel {
+                DocumentSelection::Text { focus, .. } => focus.leaf_block_id(),
+                DocumentSelection::TableCells { .. } => None,
+            }),
+            Some(cell_1_para)
+        );
+    });
+    // Tab at the final cell in read-only mode must not insert a row or touch history.
+    window
+        .update(cx, |_view, window, cx| {
+            window.dispatch_action(Box::new(Indent), cx);
+        })
+        .expect("tab at boundary in read-only table");
+    view.read_with(cx, |view, _| {
+        let rows = view
+            .document
+            .find_block(table_id)
+            .unwrap()
+            .kind
+            .table_block()
+            .unwrap()
+            .rows
+            .len();
+        assert_eq!(rows, 1);
+        assert!(!view.history.can_undo());
+    });
+
+    // 2. Editable mode: NavigateTableCell at last cell is still non-mutating NoOp,
+    //    while Tab action resolves to a distinct undoable InsertTableRow command.
+    view.update(cx, |view, cx| {
+        view.set_policy(InteractionPolicy::editable(), cx);
+        assert_eq!(
+            view.dispatch_command(RichCommand::NavigateTableCell { forward: true }, cx),
+            CommandOutcome::NoOp
+        );
+        assert!(!view.history.can_undo());
+    });
+    observed.borrow_mut().clear();
+    window
+        .update(cx, |_view, window, cx| {
+            window.dispatch_action(Box::new(Indent), cx);
+        })
+        .expect("tab at final cell in editable table");
+    assert!(
+        observed
+            .borrow()
+            .iter()
+            .any(|(id, _)| *id == "rich.table.insert_row"),
+        "editable Tab at last cell must dispatch InsertTableRow through middleware"
+    );
+    view.update(cx, |view, cx| {
+        let rows = view
+            .document
+            .find_block(table_id)
+            .unwrap()
+            .kind
+            .table_block()
+            .unwrap()
+            .rows
+            .len();
+        assert_eq!(rows, 2);
+        assert!(view.history.can_undo());
+        assert_eq!(
+            view.dispatch_command(RichCommand::Undo, cx),
+            CommandOutcome::Executed
+        );
+        let rows_after_undo = view
+            .document
+            .find_block(table_id)
+            .unwrap()
+            .kind
+            .table_block()
+            .unwrap()
+            .rows
+            .len();
+        assert_eq!(rows_after_undo, 1);
+    });
+
+    // 3. Static preview blocks smart-chip popovers and events; middleware can cancel activation.
+    view.update(cx, |view, cx| {
+        view.set_policy(InteractionPolicy::static_preview(), cx);
+        observed.borrow_mut().clear();
+        assert_eq!(
+            view.dispatch_command(
+                RichCommand::ActivateSmartChip {
+                    block_id: chip_block_id,
+                    object_id: chip_object_id,
+                },
+                cx,
+            ),
+            CommandOutcome::RejectedByPolicy
+        );
+        assert_eq!(
+            observed.borrow().last().copied(),
+            Some(("rich.navigation.activate_smart_chip", false))
+        );
+        assert_eq!(*chip_events.borrow(), 0);
+
+        view.set_policy(InteractionPolicy::viewer(), cx);
+        *cancel_chips.borrow_mut() = true;
+        assert_eq!(
+            view.dispatch_command(
+                RichCommand::ActivateSmartChip {
+                    block_id: chip_block_id,
+                    object_id: chip_object_id,
+                },
+                cx,
+            ),
+            CommandOutcome::Cancelled
+        );
+        assert_eq!(*chip_events.borrow(), 0);
+
+        *cancel_chips.borrow_mut() = false;
+        assert_eq!(
+            view.dispatch_command(
+                RichCommand::ActivateSmartChip {
+                    block_id: chip_block_id,
+                    object_id: chip_object_id,
+                },
+                cx,
+            ),
+            CommandOutcome::Executed
+        );
+    });
+    assert_eq!(*chip_events.borrow(), 1);
+
+    // 4. PageDown / PageUp GPUI actions scroll by viewport height via RichCommand::ScrollBy.
+    draw_window(window.into(), cx);
+    window
+        .update(cx, |_view, window, cx| {
+            window.dispatch_action(Box::new(PageDown), cx);
+        })
+        .expect("page down");
+    let scrolled_y = view.read(cx).scroll_y;
+    assert!(
+        scrolled_y > 0.0,
+        "PageDown must scroll down by viewport height"
+    );
+    window
+        .update(cx, |_view, window, cx| {
+            window.dispatch_action(Box::new(PageUp), cx);
+        })
+        .expect("page up");
+    assert!(
+        view.read(cx).scroll_y < scrolled_y,
+        "PageUp must scroll back up"
+    );
+}
+
 #[test]
 fn gpui_extension_type_safety_end_to_end() {
     let app = gpui_kit::platform::headless();
@@ -1327,6 +1614,7 @@ fn gpui_extension_type_safety_end_to_end() {
             verify_large_table_decoration_culling(cx);
             verify_mermaid_extension_commands_and_policy(cx);
             verify_source_preserving_editing(cx);
+            verify_phase4_table_tab_smart_chip_and_policy_middleware(cx);
         }));
         if let Err(payload) = sync_result {
             let message = payload

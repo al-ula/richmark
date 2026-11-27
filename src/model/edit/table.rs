@@ -1,49 +1,216 @@
-//! Occupancy-aware edits for rectangular table selections.
+//! Occupancy-aware edits for rectangular table selections and explicitly targeted table regions.
 use crate::model::block::{
-    BlockId, BlockKind, BlockNode, ColumnSpec, Document, TableBlock, TableCell, TableRow,
+    BlockId, BlockKind, BlockNode, CellVAlign, ColumnSpec, Document, TableBlock, TableCell,
+    TableRow,
 };
 use crate::model::clipboard::{
     ClipboardBlock, ClipboardFragment, ClipboardTable, ClipboardTableCell, ClipboardTableRow,
 };
 use crate::model::inline::InlineContent;
 use crate::model::selection::{Affinity, DocumentSelection, PathSegment};
-use crate::model::style::{BlockStyle, TextAlign};
+use crate::model::style::{BlockStyle, RgbaColor, TextAlign};
 use crate::model::transaction::{Step, Transaction};
 use serde::{Deserialize, Serialize};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
+
+/// Identifies which table (and optional row, column, or cell range) a [`GridCommand`] targets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TableTarget {
+    /// Resolve the target from the active [`DocumentSelection`].
+    #[default]
+    Selection,
+    /// Target an entire table block.
+    Table { table_id: BlockId },
+    /// Target a half-open row range `start..end` on `table_id`.
+    Rows {
+        table_id: BlockId,
+        start: usize,
+        end: usize,
+    },
+    /// Target a half-open visual column range `start..end` on `table_id`.
+    Columns {
+        table_id: BlockId,
+        start: usize,
+        end: usize,
+    },
+    /// Target a rectangular visual cell region `(anchor_row, anchor_col)..=(focus_row, focus_col)`.
+    Cells {
+        table_id: BlockId,
+        anchor: (usize, usize),
+        focus: (usize, usize),
+    },
+}
+
+impl TableTarget {
+    /// Targets the entire table identified by `table_id`.
+    pub const fn table(table_id: BlockId) -> Self {
+        Self::Table { table_id }
+    }
+
+    /// Targets a single row `row` on `table_id`.
+    pub const fn row(table_id: BlockId, row: usize) -> Self {
+        Self::Rows {
+            table_id,
+            start: row,
+            end: row.saturating_add(1),
+        }
+    }
+
+    /// Targets the half-open row range `start..end` on `table_id`.
+    pub const fn rows(table_id: BlockId, start: usize, end: usize) -> Self {
+        Self::Rows {
+            table_id,
+            start,
+            end,
+        }
+    }
+
+    /// Targets a single visual column `col` on `table_id`.
+    pub const fn column(table_id: BlockId, col: usize) -> Self {
+        Self::Columns {
+            table_id,
+            start: col,
+            end: col.saturating_add(1),
+        }
+    }
+
+    /// Targets the half-open visual column range `start..end` on `table_id`.
+    pub const fn columns(table_id: BlockId, start: usize, end: usize) -> Self {
+        Self::Columns {
+            table_id,
+            start,
+            end,
+        }
+    }
+
+    /// Targets a single visual cell `(row, col)` on `table_id`.
+    pub const fn cell(table_id: BlockId, row: usize, col: usize) -> Self {
+        Self::Cells {
+            table_id,
+            anchor: (row, col),
+            focus: (row, col),
+        }
+    }
+
+    /// Targets the inclusive visual cell rectangle between `anchor` and `focus` on `table_id`.
+    pub const fn cells(table_id: BlockId, anchor: (usize, usize), focus: (usize, usize)) -> Self {
+        Self::Cells {
+            table_id,
+            anchor,
+            focus,
+        }
+    }
+
+    /// Returns the explicit table block ID, or `None` for [`Self::Selection`].
+    pub const fn table_id(&self) -> Option<BlockId> {
+        match *self {
+            Self::Selection => None,
+            Self::Table { table_id }
+            | Self::Rows { table_id, .. }
+            | Self::Columns { table_id, .. }
+            | Self::Cells { table_id, .. } => Some(table_id),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum GridCommand {
     ClearSelection,
+    ClearCells {
+        #[serde(default)]
+        target: TableTarget,
+    },
     PasteHtml {
         html: String,
     },
     PasteTsv {
         text: String,
     },
+    InsertRow {
+        #[serde(default)]
+        target: TableTarget,
+        after: bool,
+    },
+    DeleteRows {
+        #[serde(default)]
+        target: TableTarget,
+    },
+    InsertColumn {
+        #[serde(default)]
+        target: TableTarget,
+        after: bool,
+    },
+    DeleteColumns {
+        #[serde(default)]
+        target: TableTarget,
+    },
+    DuplicateRows {
+        #[serde(default)]
+        target: TableTarget,
+    },
+    DuplicateColumns {
+        #[serde(default)]
+        target: TableTarget,
+    },
+    ToggleHeaderRow {
+        #[serde(default)]
+        target: TableTarget,
+    },
+    SetCellBackground {
+        #[serde(default)]
+        target: TableTarget,
+        background: Option<RgbaColor>,
+    },
+    SetCellVAlign {
+        #[serde(default)]
+        target: TableTarget,
+        valign: CellVAlign,
+    },
     MoveRows {
+        #[serde(default)]
+        table_id: Option<BlockId>,
         start: usize,
         end: usize,
         to: usize,
     },
     MoveColumns {
+        #[serde(default)]
+        table_id: Option<BlockId>,
         start: usize,
         end: usize,
         to: usize,
     },
     SortRows {
+        #[serde(default)]
+        table_id: Option<BlockId>,
         start: usize,
         end: usize,
         column: usize,
         descending: bool,
     },
     Subdivide {
+        #[serde(default)]
+        target: TableTarget,
         rows: usize,
         columns: usize,
     },
     SetColumnKind {
+        #[serde(default)]
+        table_id: Option<BlockId>,
         column: usize,
         kind: Option<crate::model::PlaceholderKind>,
+    },
+    SelectRows {
+        #[serde(default)]
+        table_id: Option<BlockId>,
+        start: usize,
+        end: usize,
+    },
+    SelectColumns {
+        #[serde(default)]
+        table_id: Option<BlockId>,
+        start: usize,
+        end: usize,
     },
 }
 
@@ -51,18 +218,30 @@ impl GridCommand {
     pub fn command_id(&self) -> &'static str {
         match self {
             Self::ClearSelection => "rich.grid.clear",
+            Self::ClearCells { .. } => "rich.grid.clear_cells",
             Self::PasteHtml { .. } => "rich.grid.paste_html",
             Self::PasteTsv { .. } => "rich.grid.paste_tsv",
+            Self::InsertRow { .. } => "rich.grid.insert_row",
+            Self::DeleteRows { .. } => "rich.grid.delete_rows",
+            Self::InsertColumn { .. } => "rich.grid.insert_column",
+            Self::DeleteColumns { .. } => "rich.grid.delete_columns",
+            Self::DuplicateRows { .. } => "rich.grid.duplicate_rows",
+            Self::DuplicateColumns { .. } => "rich.grid.duplicate_columns",
+            Self::ToggleHeaderRow { .. } => "rich.grid.toggle_header_row",
+            Self::SetCellBackground { .. } => "rich.grid.set_cell_background",
+            Self::SetCellVAlign { .. } => "rich.grid.set_cell_valign",
             Self::MoveRows { .. } => "rich.grid.move_rows",
             Self::MoveColumns { .. } => "rich.grid.move_columns",
             Self::SortRows { .. } => "rich.grid.sort_rows",
             Self::Subdivide { .. } => "rich.grid.subdivide",
             Self::SetColumnKind { .. } => "rich.grid.set_column_kind",
+            Self::SelectRows { .. } => "rich.grid.select_rows",
+            Self::SelectColumns { .. } => "rich.grid.select_columns",
         }
     }
 
     pub fn is_document_mutation(&self) -> bool {
-        true
+        !matches!(self, Self::SelectRows { .. } | Self::SelectColumns { .. })
     }
 }
 
@@ -90,60 +269,472 @@ fn table_position(selection: &DocumentSelection) -> Option<(BlockId, (usize, usi
     }
 }
 
+fn resolve_table_id(
+    explicit: Option<BlockId>,
+    selection: Option<&DocumentSelection>,
+) -> Option<BlockId> {
+    explicit.or_else(|| selection.and_then(table_position).map(|(id, _, _)| id))
+}
+
+fn resolve_target_table_id(
+    target: TableTarget,
+    selection: Option<&DocumentSelection>,
+) -> Option<BlockId> {
+    resolve_table_id(target.table_id(), selection)
+}
+
+fn resolve_row_range(
+    table: &TableBlock,
+    table_id: BlockId,
+    target: TableTarget,
+    selection: Option<&DocumentSelection>,
+) -> Option<Range<usize>> {
+    let row_count = table.rows.len();
+    if row_count == 0 {
+        return None;
+    }
+    let range = match target {
+        TableTarget::Selection => match selection? {
+            DocumentSelection::TableCells {
+                table_id: selected_table_id,
+                anchor_cell,
+                focus_cell,
+            } if *selected_table_id == table_id => {
+                anchor_cell.0.min(focus_cell.0)..(anchor_cell.0.max(focus_cell.0) + 1)
+            }
+            DocumentSelection::Text { .. } => {
+                let (selected_table_id, (row, _), _) = table_position(selection?)?;
+                if selected_table_id != table_id {
+                    return None;
+                }
+                row..(row + 1)
+            }
+            _ => return None,
+        },
+        TableTarget::Table { .. } => 0..row_count,
+        TableTarget::Rows { start, end, .. } => start..end,
+        TableTarget::Cells { anchor, focus, .. } => {
+            anchor.0.min(focus.0)..(anchor.0.max(focus.0) + 1)
+        }
+        TableTarget::Columns { .. } => return None,
+    };
+    (!range.is_empty() && range.end <= row_count).then_some(range)
+}
+
+fn resolve_column_range(
+    table: &TableBlock,
+    table_id: BlockId,
+    target: TableTarget,
+    selection: Option<&DocumentSelection>,
+) -> Option<Range<usize>> {
+    let col_count = table.grid_col_count();
+    if col_count == 0 {
+        return None;
+    }
+    let range = match target {
+        TableTarget::Selection => match selection? {
+            DocumentSelection::TableCells {
+                table_id: selected_table_id,
+                anchor_cell,
+                focus_cell,
+            } if *selected_table_id == table_id => {
+                anchor_cell.1.min(focus_cell.1)..(anchor_cell.1.max(focus_cell.1) + 1)
+            }
+            DocumentSelection::Text { .. } => {
+                let (selected_table_id, (row, cell_index), _) = table_position(selection?)?;
+                if selected_table_id != table_id {
+                    return None;
+                }
+                let placement = table.placement_for_stored_cell(row, cell_index)?;
+                placement.visual_col..(placement.visual_col + 1)
+            }
+            _ => return None,
+        },
+        TableTarget::Table { .. } => 0..col_count,
+        TableTarget::Columns { start, end, .. } => start..end,
+        TableTarget::Cells { anchor, focus, .. } => {
+            anchor.1.min(focus.1)..(anchor.1.max(focus.1) + 1)
+        }
+        TableTarget::Rows { .. } => return None,
+    };
+    (!range.is_empty() && range.end <= col_count).then_some(range)
+}
+
+fn resolve_cell_rect(
+    table: &TableBlock,
+    table_id: BlockId,
+    target: TableTarget,
+    selection: Option<&DocumentSelection>,
+) -> Option<(RangeInclusive<usize>, RangeInclusive<usize>)> {
+    let row_count = table.rows.len();
+    let col_count = table.grid_col_count();
+    if row_count == 0 || col_count == 0 {
+        return None;
+    }
+    let (rows, cols) = match target {
+        TableTarget::Selection => match selection? {
+            DocumentSelection::TableCells {
+                table_id: selected_table_id,
+                anchor_cell,
+                focus_cell,
+            } if *selected_table_id == table_id => (
+                anchor_cell.0.min(focus_cell.0)..=anchor_cell.0.max(focus_cell.0),
+                anchor_cell.1.min(focus_cell.1)..=anchor_cell.1.max(focus_cell.1),
+            ),
+            DocumentSelection::Text { .. } => {
+                let (selected_table_id, (row, cell_index), _) = table_position(selection?)?;
+                if selected_table_id != table_id {
+                    return None;
+                }
+                let placement = table.placement_for_stored_cell(row, cell_index)?;
+                (
+                    placement.row_index..=placement.row_index,
+                    placement.visual_col..=placement.visual_col,
+                )
+            }
+            _ => return None,
+        },
+        TableTarget::Table { .. } => (0..=(row_count - 1), 0..=(col_count - 1)),
+        TableTarget::Rows { start, end, .. } => {
+            if start >= end || end > row_count {
+                return None;
+            }
+            (start..=(end - 1), 0..=(col_count - 1))
+        }
+        TableTarget::Columns { start, end, .. } => {
+            if start >= end || end > col_count {
+                return None;
+            }
+            (0..=(row_count - 1), start..=(end - 1))
+        }
+        TableTarget::Cells { anchor, focus, .. } => (
+            anchor.0.min(focus.0)..=anchor.0.max(focus.0),
+            anchor.1.min(focus.1)..=anchor.1.max(focus.1),
+        ),
+    };
+    (*rows.end() < row_count && *cols.end() < col_count).then_some((rows, cols))
+}
+
+fn resolve_single_visual_cell(
+    table: &TableBlock,
+    table_id: BlockId,
+    target: TableTarget,
+    selection: Option<&DocumentSelection>,
+) -> Option<(usize, usize)> {
+    match target {
+        TableTarget::Selection => match selection? {
+            DocumentSelection::TableCells {
+                table_id: selected_table_id,
+                anchor_cell,
+                focus_cell,
+            } if *selected_table_id == table_id && anchor_cell == focus_cell => Some(*anchor_cell),
+            DocumentSelection::Text { .. } => {
+                let (selected_table_id, (row, cell_index), _) = table_position(selection?)?;
+                if selected_table_id != table_id {
+                    return None;
+                }
+                let placement = table.placement_for_stored_cell(row, cell_index)?;
+                Some((placement.row_index, placement.visual_col))
+            }
+            _ => None,
+        },
+        TableTarget::Cells { anchor, focus, .. } if anchor == focus => Some(anchor),
+        _ => None,
+    }
+}
+
 impl Document {
+    /// Builds a [`DocumentSelection::TableCells`] covering the half-open row range `start..end`.
+    pub fn select_table_rows(
+        &self,
+        table_id: BlockId,
+        start: usize,
+        end: usize,
+    ) -> Option<DocumentSelection> {
+        let table = self.find_block(table_id)?.kind.table_block()?;
+        let row_count = table.rows.len();
+        let col_count = table.grid_col_count();
+        if start >= end || end > row_count || col_count == 0 {
+            return None;
+        }
+        Some(DocumentSelection::TableCells {
+            table_id,
+            anchor_cell: (start, 0),
+            focus_cell: (end - 1, col_count - 1),
+        })
+    }
+
+    /// Builds a [`DocumentSelection::TableCells`] covering the half-open visual column range `start..end`.
+    pub fn select_table_columns(
+        &self,
+        table_id: BlockId,
+        start: usize,
+        end: usize,
+    ) -> Option<DocumentSelection> {
+        let table = self.find_block(table_id)?.kind.table_block()?;
+        let row_count = table.rows.len();
+        let col_count = table.grid_col_count();
+        if start >= end || end > col_count || row_count == 0 {
+            return None;
+        }
+        Some(DocumentSelection::TableCells {
+            table_id,
+            anchor_cell: (0, start),
+            focus_cell: (row_count - 1, end - 1),
+        })
+    }
+
+    /// Resolves a non-mutating [`GridCommand`] selection update (`SelectRows` or `SelectColumns`).
+    pub fn build_grid_selection(
+        &self,
+        command: &GridCommand,
+        selection: Option<&DocumentSelection>,
+    ) -> Option<DocumentSelection> {
+        match command {
+            GridCommand::SelectRows {
+                table_id,
+                start,
+                end,
+            } => {
+                let resolved_table_id = resolve_table_id(*table_id, selection)?;
+                self.select_table_rows(resolved_table_id, *start, *end)
+            }
+            GridCommand::SelectColumns {
+                table_id,
+                start,
+                end,
+            } => {
+                let resolved_table_id = resolve_table_id(*table_id, selection)?;
+                self.select_table_columns(resolved_table_id, *start, *end)
+            }
+            _ => None,
+        }
+    }
+
     pub fn build_grid_transaction(
         &mut self,
         command: &GridCommand,
-        selection: &DocumentSelection,
+        selection: Option<&DocumentSelection>,
     ) -> Option<Transaction> {
-        self.build_grid_edit_transaction(selection, |document, table, into| match command {
-            GridCommand::ClearSelection => clear_cells(document, table, selection),
-            GridCommand::PasteTsv { text } => paste_cells(document, table, into, &tsv_table(text)),
-            GridCommand::PasteHtml { html } => {
-                let fragment = ClipboardFragment::from_html(html);
-                if let [ClipboardBlock::Table(source)] = fragment.blocks.as_slice() {
-                    paste_cells(document, table, into, source)
-                } else {
-                    false
+        match command {
+            GridCommand::SelectRows { .. } | GridCommand::SelectColumns { .. } => return None,
+            GridCommand::InsertRow { target, after } => {
+                let table_id = resolve_target_table_id(*target, selection)?;
+                let table = self.find_block(table_id)?.kind.table_block()?;
+                let range = resolve_row_range(table, table_id, *target, selection)?;
+                let target_row = if *after { range.end - 1 } else { range.start };
+                let selection_in_table = selection
+                    .and_then(table_position)
+                    .is_some_and(|(id, _, _)| id == table_id);
+                let mut transaction = self.build_insert_table_row_transaction(
+                    table_id,
+                    target_row,
+                    *after,
+                    selection.cloned(),
+                )?;
+                if !selection_in_table {
+                    transaction.selection_after = selection.cloned();
                 }
+                return Some(transaction);
             }
-            GridCommand::MoveRows { start, end, to } => move_rows(table, *start..*end, *to),
-            GridCommand::MoveColumns { start, end, to } => move_columns(table, *start..*end, *to),
-            GridCommand::SortRows {
-                start,
-                end,
-                column,
-                descending,
-            } => sort_rows(table, *start..*end, *column, *descending),
-            GridCommand::SetColumnKind { column, kind } => {
-                if *column >= table.grid_col_count()
-                    || table.column_kinds.get(column).copied() == *kind
-                {
-                    return false;
+            GridCommand::DeleteRows { target } => {
+                let table_id = resolve_target_table_id(*target, selection)?;
+                let table = self.find_block(table_id)?.kind.table_block()?;
+                let range = resolve_row_range(table, table_id, *target, selection)?;
+                let selection_in_table = selection
+                    .and_then(table_position)
+                    .is_some_and(|(id, _, _)| id == table_id);
+                let mut transaction =
+                    self.build_delete_table_row_transaction(table_id, range, selection.cloned())?;
+                if !selection_in_table {
+                    transaction.selection_after = selection.cloned();
                 }
-                match kind {
-                    Some(kind) => {
-                        table.column_kinds.insert(*column, *kind);
-                    }
-                    None => {
-                        table.column_kinds.remove(column);
-                    }
-                }
-                true
+                return Some(transaction);
             }
-            GridCommand::Subdivide { rows, columns } => {
-                if let DocumentSelection::TableCells {
-                    anchor_cell,
-                    focus_cell,
+            GridCommand::InsertColumn { target, after } => {
+                let table_id = resolve_target_table_id(*target, selection)?;
+                let table = self.find_block(table_id)?.kind.table_block()?;
+                let range = resolve_column_range(table, table_id, *target, selection)?;
+                let target_col = if *after { range.end - 1 } else { range.start };
+                let selection_in_table = selection
+                    .and_then(table_position)
+                    .is_some_and(|(id, _, _)| id == table_id);
+                let mut transaction = self.build_insert_table_column_transaction(
+                    table_id,
+                    target_col,
+                    *after,
+                    selection.cloned(),
+                )?;
+                if !selection_in_table {
+                    transaction.selection_after = selection.cloned();
+                }
+                return Some(transaction);
+            }
+            GridCommand::DeleteColumns { target } => {
+                let table_id = resolve_target_table_id(*target, selection)?;
+                let table = self.find_block(table_id)?.kind.table_block()?;
+                let range = resolve_column_range(table, table_id, *target, selection)?;
+                let selection_in_table = selection
+                    .and_then(table_position)
+                    .is_some_and(|(id, _, _)| id == table_id);
+                let mut transaction = self.build_delete_table_column_transaction(
+                    table_id,
+                    range,
+                    selection.cloned(),
+                )?;
+                if !selection_in_table {
+                    transaction.selection_after = selection.cloned();
+                }
+                return Some(transaction);
+            }
+            _ => {}
+        }
+
+        let target_table_id = match command {
+            GridCommand::ClearSelection
+            | GridCommand::PasteHtml { .. }
+            | GridCommand::PasteTsv { .. } => resolve_table_id(None, selection)?,
+            GridCommand::ClearCells { target }
+            | GridCommand::DuplicateRows { target }
+            | GridCommand::DuplicateColumns { target }
+            | GridCommand::ToggleHeaderRow { target }
+            | GridCommand::SetCellBackground { target, .. }
+            | GridCommand::SetCellVAlign { target, .. }
+            | GridCommand::Subdivide { target, .. } => resolve_target_table_id(*target, selection)?,
+            GridCommand::MoveRows { table_id, .. }
+            | GridCommand::MoveColumns { table_id, .. }
+            | GridCommand::SortRows { table_id, .. }
+            | GridCommand::SetColumnKind { table_id, .. } => {
+                resolve_table_id(*table_id, selection)?
+            }
+            GridCommand::InsertRow { .. }
+            | GridCommand::DeleteRows { .. }
+            | GridCommand::InsertColumn { .. }
+            | GridCommand::DeleteColumns { .. }
+            | GridCommand::SelectRows { .. }
+            | GridCommand::SelectColumns { .. } => return None,
+        };
+
+        self.build_grid_edit_transaction_for_table(
+            target_table_id,
+            selection,
+            |document, table, into| match command {
+                GridCommand::ClearSelection => {
+                    let Some(selection) = selection else {
+                        return false;
+                    };
+                    clear_cells(document, table, selection)
+                }
+                GridCommand::ClearCells { target } => {
+                    let Some((rows, cols)) =
+                        resolve_cell_rect(table, target_table_id, *target, selection)
+                    else {
+                        return false;
+                    };
+                    clear_cell_rect(document, table, rows, cols)
+                }
+                GridCommand::PasteTsv { text } => {
+                    let Some(into) = into else {
+                        return false;
+                    };
+                    paste_cells(document, table, into, &tsv_table(text))
+                }
+                GridCommand::PasteHtml { html } => {
+                    let Some(into) = into else {
+                        return false;
+                    };
+                    let fragment = ClipboardFragment::from_html(html);
+                    if let [ClipboardBlock::Table(source)] = fragment.blocks.as_slice() {
+                        paste_cells(document, table, into, source)
+                    } else {
+                        false
+                    }
+                }
+                GridCommand::DuplicateRows { target } => {
+                    let Some(range) = resolve_row_range(table, target_table_id, *target, selection)
+                    else {
+                        return false;
+                    };
+                    duplicate_rows(document, table, range)
+                }
+                GridCommand::DuplicateColumns { target } => {
+                    let Some(range) =
+                        resolve_column_range(table, target_table_id, *target, selection)
+                    else {
+                        return false;
+                    };
+                    duplicate_columns(document, table, range)
+                }
+                GridCommand::ToggleHeaderRow { target } => {
+                    let Some(range) = resolve_row_range(table, target_table_id, *target, selection)
+                    else {
+                        return false;
+                    };
+                    toggle_header_rows(table, range)
+                }
+                GridCommand::SetCellBackground { target, background } => {
+                    let Some((rows, cols)) =
+                        resolve_cell_rect(table, target_table_id, *target, selection)
+                    else {
+                        return false;
+                    };
+                    set_cell_background(table, rows, cols, *background)
+                }
+                GridCommand::SetCellVAlign { target, valign } => {
+                    let Some((rows, cols)) =
+                        resolve_cell_rect(table, target_table_id, *target, selection)
+                    else {
+                        return false;
+                    };
+                    set_cell_valign(table, rows, cols, *valign)
+                }
+                GridCommand::MoveRows { start, end, to, .. } => move_rows(table, *start..*end, *to),
+                GridCommand::MoveColumns { start, end, to, .. } => {
+                    move_columns(table, *start..*end, *to)
+                }
+                GridCommand::SortRows {
+                    start,
+                    end,
+                    column,
+                    descending,
                     ..
-                } = selection
-                    && anchor_cell != focus_cell
-                {
-                    return false;
+                } => sort_rows(table, *start..*end, *column, *descending),
+                GridCommand::SetColumnKind { column, kind, .. } => {
+                    if *column >= table.grid_col_count()
+                        || table.column_kinds.get(column).copied() == *kind
+                    {
+                        return false;
+                    }
+                    match kind {
+                        Some(kind) => {
+                            table.column_kinds.insert(*column, *kind);
+                        }
+                        None => {
+                            table.column_kinds.remove(column);
+                        }
+                    }
+                    true
                 }
-                subdivide(document, table, into, *rows, *columns)
-            }
-        })
+                GridCommand::Subdivide {
+                    target,
+                    rows,
+                    columns,
+                } => {
+                    let Some(origin) =
+                        resolve_single_visual_cell(table, target_table_id, *target, selection)
+                    else {
+                        return false;
+                    };
+                    subdivide(document, table, origin, *rows, *columns)
+                }
+                GridCommand::InsertRow { .. }
+                | GridCommand::DeleteRows { .. }
+                | GridCommand::InsertColumn { .. }
+                | GridCommand::DeleteColumns { .. }
+                | GridCommand::SelectRows { .. }
+                | GridCommand::SelectColumns { .. } => false,
+            },
+        )
     }
 
     pub fn build_grid_paste_transaction(
@@ -151,17 +742,25 @@ impl Document {
         source: &ClipboardTable,
         selection: &DocumentSelection,
     ) -> Option<Transaction> {
-        self.build_grid_edit_transaction(selection, |document, table, into| {
-            paste_cells(document, table, into, source)
-        })
+        let (table_id, _, _) = table_position(selection)?;
+        self.build_grid_edit_transaction_for_table(
+            table_id,
+            Some(selection),
+            |document, table, into| {
+                let Some(into) = into else {
+                    return false;
+                };
+                paste_cells(document, table, into, source)
+            },
+        )
     }
 
-    fn build_grid_edit_transaction(
+    fn build_grid_edit_transaction_for_table(
         &mut self,
-        selection: &DocumentSelection,
-        edit: impl FnOnce(&mut Self, &mut TableBlock, (usize, usize)) -> bool,
+        table_id: BlockId,
+        selection: Option<&DocumentSelection>,
+        edit: impl FnOnce(&mut Self, &mut TableBlock, Option<(usize, usize)>) -> bool,
     ) -> Option<Transaction> {
-        let (table_id, into, visual) = table_position(selection)?;
         let BlockKind::Grid {
             kind,
             data,
@@ -170,13 +769,19 @@ impl Document {
         else {
             return None;
         };
-        let into = if visual {
-            into
-        } else {
-            let placement = table.placement_for_stored_cell(into.0, into.1)?;
-            (placement.row_index, placement.visual_col)
-        };
-        let mut selection_after = selection.clone();
+        let into = selection.and_then(|sel| {
+            let (selected_table_id, pos, visual) = table_position(sel)?;
+            if selected_table_id != table_id {
+                return None;
+            }
+            if visual {
+                Some(pos)
+            } else {
+                let placement = table.placement_for_stored_cell(pos.0, pos.1)?;
+                Some((placement.row_index, placement.visual_col))
+            }
+        });
+        let mut selection_after = selection.cloned();
         if !edit(self, &mut table, into) {
             return None;
         }
@@ -184,13 +789,14 @@ impl Document {
             block_id: table_id,
             kind: BlockKind::raw_grid(kind, data, table),
         };
-        if let DocumentSelection::Text {
+        if let Some(DocumentSelection::Text {
             anchor,
             focus,
             affinity,
             goal_x,
             stored_marks,
-        } = selection
+        }) = selection
+            && into.is_some()
             && let Step::SetBlockKind {
                 kind: BlockKind::Grid { table, .. },
                 ..
@@ -217,22 +823,25 @@ impl Document {
                 None
             };
             if let (Some(anchor), Some(focus)) = (remap(anchor), remap(focus)) {
-                selection_after = DocumentSelection::Text {
+                selection_after = Some(DocumentSelection::Text {
                     anchor,
                     focus,
                     affinity: *affinity,
                     goal_x: *goal_x,
                     stored_marks: stored_marks.clone(),
-                };
-            } else if let Some((_, placements, occupancy)) = Some(table.resolve_grid())
+                });
+            } else if let Some(origin) = into
+                && let (_, placements, occupancy) = table.resolve_grid()
                 && let Some(placement) = occupancy
-                    .get(into.0)
-                    .and_then(|slots| slots.get(into.1))
+                    .get(origin.0)
+                    .and_then(|slots| slots.get(origin.1))
                     .and_then(|slot| *slot)
                     .and_then(|index| placements.get(index))
-                && let Some(first) = table.rows[placement.row_index].cells[placement.cell_index]
-                    .blocks
-                    .first()
+                && let Some(first) = table
+                    .rows
+                    .get(placement.row_index)
+                    .and_then(|row| row.cells.get(placement.cell_index))
+                    .and_then(|cell| cell.blocks.first())
                 && let Some(position) = self.table_cell_doc_pos(
                     table_id,
                     placement.row_index,
@@ -241,13 +850,10 @@ impl Document {
                     0,
                 )
             {
-                selection_after = DocumentSelection::caret(position, Affinity::Downstream);
+                selection_after = Some(DocumentSelection::caret(position, Affinity::Downstream));
             }
         }
-        Some(
-            Transaction::new(vec![step])
-                .with_selections(Some(selection.clone()), Some(selection_after)),
-        )
+        Some(Transaction::new(vec![step]).with_selections(selection.cloned(), selection_after))
     }
 }
 
@@ -281,9 +887,18 @@ fn clear_cells(
     else {
         return false;
     };
-    let (columns, placements, _) = table.resolve_grid();
     let rows = anchor_cell.0.min(focus_cell.0)..=anchor_cell.0.max(focus_cell.0);
     let cols = anchor_cell.1.min(focus_cell.1)..=anchor_cell.1.max(focus_cell.1);
+    clear_cell_rect(document, table, rows, cols)
+}
+
+fn clear_cell_rect(
+    document: &mut Document,
+    table: &mut TableBlock,
+    rows: RangeInclusive<usize>,
+    cols: RangeInclusive<usize>,
+) -> bool {
+    let (columns, placements, _) = table.resolve_grid();
     if *rows.end() >= table.rows.len() || *cols.end() >= columns {
         return false;
     }
@@ -293,8 +908,11 @@ fn clear_cells(
             && placement.row_index + placement.rowspan > *rows.start()
             && placement.visual_col <= *cols.end()
             && placement.visual_col + placement.colspan > *cols.start()
+            && let Some(cell) = table
+                .rows
+                .get_mut(placement.row_index)
+                .and_then(|row| row.cells.get_mut(placement.cell_index))
         {
-            let cell = &mut table.rows[placement.row_index].cells[placement.cell_index];
             if cell.blocks.len() == 1
                 && cell.blocks[0].kind.is_paragraph()
                 && cell.blocks[0]
@@ -309,6 +927,248 @@ fn clear_cells(
         }
     }
     changed
+}
+
+fn toggle_header_rows(table: &mut TableBlock, range: Range<usize>) -> bool {
+    let Some(slice) = table.rows.get_mut(range) else {
+        return false;
+    };
+    if slice.is_empty() {
+        return false;
+    }
+    let next_value = !slice.iter().all(|row| row.is_header);
+    for row in slice {
+        row.is_header = next_value;
+    }
+    true
+}
+
+fn set_cell_background(
+    table: &mut TableBlock,
+    rows: RangeInclusive<usize>,
+    cols: RangeInclusive<usize>,
+    background: Option<RgbaColor>,
+) -> bool {
+    let (columns, placements, _) = table.resolve_grid();
+    if *rows.end() >= table.rows.len() || *cols.end() >= columns {
+        return false;
+    }
+    let mut changed = false;
+    for placement in placements {
+        if placement.row_index <= *rows.end()
+            && placement.row_index + placement.rowspan > *rows.start()
+            && placement.visual_col <= *cols.end()
+            && placement.visual_col + placement.colspan > *cols.start()
+            && let Some(cell) = table
+                .rows
+                .get_mut(placement.row_index)
+                .and_then(|row| row.cells.get_mut(placement.cell_index))
+            && cell.background != background
+        {
+            cell.background = background;
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn set_cell_valign(
+    table: &mut TableBlock,
+    rows: RangeInclusive<usize>,
+    cols: RangeInclusive<usize>,
+    valign: CellVAlign,
+) -> bool {
+    let (columns, placements, _) = table.resolve_grid();
+    if *rows.end() >= table.rows.len() || *cols.end() >= columns {
+        return false;
+    }
+    let mut changed = false;
+    for placement in placements {
+        if placement.row_index <= *rows.end()
+            && placement.row_index + placement.rowspan > *rows.start()
+            && placement.visual_col <= *cols.end()
+            && placement.visual_col + placement.colspan > *cols.start()
+            && let Some(cell) = table
+                .rows
+                .get_mut(placement.row_index)
+                .and_then(|row| row.cells.get_mut(placement.cell_index))
+            && cell.valign != valign
+        {
+            cell.valign = valign;
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn clone_block_with_fresh_ids(document: &mut Document, block: &BlockNode) -> BlockNode {
+    let id = document.alloc_block_id();
+    let kind = match &block.kind {
+        BlockKind::Container {
+            kind,
+            data,
+            children,
+            editable_slots,
+        } => {
+            let cloned_children = children
+                .iter()
+                .map(|child| clone_block_with_fresh_ids(document, child))
+                .collect();
+            let mut next = BlockKind::raw_container(kind.clone(), data.clone(), cloned_children);
+            if let (
+                BlockKind::Container {
+                    editable_slots: dst,
+                    ..
+                },
+                Some(slots),
+            ) = (&mut next, editable_slots.as_ref())
+            {
+                *dst = Some(slots.clone());
+            }
+            next
+        }
+        BlockKind::Grid { kind, data, table } => {
+            let cloned_table = TableBlock {
+                columns: table.columns.clone(),
+                column_kinds: table.column_kinds.clone(),
+                border_style: table.border_style,
+                rows: table
+                    .rows
+                    .iter()
+                    .map(|row| TableRow {
+                        is_header: row.is_header,
+                        cells: row
+                            .cells
+                            .iter()
+                            .map(|cell| clone_cell_with_fresh_ids(document, cell))
+                            .collect(),
+                    })
+                    .collect(),
+            };
+            BlockKind::raw_grid(kind.clone(), data.clone(), cloned_table)
+        }
+        other => other.clone(),
+    };
+    BlockNode {
+        id,
+        version: 1,
+        kind,
+        style: block.style.clone(),
+        width_mode: block.width_mode,
+    }
+}
+
+fn clone_cell_with_fresh_ids(document: &mut Document, cell: &TableCell) -> TableCell {
+    TableCell {
+        id: document.alloc_block_id(),
+        colspan: cell.colspan,
+        rowspan: cell.rowspan,
+        background: cell.background,
+        padding_pt: cell.padding_pt,
+        valign: cell.valign,
+        blocks: cell
+            .blocks
+            .iter()
+            .map(|block| clone_block_with_fresh_ids(document, block))
+            .collect(),
+    }
+}
+
+fn duplicate_rows(document: &mut Document, table: &mut TableBlock, range: Range<usize>) -> bool {
+    if range.is_empty() || range.end > table.rows.len() {
+        return false;
+    }
+    let (_, placements, _) = table.resolve_grid();
+    let crosses_boundary = placements.iter().any(|cell| {
+        let cell_end = cell.row_index + cell.rowspan;
+        (cell.row_index < range.start && cell_end > range.start)
+            || (cell.row_index >= range.start && cell.row_index < range.end && cell_end > range.end)
+    });
+    if crosses_boundary {
+        return false;
+    }
+    let Some(source_rows) = table.rows.get(range.clone()) else {
+        return false;
+    };
+    let duplicated: Vec<TableRow> = source_rows
+        .iter()
+        .map(|row| TableRow {
+            is_header: row.is_header,
+            cells: row
+                .cells
+                .iter()
+                .map(|cell| clone_cell_with_fresh_ids(document, cell))
+                .collect(),
+        })
+        .collect();
+    table.rows.splice(range.end..range.end, duplicated);
+    true
+}
+
+fn duplicate_columns(document: &mut Document, table: &mut TableBlock, range: Range<usize>) -> bool {
+    let (width, placements, _) = table.resolve_grid();
+    if range.is_empty() || range.end > width {
+        return false;
+    }
+    let crosses_boundary = placements.iter().any(|cell| {
+        let cell_end = cell.visual_col + cell.colspan;
+        (cell.visual_col < range.start && cell_end > range.start)
+            || (cell.visual_col >= range.start
+                && cell.visual_col < range.end
+                && cell_end > range.end)
+    });
+    if crosses_boundary {
+        return false;
+    }
+    for row_index in 0..table.rows.len() {
+        let insert_at = placements
+            .iter()
+            .filter(|cell| cell.row_index == row_index && cell.visual_col < range.end)
+            .count();
+        let source_indices: Vec<usize> = placements
+            .iter()
+            .filter(|cell| cell.row_index == row_index && range.contains(&cell.visual_col))
+            .map(|cell| cell.cell_index)
+            .collect();
+        let duplicated_cells: Vec<TableCell> = source_indices
+            .into_iter()
+            .filter_map(|cell_index| {
+                table
+                    .rows
+                    .get(row_index)
+                    .and_then(|row| row.cells.get(cell_index))
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+            .iter()
+            .map(|cell| clone_cell_with_fresh_ids(document, cell))
+            .collect();
+        if let Some(row) = table.rows.get_mut(row_index) {
+            let clamped = insert_at.min(row.cells.len());
+            row.cells.splice(clamped..clamped, duplicated_cells);
+        }
+    }
+    let count = range.len();
+    table.columns.resize(width, ColumnSpec::Auto);
+    let duplicated_specs = table
+        .columns
+        .get(range.clone())
+        .map(ToOwned::to_owned)
+        .unwrap_or_default();
+    table.columns.splice(range.end..range.end, duplicated_specs);
+    let mut next_kinds = std::collections::BTreeMap::new();
+    for (column, kind) in std::mem::take(&mut table.column_kinds) {
+        if column < range.start {
+            next_kinds.insert(column, kind);
+        } else if range.contains(&column) {
+            next_kinds.insert(column, kind);
+            next_kinds.insert(column + count, kind);
+        } else {
+            next_kinds.insert(column + count, kind);
+        }
+    }
+    table.column_kinds = next_kinds;
+    true
 }
 
 fn replace_cell(document: &mut Document, cell: &mut TableCell, mut blocks: Vec<BlockNode>) {
@@ -707,10 +1567,11 @@ mod tests {
         let transaction = document
             .build_grid_transaction(
                 &GridCommand::Subdivide {
+                    target: TableTarget::Selection,
                     rows: 2,
                     columns: 2,
                 },
-                &selection,
+                Some(&selection),
             )
             .unwrap();
         let applied = document.apply(transaction);

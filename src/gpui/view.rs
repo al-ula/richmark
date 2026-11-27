@@ -26,8 +26,8 @@ use crate::model::{
     DocumentSelection, DynamicDocumentCodec, Edges, Edit, EncodedDocument, ExtensionCommand,
     ExtensionInvocation, History, HistoryMergeGroup, HorizontalLayout, ImageAssetId,
     ImageAssetSource, InlineContent, InlineObject, InlineObjectId, InlineSpec, InlineStyle,
-    InteractionPolicy, LinkTarget, ListKind, MarkKind, MoveDirection, MoveUnit, NamedStyle,
-    NumberStyle, OBJECT_REPLACEMENT_UTF8_LEN, PathSegment, ReadOnly, ResolvedCommand,
+    InteractionPolicy, LinkTarget, ListKind, MarkKind, MiddlewareContext, MoveDirection, MoveUnit,
+    NamedStyle, NumberStyle, OBJECT_REPLACEMENT_UTF8_LEN, PathSegment, ReadOnly, ResolvedCommand,
     ResolvedTextStyle, RgbaColor, RichCommand, SelectionValue, SharedStr, Step, StyleId,
     StyleSheet, SyncDelta, TextAlign, Transaction, block_kinds,
 };
@@ -165,7 +165,7 @@ pub struct RichDocumentView {
     drag_origin: Option<Point>,
     drag_anchor_pos: Option<DocPos>,
     pending_link: Option<String>,
-    pending_chip: Option<ActiveSmartChipPopover>,
+    pending_chip: Option<(BlockId, InlineObjectId)>,
     pending_footnote: Option<crate::model::AnchorId>,
 }
 
@@ -1213,6 +1213,53 @@ impl RichDocumentView {
         )
     }
 
+    fn handle_tab_action(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if let Some(context) = self.active_table_context() {
+            let at_final_cell = forward
+                && matches!(
+                    self.document.next_table_cell_pos(
+                        context.table_id,
+                        context.row,
+                        context.cell_index,
+                        true,
+                    ),
+                    Some(crate::model::TableCellStep::AtBoundary)
+                );
+            if at_final_cell && self.policy.editing.enabled {
+                self.dispatch_command(RichCommand::InsertTableRow { after: true }, cx);
+            } else {
+                self.dispatch_command(RichCommand::NavigateTableCell { forward }, cx);
+            }
+            return;
+        }
+        let command = if forward {
+            RichCommand::Indent
+        } else {
+            RichCommand::Outdent
+        };
+        self.dispatch_command(command, cx);
+    }
+
+    fn handle_page_scroll_action(&mut self, scroll_up: bool, cx: &mut Context<Self>) {
+        let viewport_height: f32 = self.last_viewport_bounds.size.height.into();
+        if viewport_height <= 0.0 {
+            return;
+        }
+        self.dismiss_overlays_where(|spec| spec.dismiss.on_scroll, cx);
+        let delta_y = if scroll_up {
+            viewport_height
+        } else {
+            -viewport_height
+        };
+        self.dispatch_command(
+            RichCommand::ScrollBy {
+                delta_x: 0.0,
+                delta_y,
+            },
+            cx,
+        );
+    }
+
     fn window_point_to_canvas(&self, position: GpuiPoint<Pixels>) -> Point {
         let origin_x: f32 = self.last_viewport_bounds.origin.x.into();
         let origin_y: f32 = self.last_viewport_bounds.origin.y.into();
@@ -1566,7 +1613,7 @@ impl Render for RichDocumentView {
                 {
                     return;
                 }
-                this.dispatch_command(RichCommand::Indent, cx);
+                this.handle_tab_action(true, cx);
             }))
             .on_action(cx.listener(|this, _: &Outdent, window, cx| {
                 if this.route_overlay_key(OverlayKeyAction::ShiftTab, window, cx)
@@ -1574,7 +1621,7 @@ impl Render for RichDocumentView {
                 {
                     return;
                 }
-                this.dispatch_command(RichCommand::Outdent, cx);
+                this.handle_tab_action(false, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleBold, _window, cx| {
                 this.dispatch_command(RichCommand::ToggleMark(MarkKind::Bold), cx);
@@ -1682,20 +1729,22 @@ impl Render for RichDocumentView {
             .on_action(cx.listener(|this, _: &TriggerCompletion, _window, cx| {
                 this.trigger_completion(cx);
             }))
-            .on_key_down(
-                cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                    let action = match event.keystroke.key.as_str() {
-                        "pageup" => Some(OverlayKeyAction::PageUp),
-                        "pagedown" => Some(OverlayKeyAction::PageDown),
-                        _ => None,
-                    };
-                    if let Some(action) = action
-                        && this.route_overlay_key(action, window, cx) == OverlayKeyResult::Handled
-                    {
-                        cx.stop_propagation();
-                    }
-                }),
-            )
+            .on_action(cx.listener(|this, _: &PageUp, window, cx| {
+                if this.route_overlay_key(OverlayKeyAction::PageUp, window, cx)
+                    == OverlayKeyResult::Handled
+                {
+                    return;
+                }
+                this.handle_page_scroll_action(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PageDown, window, cx| {
+                if this.route_overlay_key(OverlayKeyAction::PageDown, window, cx)
+                    == OverlayKeyResult::Handled
+                {
+                    return;
+                }
+                this.handle_page_scroll_action(false, cx);
+            }))
             .on_scroll(cx.listener(Self::handle_scroll_wheel))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
             .on_mouse_move(cx.listener(Self::handle_mouse_move))

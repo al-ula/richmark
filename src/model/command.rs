@@ -311,6 +311,10 @@ pub enum RichCommand {
     CopySelection,
     CopyCodeBlock(BlockId),
     OpenLink(String),
+    ActivateSmartChip {
+        block_id: BlockId,
+        object_id: InlineObjectId,
+    },
     ToggleHeadingCollapsed(BlockId),
 
     // History & Phase 2/3 document editing commands
@@ -488,6 +492,7 @@ impl RichCommand {
             Self::CopySelection => "rich.clipboard.copy",
             Self::CopyCodeBlock(_) => "rich.clipboard.copy_code_block",
             Self::OpenLink(_) => "rich.navigation.open_link",
+            Self::ActivateSmartChip { .. } => "rich.navigation.activate_smart_chip",
             Self::ToggleHeadingCollapsed(_) => "rich.view.toggle_heading_collapsed",
             Self::Undo => "rich.history.undo",
             Self::Redo => "rich.history.redo",
@@ -797,6 +802,7 @@ impl InteractionPolicy {
             RichCommand::CopySelection => self.reading.enabled && self.reading.selection_copy,
             RichCommand::CopyCodeBlock(_) => self.can_copy_code(),
             RichCommand::OpenLink(_) => self.can_open_links(),
+            RichCommand::ActivateSmartChip { .. } => self.can_activate_smart_chips(),
             RichCommand::ToggleHeadingCollapsed(_) => self.can_collapse_headings(),
             RichCommand::Undo | RichCommand::Redo => self.editing.history,
             RichCommand::InsertInlineObject(_) => self.editing.inline_objects,
@@ -835,7 +841,14 @@ impl InteractionPolicy {
             | RichCommand::DeleteTableColumn
             | RichCommand::MergeTableCells
             | RichCommand::SplitTableCell => self.can_edit_table_structure(),
-            RichCommand::Grid(crate::model::GridCommand::ClearSelection) => self.can_edit_grid(),
+            RichCommand::Grid(
+                crate::model::GridCommand::SelectRows { .. }
+                | crate::model::GridCommand::SelectColumns { .. },
+            ) => self.can_select(),
+            RichCommand::Grid(
+                crate::model::GridCommand::ClearSelection
+                | crate::model::GridCommand::ClearCells { .. },
+            ) => self.can_edit_grid(),
             RichCommand::Grid(crate::model::GridCommand::PasteHtml { .. }) => {
                 self.can_edit_grid() && self.can_paste_rich_text()
             }
@@ -866,15 +879,22 @@ pub enum CommandDecision {
     Replace(Box<RichCommand>),
 }
 
+/// Read-only view state passed to [`CommandMiddleware::before_command`].
+#[derive(Clone, Copy, Debug)]
+pub struct MiddlewareContext<'a> {
+    pub source: CommandSource,
+    pub document: &'a Document,
+    pub selection: Option<&'a DocumentSelection>,
+    pub policy: &'a InteractionPolicy,
+}
+
 /// Extension hook intercepting commands before execution and observing applied transactions.
 pub trait CommandMiddleware {
     /// Inspects, cancels, or replaces a resolved command prior to policy enforcement and execution.
     fn before_command(
         &mut self,
         _command: &ResolvedCommand<'_>,
-        _source: CommandSource,
-        _document: &Document,
-        _selection: Option<&DocumentSelection>,
+        _context: &MiddlewareContext<'_>,
     ) -> CommandDecision {
         CommandDecision::Continue
     }

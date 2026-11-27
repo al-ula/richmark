@@ -44,12 +44,13 @@ impl RichDocumentView {
 
         for (_, middleware) in &mut self.middleware {
             let resolved = ResolvedCommand::new(&current_command, resolution);
-            match middleware.before_command(
-                &resolved,
+            let middleware_context = MiddlewareContext {
                 source,
-                &self.document,
-                self.selection.as_ref(),
-            ) {
+                document: &self.document,
+                selection: self.selection.as_ref(),
+                policy: &self.policy,
+            };
+            match middleware.before_command(&resolved, &middleware_context) {
                 CommandDecision::Continue => {}
                 CommandDecision::Cancel => {
                     cx.emit(RichDocumentEvent::CommandExecuted {
@@ -383,6 +384,10 @@ impl RichDocumentView {
                 }
                 CommandOutcome::Executed
             }
+            RichCommand::ActivateSmartChip {
+                block_id,
+                object_id,
+            } => self.execute_activate_smart_chip(*block_id, *object_id, cx),
             RichCommand::ToggleHeadingCollapsed(heading_id) => {
                 let change_set = self.apply_transaction(
                     Transaction::new(vec![Step::ToggleHeadingCollapsed {
@@ -458,9 +463,6 @@ impl RichDocumentView {
             RichCommand::SplitBlock => self.execute_split_block(cx),
             RichCommand::ExitBlock => self.execute_exit_block(cx),
             RichCommand::InsertSoftBreak => self.execute_insert_soft_break(cx),
-            RichCommand::Indent | RichCommand::Outdent if self.active_table_context().is_some() => {
-                self.execute_navigate_table_cell(matches!(command, RichCommand::Indent), source, cx)
-            }
             RichCommand::Indent => self.execute_indent(source, cx),
             RichCommand::Outdent => self.execute_outdent(source, cx),
             RichCommand::ToggleMark(mark) => self.execute_toggle_mark(*mark, cx),
@@ -566,6 +568,27 @@ impl RichDocumentView {
                 (pos.clone(), pos, Affinity::Downstream, None)
             }
             None => {
+                if unit == MoveUnit::Paragraph {
+                    let target = match direction {
+                        MoveDirection::Backward | MoveDirection::Up => {
+                            crate::model::NavigationTarget::PreviousParagraph
+                        }
+                        MoveDirection::Forward | MoveDirection::Down => {
+                            crate::model::NavigationTarget::NextParagraph
+                        }
+                    };
+                    let Some(position) =
+                        crate::model::navigate_target(&self.document, &target, None)
+                    else {
+                        return CommandOutcome::NoOp;
+                    };
+                    self.pending_reveal = Some(position.clone());
+                    let next_selection = DocumentSelection::caret(position, Affinity::Downstream);
+                    self.update_selection(Some(next_selection), cx);
+                    self.reset_caret_blink(cx);
+                    self.ensure_caret_visible();
+                    return CommandOutcome::Executed;
+                }
                 let fallback_leaf = match direction {
                     MoveDirection::Backward | MoveDirection::Up => visible_leaves.last(),
                     MoveDirection::Forward | MoveDirection::Down => visible_leaves.first(),
@@ -2287,6 +2310,66 @@ impl RichDocumentView {
         self.notify_transaction_applied(combined_change_set, cx);
         self.reset_caret_blink(cx);
         self.ensure_caret_visible();
+        cx.notify();
+        CommandOutcome::Executed
+    }
+
+    fn execute_activate_smart_chip(
+        &mut self,
+        block_id: BlockId,
+        object_id: InlineObjectId,
+        cx: &mut Context<Self>,
+    ) -> CommandOutcome {
+        let Some(entry) = self
+            .document
+            .find_block(block_id)
+            .and_then(|block| block.kind.inline_content())
+            .and_then(|inline| inline.object_by_id(object_id))
+        else {
+            return CommandOutcome::NoOp;
+        };
+        let chip = match &entry.object {
+            InlineObject::SmartChip {
+                kind,
+                label,
+                accent,
+            } => ActiveSmartChipPopover {
+                block_id,
+                object_id,
+                kind: *kind,
+                label: label.clone(),
+                accent: *accent,
+            },
+            InlineObject::Custom { kind, data } if kind.as_ref() == crate::model::DROPDOWN_KIND => {
+                ActiveSmartChipPopover {
+                    block_id,
+                    object_id,
+                    kind: ChipKind::Tag,
+                    label: data
+                        .to_json()
+                        .ok()
+                        .map(|json| self.document.components.inline_fallback(kind, &json))
+                        .unwrap_or_default(),
+                    accent: None,
+                }
+            }
+            _ => return CommandOutcome::NoOp,
+        };
+        let same_open = self
+            .active_chip_popover
+            .as_ref()
+            .is_some_and(|open| open.block_id == chip.block_id && open.object_id == chip.object_id);
+        if same_open {
+            self.active_chip_popover = None;
+        } else {
+            cx.emit(RichDocumentEvent::SmartChipActivated {
+                block_id: chip.block_id,
+                object_id: chip.object_id,
+                kind: chip.kind,
+                label: chip.label.clone(),
+            });
+            self.active_chip_popover = Some(chip);
+        }
         cx.notify();
         CommandOutcome::Executed
     }

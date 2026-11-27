@@ -184,8 +184,7 @@ pub fn navigate_target(
                 block.id
             }
             NavigationTarget::PreviousParagraph | NavigationTarget::NextParagraph => {
-                block.kind.inline_content()?;
-                block.id
+                block.kind.is_paragraph().then_some(block.id)?
             }
             NavigationTarget::PreviousTable | NavigationTarget::NextTable => {
                 let table = block.kind.table_block()?;

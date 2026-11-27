@@ -883,17 +883,24 @@ impl<R: InlineRenderer> ErasedInlineRenderer for InlineRendererAdapter<R> {
     }
 }
 
-pub(crate) enum CommandExecutionResult {
+/// Outcome returned by [`ExtensionRegistry::execute_extension_command`] and
+/// [`ExtensionRegistry::execute_command`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum CommandExecutionResult {
+    /// A [`ReadOnly`] command handler executed and optionally requested block layout invalidation.
     Read {
         outcome: ReadCommandOutcome,
         invalidated_blocks: Vec<BlockId>,
     },
+    /// An [`Edit`] command planner returned an optional [`Transaction`] and block-ID reservation.
     Edit {
         transaction: Option<Box<Transaction>>,
         next_block_id: u64,
         history_group: HistoryMergeGroup,
     },
+    /// No command handler was registered for the invocation's identifier.
     Unregistered,
+    /// A handler was registered for the identifier, but with a different Rust type or effect.
     Mismatched,
 }
 
@@ -1232,7 +1239,9 @@ impl ExtensionRegistry {
         }
     }
 
-    pub(crate) fn execute_extension_command(
+    /// Executes a registered [`ExtensionCommand`] invocation against `document` and `selection`
+    /// without requiring a GPUI window or [`RichDocumentView`].
+    pub fn execute_extension_command(
         &self,
         invocation: &ExtensionInvocation,
         document: &Document,
@@ -1263,6 +1272,16 @@ impl ExtensionRegistry {
                 }
             }
         }
+    }
+
+    /// Executes a typed [`ExtensionCommand`] against `document` and `selection` headlessly.
+    pub fn execute_command<C: ExtensionCommand>(
+        &self,
+        command: C,
+        document: &Document,
+        selection: Option<&DocumentSelection>,
+    ) -> CommandExecutionResult {
+        self.execute_extension_command(&ExtensionInvocation::new(command), document, selection)
     }
 
     pub(crate) fn get_block(&self, kind: &str) -> Option<Rc<dyn ErasedBlockRenderer>> {
@@ -1415,5 +1434,108 @@ mod tests {
             registry.execute_extension_query(&ParagraphCount { min_len: 1 }, &context),
             Err(QueryError::UnregisteredQuery)
         );
+    }
+
+    #[derive(Debug)]
+    struct InspectFirstBlock;
+    impl ExtensionCommand for InspectFirstBlock {
+        const ID: &'static str = "acme.test.inspect_first";
+        type Effect = ReadOnly;
+    }
+
+    #[derive(Debug)]
+    struct AppendParagraph {
+        text: String,
+    }
+    impl ExtensionCommand for AppendParagraph {
+        const ID: &'static str = "acme.test.append_paragraph";
+        type Effect = Edit;
+    }
+
+    #[derive(Debug)]
+    struct ConflictingAppend;
+    impl ExtensionCommand for ConflictingAppend {
+        const ID: &'static str = "acme.test.append_paragraph";
+        type Effect = ReadOnly;
+    }
+
+    #[test]
+    fn extension_command_headless_execution_and_undo_round_trip() {
+        use crate::model::{BlockKind, BlockNode, History, Step};
+
+        let mut registry = ExtensionRegistry::new();
+        let mut document = Document::new();
+        let first_id = document.add_paragraph(InlineContent::plain("Hello"), BlockStyle::default());
+        let mut history = History::default();
+
+        assert_eq!(
+            registry.execute_command(InspectFirstBlock, &document, None),
+            CommandExecutionResult::Unregistered
+        );
+
+        registry
+            .register_read_command::<InspectFirstBlock>(|_command, context| {
+                if let Some(first) = context.document().blocks.first() {
+                    context.invalidate_block_layout(first.id);
+                    ReadCommandOutcome::Executed
+                } else {
+                    ReadCommandOutcome::NoOp
+                }
+            })
+            .expect("register read command");
+        registry
+            .register_edit_command::<AppendParagraph>(|command, context| {
+                let id = context.reserve_block_id();
+                Some(Transaction::new(vec![Step::InsertBlock {
+                    index: context.document().blocks.len(),
+                    block: BlockNode::new(
+                        id,
+                        BlockKind::paragraph(InlineContent::plain(&command.text)),
+                        BlockStyle::default(),
+                    ),
+                }]))
+            })
+            .expect("register edit command");
+
+        assert_eq!(
+            registry.execute_command(InspectFirstBlock, &document, None),
+            CommandExecutionResult::Read {
+                outcome: ReadCommandOutcome::Executed,
+                invalidated_blocks: vec![first_id],
+            }
+        );
+        assert_eq!(
+            registry.execute_command(ConflictingAppend, &document, None),
+            CommandExecutionResult::Mismatched
+        );
+
+        let CommandExecutionResult::Edit {
+            transaction: Some(transaction),
+            next_block_id,
+            history_group,
+        } = registry.execute_command(
+            AppendParagraph {
+                text: "World".into(),
+            },
+            &document,
+            None,
+        )
+        else {
+            panic!("expected edit transaction");
+        };
+        document.reserve_block_ids_up_to(next_block_id);
+        let applied = document.apply(*transaction);
+        history.push_inverse_grouped(applied.inverse, history_group);
+        assert_eq!(document.blocks.len(), 2);
+        assert_eq!(
+            document.blocks[1]
+                .kind
+                .inline_content()
+                .map(|inline| inline.text.as_str()),
+            Some("World")
+        );
+
+        history.undo(&mut document).expect("undo extension edit");
+        assert_eq!(document.blocks.len(), 1);
     }
 }

@@ -167,40 +167,18 @@ impl RichDocumentView {
                 });
                 self.active_chip_popover = None;
             }
-            Some((
-                block_id,
-                object_id,
-                InlineObject::SmartChip {
-                    kind,
-                    label,
-                    accent,
-                },
-            )) if self.policy.can_activate_smart_chips() => {
+            Some((block_id, object_id, InlineObject::SmartChip { .. }))
+                if self.policy.can_activate_smart_chips() =>
+            {
                 self.selected_image = None;
-                self.pending_chip = Some(ActiveSmartChipPopover {
-                    block_id,
-                    object_id,
-                    kind,
-                    label,
-                    accent,
-                });
+                self.pending_chip = Some((block_id, object_id));
             }
-            Some((block_id, object_id, InlineObject::Custom { kind, data }))
+            Some((block_id, object_id, InlineObject::Custom { kind, .. }))
                 if self.policy.can_activate_smart_chips()
                     && kind.as_ref() == crate::model::DROPDOWN_KIND =>
             {
                 self.selected_image = None;
-                self.pending_chip = Some(ActiveSmartChipPopover {
-                    block_id,
-                    object_id,
-                    kind: ChipKind::Tag,
-                    label: data
-                        .to_json()
-                        .ok()
-                        .map(|json| self.document.components.inline_fallback(&kind, &json))
-                        .unwrap_or_default(),
-                    accent: None,
-                });
+                self.pending_chip = Some((block_id, object_id));
             }
             _ => {
                 self.selected_image = None;
@@ -477,23 +455,15 @@ impl RichDocumentView {
         self.drag_origin = None;
         self.drag_anchor_pos = None;
         if !self.drag_moved
-            && let Some(chip) = self.pending_chip.take()
+            && let Some((block_id, object_id)) = self.pending_chip.take()
         {
-            let same_open = self.active_chip_popover.as_ref().is_some_and(|open| {
-                open.block_id == chip.block_id && open.object_id == chip.object_id
-            });
-            if same_open {
-                self.active_chip_popover = None;
-            } else {
-                cx.emit(RichDocumentEvent::SmartChipActivated {
-                    block_id: chip.block_id,
-                    object_id: chip.object_id,
-                    kind: chip.kind,
-                    label: chip.label.clone(),
-                });
-                self.active_chip_popover = Some(chip);
-            }
-            cx.notify();
+            self.dispatch_command(
+                RichCommand::ActivateSmartChip {
+                    block_id,
+                    object_id,
+                },
+                cx,
+            );
         } else {
             self.pending_chip = None;
         }

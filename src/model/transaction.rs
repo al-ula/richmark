@@ -11,6 +11,7 @@ use smallvec::SmallVec;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 #[cfg(not(target_family = "wasm"))]
 /// Monotonic timestamp type used for [`History`] coalescing windows.
@@ -3049,17 +3050,41 @@ pub enum HistoryMergeGroup {
     Deleting { block_id: BlockId },
 }
 
+/// Opaque token capturing a specific state in a [`History`] timeline for clean vs. dirty tracking.
+///
+/// Obtained via [`History::savepoint`] or [`History::mark_saved`] and queried with
+/// [`History::is_at_savepoint`] / [`History::is_dirty_since`]. Remains accurate across undo, redo,
+/// coalesced typing bursts, merged compound edits, branching timelines, and replaced documents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HistorySavepoint {
+    history_id: u64,
+    state_id: u64,
+}
+
+static NEXT_HISTORY_ID: AtomicU64 = AtomicU64::new(1);
+
 struct HistoryEntry {
     inverse: Transaction,
     group: HistoryMergeGroup,
     timestamp: HistoryInstant,
+    state_before: u64,
+    state_after: u64,
+}
+
+struct RedoEntry {
+    transaction: Transaction,
+    state_before: u64,
+    state_after: u64,
 }
 
 const DEFAULT_COALESCE_WINDOW: Duration = Duration::from_millis(500);
 
 pub struct History {
+    history_id: u64,
+    current_state: u64,
+    next_state_id: u64,
     undo_stack: Vec<HistoryEntry>,
-    redo_stack: Vec<Transaction>,
+    redo_stack: Vec<RedoEntry>,
     coalesce_window: Duration,
     coalescing_broken: bool,
 }
@@ -3067,6 +3092,9 @@ pub struct History {
 impl Default for History {
     fn default() -> Self {
         Self {
+            history_id: NEXT_HISTORY_ID.fetch_add(1, Ordering::Relaxed),
+            current_state: 0,
+            next_state_id: 1,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             coalesce_window: DEFAULT_COALESCE_WINDOW,
@@ -3076,6 +3104,37 @@ impl Default for History {
 }
 
 impl History {
+    fn alloc_state_id(&mut self) -> u64 {
+        let id = self.next_state_id;
+        self.next_state_id = self.next_state_id.wrapping_add(1);
+        id
+    }
+
+    /// Returns an opaque [`HistorySavepoint`] representing the current document state.
+    pub fn savepoint(&self) -> HistorySavepoint {
+        HistorySavepoint {
+            history_id: self.history_id,
+            state_id: self.current_state,
+        }
+    }
+
+    /// Breaks undo coalescing and returns a [`HistorySavepoint`] for the current document state
+    /// so subsequent edits do not coalesce across the saved boundary.
+    pub fn mark_saved(&mut self) -> HistorySavepoint {
+        self.break_coalescing();
+        self.savepoint()
+    }
+
+    /// Returns `true` when this history is currently at the exact state captured by `savepoint`.
+    pub fn is_at_savepoint(&self, savepoint: HistorySavepoint) -> bool {
+        self.history_id == savepoint.history_id && self.current_state == savepoint.state_id
+    }
+
+    /// Returns `true` when the current state differs from `savepoint`.
+    pub fn is_dirty_since(&self, savepoint: HistorySavepoint) -> bool {
+        !self.is_at_savepoint(savepoint)
+    }
+
     /// Overrides the maximum interval between sequential edits in the same merge group.
     pub fn with_coalesce_window(mut self, window: Duration) -> Self {
         self.coalesce_window = window;
@@ -3106,6 +3165,9 @@ impl History {
     ) {
         self.redo_stack.clear();
 
+        let state_before = self.current_state;
+        let state_after = self.alloc_state_id();
+
         let can_coalesce = !self.coalescing_broken
             && group != HistoryMergeGroup::Atomic
             && self.undo_stack.last().is_some_and(|previous| {
@@ -3123,13 +3185,17 @@ impl History {
                 previous.inverse.selection_before = inverse.selection_before;
             }
             previous.timestamp = timestamp;
+            previous.state_after = state_after;
         } else {
             self.undo_stack.push(HistoryEntry {
                 inverse,
                 group,
                 timestamp,
+                state_before,
+                state_after,
             });
         }
+        self.current_state = state_after;
         self.coalescing_broken = false;
     }
 
@@ -3154,6 +3220,7 @@ impl History {
         }
         older.group = HistoryMergeGroup::Atomic;
         older.timestamp = newer.timestamp;
+        older.state_after = newer.state_after;
         self.coalescing_broken = true;
         true
     }
@@ -3163,19 +3230,27 @@ impl History {
         self.coalescing_broken = true;
         let target_sel = entry.inverse.selection_after.clone();
         let applied = doc.apply(entry.inverse);
-        self.redo_stack.push(applied.inverse);
+        self.current_state = entry.state_before;
+        self.redo_stack.push(RedoEntry {
+            transaction: applied.inverse,
+            state_before: entry.state_before,
+            state_after: entry.state_after,
+        });
         Some((applied.change_set, target_sel))
     }
 
     pub fn redo(&mut self, doc: &mut Document) -> Option<(ChangeSet, Option<DocumentSelection>)> {
-        let tx = self.redo_stack.pop()?;
+        let entry = self.redo_stack.pop()?;
         self.coalescing_broken = true;
-        let target_sel = tx.selection_after.clone();
-        let applied = doc.apply(tx);
+        let target_sel = entry.transaction.selection_after.clone();
+        let applied = doc.apply(entry.transaction);
+        self.current_state = entry.state_after;
         self.undo_stack.push(HistoryEntry {
             inverse: applied.inverse,
             group: HistoryMergeGroup::Atomic,
             timestamp: HistoryInstant::now(),
+            state_before: entry.state_before,
+            state_after: entry.state_after,
         });
         Some((applied.change_set, target_sel))
     }
