@@ -21,27 +21,21 @@ impl NavigationState {
         }
     }
 
-    pub(crate) fn write_decorations(
+    pub(crate) fn matches_in_block(
         &self,
         block_id: BlockId,
-        writer: &mut crate::model::DecorationWriter<'_>,
-    ) {
-        for &index in self.by_block.get(&block_id).into_iter().flatten() {
-            let color = if self.search.active == Some(index) {
-                RgbaColor::rgb(0xff, 0xd5, 0x67)
-            } else {
-                RgbaColor::rgb(0xff, 0xee, 0xa0)
-            };
-            let range = crate::model::BlockByteRange::from_usize_range(
-                self.search.matches[index].range.clone(),
-            );
-            let style = crate::model::InlineDecorationStyle::new()
-                .with_background(color)
-                .with_priority(20);
-            if let Err(error) = writer.push_inline(range, style) {
-                debug_assert!(false, "search match decoration rejected: {error}");
-            }
-        }
+    ) -> impl Iterator<Item = (Range<usize>, bool)> + '_ {
+        self.by_block
+            .get(&block_id)
+            .into_iter()
+            .flatten()
+            .filter_map(|&index| {
+                let search_match = self.search.matches.get(index)?;
+                Some((
+                    search_match.range.clone(),
+                    self.search.active == Some(index),
+                ))
+            })
     }
 }
 

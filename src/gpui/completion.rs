@@ -19,9 +19,8 @@ use crate::model::{
     SharedStr,
 };
 use gpui_kit::{
-    AnyElement, App, BoxShadow, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, StatefulInteractiveElement, Styled, WeakEntity, Window, div, point,
-    px,
+    AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
 };
 use std::ops::Range;
 use std::rc::Rc;
@@ -885,7 +884,7 @@ fn build_highlighted_label(label: &str, match_indices: &[usize], theme: &RichThe
         return div()
             .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.text)
+            .text_color(theme.canvas.text)
             .child(label.to_owned())
             .into_any_element();
     }
@@ -912,9 +911,9 @@ fn build_highlighted_label(label: &str, match_indices: &[usize], theme: &RichThe
                         FontWeight::MEDIUM
                     })
                     .text_color(if current_matched {
-                        theme.accent
+                        theme.ui.item_selected_foreground
                     } else {
-                        theme.text
+                        theme.canvas.text
                     })
                     .child(segment),
             );
@@ -931,9 +930,9 @@ fn build_highlighted_label(label: &str, match_indices: &[usize], theme: &RichThe
                     FontWeight::MEDIUM
                 })
                 .text_color(if current_matched {
-                    theme.accent
+                    theme.ui.item_selected_foreground
                 } else {
-                    theme.text
+                    theme.canvas.text
                 })
                 .child(current_text),
         );
@@ -948,13 +947,7 @@ fn build_default_completion_menu(
     window: &Window,
 ) -> AnyElement {
     let menu_width = px(296.0);
-    let shadow = vec![BoxShadow {
-        color: theme.paper_shadow,
-        offset: point(px(0.0), px(6.0)),
-        blur_radius: px(16.0),
-        spread_radius: px(0.0),
-        inset: false,
-    }];
+    let shadow = theme.ui.popover_shadow.clone();
 
     let header_status = if session.is_loading() {
         "Syncing…".to_owned()
@@ -967,10 +960,11 @@ fn build_default_completion_menu(
     let mut list = div()
         .w(menu_width)
         .p(px(5.0))
-        .rounded(px(10.0))
-        .bg(theme.surface_background)
+        .font_family(theme.ui.font_family.clone())
+        .rounded(px(theme.ui.popover_radius))
+        .bg(theme.ui.popover_background)
         .border_1()
-        .border_color(theme.paper_border)
+        .border_color(theme.ui.popover_border)
         .shadow(shadow.clone())
         .flex()
         .flex_col()
@@ -983,7 +977,7 @@ fn build_default_completion_menu(
                 .items_center()
                 .justify_between()
                 .text_size(px(10.5))
-                .text_color(theme.muted_text)
+                .text_color(theme.canvas.muted_text)
                 .child(session.header_title.clone())
                 .child(header_status),
         );
@@ -999,7 +993,7 @@ fn build_default_completion_menu(
                 .px(px(10.0))
                 .py(px(12.0))
                 .text_size(px(12.0))
-                .text_color(theme.muted_text)
+                .text_color(theme.canvas.muted_text)
                 .child(empty_text),
         );
     } else {
@@ -1014,7 +1008,7 @@ fn build_default_completion_menu(
         {
             let is_selected = absolute_index == session.selected_index;
             let row_bg = if is_selected {
-                theme.selection_background
+                theme.ui.item_selected_background
             } else {
                 gpui_kit::transparent_black()
             };
@@ -1034,7 +1028,7 @@ fn build_default_completion_menu(
                 main_col = main_col.child(
                     div()
                         .text_size(px(11.0))
-                        .text_color(theme.muted_text)
+                        .text_color(theme.canvas.muted_text)
                         .child(subtitle.clone()),
                 );
             }
@@ -1059,7 +1053,7 @@ fn build_default_completion_menu(
                 .id(("rich-completion-row", absolute_index))
                 .px(px(8.0))
                 .py(px(5.0))
-                .rounded(px(6.0))
+                .rounded(px(theme.ui.control_radius))
                 .bg(row_bg)
                 .cursor_pointer()
                 .flex()
@@ -1086,12 +1080,12 @@ fn build_default_completion_menu(
                     div()
                         .px(px(6.0))
                         .py(px(1.5))
-                        .rounded(px(4.0))
-                        .bg(theme.code_background)
+                        .rounded(px(theme.ui.control_radius))
+                        .bg(theme.ui.control_background)
                         .border_1()
-                        .border_color(theme.code_border)
+                        .border_color(theme.ui.control_border)
                         .text_size(px(10.0))
-                        .text_color(theme.muted_text)
+                        .text_color(theme.ui.control_foreground)
                         .child(badge.clone()),
                 );
             }
@@ -1118,12 +1112,12 @@ fn build_default_completion_menu(
             .pt(px(4.0))
             .px(px(8.0))
             .border_t_1()
-            .border_color(theme.code_border)
+            .border_color(theme.ui.separator)
             .flex()
             .items_center()
             .justify_between()
             .text_size(px(10.0))
-            .text_color(theme.muted_text)
+            .text_color(theme.canvas.muted_text)
             .child(accept_hint)
             .child("Esc dismiss"),
     );
@@ -1136,10 +1130,11 @@ fn build_default_completion_menu(
         let mut detail_card = div()
             .w(px(220.0))
             .p(px(10.0))
-            .rounded(px(10.0))
-            .bg(theme.surface_background)
+            .font_family(theme.ui.font_family.clone())
+            .rounded(px(theme.ui.popover_radius))
+            .bg(theme.ui.popover_background)
             .border_1()
-            .border_color(theme.paper_border)
+            .border_color(theme.ui.popover_border)
             .shadow(shadow)
             .flex()
             .flex_col()
@@ -1148,13 +1143,13 @@ fn build_default_completion_menu(
                 div()
                     .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
+                    .text_color(theme.canvas.text)
                     .child(detail.title.clone()),
             )
             .child(
                 div()
                     .text_size(px(11.0))
-                    .text_color(theme.muted_text)
+                    .text_color(theme.canvas.muted_text)
                     .child(detail.description.clone()),
             );
 
@@ -1162,12 +1157,12 @@ fn build_default_completion_menu(
             detail_card = detail_card.child(
                 div()
                     .p(px(7.0))
-                    .rounded(px(6.0))
-                    .bg(theme.code_background)
+                    .rounded(px(theme.ui.card_radius))
+                    .bg(theme.ui.card_background)
                     .border_1()
-                    .border_color(theme.code_border)
+                    .border_color(theme.ui.card_border)
                     .text_size(px(11.0))
-                    .text_color(theme.text)
+                    .text_color(theme.canvas.text)
                     .child(preview.clone()),
             );
         }

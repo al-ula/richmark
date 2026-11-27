@@ -181,6 +181,47 @@ struct CacheKey {
     zoom_q: i32,
 }
 
+/// Pure-Rust layout geometry constants (in typographic points) for built-in block chrome.
+///
+/// Adjust these metrics on [`crate::layout::FlowLayout`] or [`crate::gpui::RichDocumentView`]
+/// to customize block padding, indents, gutters, and rail widths without mutating [`Document`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlockChromeMetrics {
+    pub heading_chevron_size_pt: f32,
+    pub heading_chevron_gap_pt: f32,
+    pub list_marker_gutter_pt: f32,
+    pub checkbox_size_pt: f32,
+    pub code_padding_x_pt: f32,
+    pub code_padding_y_pt: f32,
+    pub code_header_height_pt: f32,
+    pub code_copy_button_width_pt: f32,
+    pub code_copy_button_height_pt: f32,
+    pub blockquote_min_indent_pt: f32,
+    pub blockquote_rail_width_pt: f32,
+    pub horizontal_rule_height_pt: f32,
+    pub table_min_row_height_pt: f32,
+}
+
+impl Default for BlockChromeMetrics {
+    fn default() -> Self {
+        Self {
+            heading_chevron_size_pt: 16.0,
+            heading_chevron_gap_pt: 4.0,
+            list_marker_gutter_pt: 18.0,
+            checkbox_size_pt: 10.5,
+            code_padding_x_pt: 12.0,
+            code_padding_y_pt: 10.0,
+            code_header_height_pt: 20.0,
+            code_copy_button_width_pt: 44.0,
+            code_copy_button_height_pt: 15.0,
+            blockquote_min_indent_pt: 14.0,
+            blockquote_rail_width_pt: 3.0,
+            horizontal_rule_height_pt: 12.0,
+            table_min_row_height_pt: 24.0,
+        }
+    }
+}
+
 /// Incremental layout cache keyed by `(BlockId, version, quantized_width, quantized_zoom)`.
 pub struct LayoutCache<B: GlyphBackend> {
     entries: HashMap<CacheKey, Arc<BlockLayout<B>>>,
@@ -188,6 +229,7 @@ pub struct LayoutCache<B: GlyphBackend> {
     source_hidden_ranges: HashMap<BlockId, Vec<Range<usize>>>,
     ordered_markers: HashMap<BlockId, Arc<str>>,
     footnote_numbers: Arc<HashMap<crate::model::AnchorId, u32>>,
+    chrome_metrics: BlockChromeMetrics,
 }
 
 impl<B: GlyphBackend> Default for LayoutCache<B> {
@@ -198,11 +240,34 @@ impl<B: GlyphBackend> Default for LayoutCache<B> {
             source_hidden_ranges: HashMap::new(),
             ordered_markers: HashMap::new(),
             footnote_numbers: Arc::default(),
+            chrome_metrics: BlockChromeMetrics::default(),
         }
     }
 }
 
 impl<B: GlyphBackend> LayoutCache<B> {
+    /// Returns the active pure-Rust [`BlockChromeMetrics`] used when laying out built-in blocks.
+    pub const fn chrome_metrics(&self) -> BlockChromeMetrics {
+        self.chrome_metrics
+    }
+
+    /// Updates [`BlockChromeMetrics`] and clears cached block layouts when values change.
+    pub fn set_chrome_metrics(&mut self, metrics: BlockChromeMetrics) -> bool {
+        if self.chrome_metrics == metrics {
+            return false;
+        }
+        self.chrome_metrics = metrics;
+        self.entries.clear();
+        self.latest_by_id.clear();
+        true
+    }
+
+    /// Clears cached block layouts while preserving source hidden ranges, ordered list markers,
+    /// footnote numbers, and [`BlockChromeMetrics`].
+    pub fn invalidate_all_layouts(&mut self) {
+        self.entries.clear();
+        self.latest_by_id.clear();
+    }
     pub fn invalidate_block(&mut self, id: BlockId) {
         if let Some(old_key) = self.latest_by_id.remove(&id) {
             self.entries.remove(&old_key);
@@ -446,14 +511,15 @@ pub fn layout_block<S: TextShaper>(
                     shaper,
                 );
                 let height = para.height;
-                let chevron_size = pt_to_px(16.0, zoom);
+                let chrome_metrics = cache.chrome_metrics;
+                let chevron_size = pt_to_px(chrome_metrics.heading_chevron_size_pt.max(4.0), zoom);
                 let first_line_center = para
                     .lines
                     .first()
                     .map(|line| line.baseline_y - line.ascent * 0.38)
                     .unwrap_or(height * 0.5);
                 let chevron_rect = Rect::new(
-                    -chevron_size - pt_to_px(4.0, zoom),
+                    -chevron_size - pt_to_px(chrome_metrics.heading_chevron_gap_pt.max(0.0), zoom),
                     first_line_center - chevron_size * 0.5,
                     chevron_size,
                     chevron_size,
@@ -497,15 +563,18 @@ pub fn layout_block<S: TextShaper>(
                 let marker = list_marker.map(str::to_string).unwrap_or_else(|| {
                     default_list_marker(item.kind, item.indent_level, 1, item.checked)
                 });
+                let chrome_metrics = cache.chrome_metrics;
                 let indent_start = pt_to_px(block.style.indent_start_pt, zoom);
-                let gutter_x = (indent_start - pt_to_px(18.0, zoom)).max(0.0);
+                let gutter_x = (indent_start
+                    - pt_to_px(chrome_metrics.list_marker_gutter_pt.max(4.0), zoom))
+                .max(0.0);
                 let baseline_y = para
                     .lines
                     .first()
                     .map(|line| line.baseline_y)
                     .unwrap_or(pt_to_px(11.0, zoom));
                 let checkbox_rect = item.checked.map(|_| {
-                    let box_size = pt_to_px(10.5, zoom);
+                    let box_size = pt_to_px(chrome_metrics.checkbox_size_pt.max(6.0), zoom);
                     let center_y = para
                         .lines
                         .first()
@@ -534,9 +603,10 @@ pub fn layout_block<S: TextShaper>(
                     .kind
                     .code_block_data()
                     .and_then(|code| code.language.clone());
-                let pad_x = pt_to_px(12.0, zoom);
-                let pad_y = pt_to_px(10.0, zoom);
-                let header_h = pt_to_px(20.0, zoom);
+                let chrome_metrics = cache.chrome_metrics;
+                let pad_x = pt_to_px(chrome_metrics.code_padding_x_pt.max(0.0), zoom);
+                let pad_y = pt_to_px(chrome_metrics.code_padding_y_pt.max(0.0), zoom);
+                let header_h = pt_to_px(chrome_metrics.code_header_height_pt.max(0.0), zoom);
                 let inner_w = (max_width - 2.0 * pad_x).max(40.0);
                 let para = layout_paragraph_for_block(
                     Some(block.id),
@@ -549,8 +619,8 @@ pub fn layout_block<S: TextShaper>(
                     shaper,
                 );
                 let total_h = header_h + para.height + 2.0 * pad_y;
-                let button_w = pt_to_px(44.0, zoom);
-                let button_h = pt_to_px(15.0, zoom);
+                let button_w = pt_to_px(chrome_metrics.code_copy_button_width_pt.max(12.0), zoom);
+                let button_h = pt_to_px(chrome_metrics.code_copy_button_height_pt.max(10.0), zoom);
                 let copy_button_rect = Rect::new(
                     (max_width - button_w - pt_to_px(8.0, zoom)).max(pt_to_px(4.0, zoom)),
                     pt_to_px(4.5, zoom),
@@ -618,7 +688,14 @@ pub fn layout_block<S: TextShaper>(
             editable_slots,
         } => {
             if kind.as_ref() == block_kinds::BLOCKQUOTE {
-                let indent_px = pt_to_px(block.style.indent_start_pt.max(14.0), zoom);
+                let chrome_metrics = cache.chrome_metrics;
+                let indent_px = pt_to_px(
+                    block
+                        .style
+                        .indent_start_pt
+                        .max(chrome_metrics.blockquote_min_indent_pt.max(4.0)),
+                    zoom,
+                );
                 let child_max_w = (max_width - indent_px).max(40.0);
                 let mut placed = Vec::with_capacity(children.len());
                 let mut y = 0.0f32;
@@ -640,7 +717,8 @@ pub fn layout_block<S: TextShaper>(
                     y += ch;
                 }
                 let total_h = y.max(pt_to_px(16.0, zoom));
-                let bar_w = pt_to_px(3.0, zoom).max(2.0);
+                let bar_w =
+                    pt_to_px(chrome_metrics.blockquote_rail_width_pt.max(1.0), zoom).max(1.0);
                 BlockLayout {
                     id: block.id,
                     version: block.version,
@@ -772,7 +850,10 @@ pub fn layout_block<S: TextShaper>(
         }
         BlockKind::Leaf { kind, data } => {
             if kind.as_ref() == block_kinds::HORIZONTAL_RULE {
-                let h = pt_to_px(12.0, zoom);
+                let h = pt_to_px(
+                    cache.chrome_metrics.horizontal_rule_height_pt.max(2.0),
+                    zoom,
+                );
                 BlockLayout {
                     id: block.id,
                     version: block.version,
@@ -833,7 +914,8 @@ fn layout_table<S: TextShaper>(
     col_x.push(acc_x);
 
     let row_count = table.rows.len();
-    let mut row_heights = vec![pt_to_px(24.0, zoom); row_count];
+    let mut row_heights =
+        vec![pt_to_px(cache.chrome_metrics.table_min_row_height_pt.max(8.0), zoom); row_count];
 
     struct MeasuredCell<B: GlyphBackend> {
         cell_id: BlockId,

@@ -12,9 +12,9 @@ use crate::model::{
     UpdateInlineEquation,
 };
 use gpui_kit::{
-    AppContext, BoxShadow, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Subscription, WeakEntity, Window, div, point, px,
+    AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription,
+    WeakEntity, Window, div, px,
 };
 
 fn build_source_document(source: &str, single_line: bool) -> Document {
@@ -81,7 +81,7 @@ fn plain_text_editor_policy(editable: bool) -> InteractionPolicy {
 
 fn source_editor_theme(theme: &RichTheme) -> RichTheme {
     let mut editor_theme = theme.clone();
-    editor_theme.surface_background = theme.code_background;
+    editor_theme.canvas.surface_background = theme.ui.input_background;
     editor_theme
 }
 
@@ -440,22 +440,19 @@ impl Render for InlineEquationPopoverEditor {
         let theme = &self.theme;
         let width_px = pt_to_px(256.0, self.zoom).clamp(240.0, 420.0);
         let input_h = pt_to_px(26.0, self.zoom).max(26.0);
+        let cancel_hover_bg = theme.ui.control_hover_background;
+        let primary_hover_bg = theme.ui.primary_hover_background;
 
         let mut container = div()
             .id(("inline-equation-popover", self.object_id.0))
             .w(px(width_px))
             .p(px(8.0))
-            .rounded(px(8.0))
-            .bg(theme.surface_background)
+            .font_family(theme.ui.font_family.clone())
+            .rounded(px(theme.ui.popover_radius))
+            .bg(theme.ui.popover_background)
             .border_1()
-            .border_color(theme.paper_border)
-            .shadow(vec![BoxShadow {
-                color: theme.paper_shadow,
-                offset: point(px(0.0), px(4.0)),
-                blur_radius: px(12.0),
-                spread_radius: px(0.0),
-                inset: false,
-            }])
+            .border_color(theme.ui.popover_border)
+            .shadow(theme.ui.popover_shadow.clone())
             .flex()
             .flex_col()
             .gap(px(6.0))
@@ -480,7 +477,7 @@ impl Render for InlineEquationPopoverEditor {
                         div()
                             .text_size(px(10.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.muted_text)
+                            .text_color(theme.canvas.muted_text)
                             .child("LaTeX Equation"),
                     )
                     .child(
@@ -493,10 +490,11 @@ impl Render for InlineEquationPopoverEditor {
                                     .id(("inline-eq-cancel", self.object_id.0))
                                     .px(px(6.0))
                                     .py(px(1.5))
-                                    .rounded(px(4.0))
+                                    .rounded(px(theme.ui.control_radius))
                                     .text_size(px(10.0))
-                                    .text_color(theme.muted_text)
+                                    .text_color(theme.ui.control_foreground)
                                     .cursor_pointer()
+                                    .hover(move |style| style.bg(cancel_hover_bg))
                                     .on_click(cx.listener(|this, _event, window, cx| {
                                         this.cancel_and_close(window, cx);
                                     }))
@@ -507,11 +505,12 @@ impl Render for InlineEquationPopoverEditor {
                                     .id(("inline-eq-done", self.object_id.0))
                                     .px(px(7.0))
                                     .py(px(1.5))
-                                    .rounded(px(4.0))
-                                    .bg(theme.accent)
+                                    .rounded(px(theme.ui.control_radius))
+                                    .bg(theme.ui.primary_background)
                                     .text_size(px(10.0))
-                                    .text_color(theme.accent_foreground)
+                                    .text_color(theme.ui.primary_foreground)
                                     .cursor_pointer()
+                                    .hover(move |style| style.bg(primary_hover_bg))
                                     .on_click(cx.listener(|this, _event, window, cx| {
                                         this.commit_and_close(window, cx);
                                     }))
@@ -523,24 +522,25 @@ impl Render for InlineEquationPopoverEditor {
                 div()
                     .w_full()
                     .h(px(input_h))
-                    .rounded(px(4.0))
+                    .rounded(px(theme.ui.control_radius))
                     .border_1()
-                    .border_color(theme.code_border)
-                    .bg(theme.code_background)
+                    .border_color(theme.ui.input_focus_border)
+                    .bg(theme.ui.input_background)
                     .overflow_hidden()
                     .child(self.editor_view.clone()),
             );
 
         if let Some(error) = &self.error_message {
-            let error_color = if theme.is_dark() {
-                crate::gpui::shaper::rgba_to_hsla(crate::model::RgbaColor::rgb(0xff, 0x7b, 0x72))
-            } else {
-                crate::gpui::shaper::rgba_to_hsla(crate::model::RgbaColor::rgb(0xcf, 0x22, 0x2e))
-            };
             container = container.child(
                 div()
+                    .px(px(6.0))
+                    .py(px(3.0))
+                    .rounded(px(theme.ui.control_radius))
+                    .bg(theme.ui.danger_background)
+                    .border_1()
+                    .border_color(theme.ui.danger_border)
                     .text_size(px(10.0))
-                    .text_color(error_color)
+                    .text_color(theme.ui.danger_foreground)
                     .child(error.clone()),
             );
         }

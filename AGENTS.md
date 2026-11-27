@@ -29,6 +29,17 @@ On Linux, `gpui-kit` transitively uses `yeslogic-fontconfig-sys`, which queries 
 * Use `cargo add` to add crate dependencies.
 * Prefer rustdocs (`///` and `//!`) for documenting current code over separate standalone documentation files. Plans and progress trackers (such as `ARCHITECTURE.md`) are outside this rule and belong in the repository.
 
+## UI & Styling Guidelines
+
+* **Keep `RichTheme` domains strictly separated (`src/gpui/theme.rs`)**: Every token belongs to one domain (`canvas`, `paper`, `blocks`, `ui`, `scrollbar`, `debug`). Scope `paper.*` exclusively to the Layer 0 paper sheet, `blocks.*` exclusively to built-in document blocks and inline content, and `canvas.selection_background` exclusively to text selection. Use `theme.ui.*` for all popovers, menus, buttons, dividers, embedded cards, inputs, resize handles, and error states.
+* **Avoid hardcoded UI visual constants**: Source colors (including search highlights and error states), UI font families (`theme.ui.font_family`), radii, and shadows from `RichTheme`. Keep `RichTheme::light()`, `RichTheme::dark()`, and `RichTheme::from_gpui_theme()` (mapping `gpui_kit::base::Theme`'s `colors`, `radius`, `typography`, and `shadow` tokens) updated whenever adding tokens.
+* **Provide complete interactive states on UI controls**: Floating popovers and menus must apply `theme.ui.popover_{background, border, radius, shadow}` and `theme.ui.font_family`. Interactive buttons, tabs, header pills, and menu rows must define hover and selected/active states using `theme.ui.{control_*, item_*, primary_*}`.
+* **Support `RichEditor` framing and safe small-viewport geometry**: Preserve transparent Layer 0 handling (`alpha <= 0.0` skips full-viewport fills) so callers can style outer borders, backgrounds, radii, and focus rings via `RichEditor` (`Styled`). Guard all viewport-derived `.clamp(min, max)` calculations so `1x1` initial web/GPUI viewports never panic.
+* **Keep extension styling decoupled from core `RichTheme` and `RichDocumentView`**:
+  * Built-in and third-party extensions inherit shared tokens from `theme.ui` and resolve optional typed overrides through `RichTheme::extension_theme::<T>()` (for example `EquationTheme`, `MermaidTheme`). Avoid adding extension-specific fields directly onto `RichTheme`.
+  * Core view popovers expose optional renderer callbacks on `RichDocumentView` (`CompletionMenuRenderer`, `SmartChipPopoverRenderer`, `DropdownMenuRenderer`). Plugin-specific UI renderer overrides belong on each plugin's config struct (such as `EmojiConfig::picker_renderer`).
+* **Separate view presentation from persisted `Document` data**: View-only typography overrides (`StyleSheet` overlays merged during layout) and layout-affecting chrome geometry (`BlockChromeMetrics`) must stay in pure Rust inside `src/model` and `src/layout`, invalidate `LayoutCache` when changed, and leave `Document.stylesheet` and CRDT sync state untouched.
+
 ## Testing & Build Strategy
 
 * Always limit parallel Cargo jobs (for example, `cargo test --no-default-features -j 4`, `cargo check --all-targets -j 4`, `cargo check --all-targets --features gpui-fast -j 4`, `cargo build -j 4`).

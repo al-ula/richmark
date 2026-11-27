@@ -74,12 +74,14 @@ fn build_label_document(text: &str) -> Document {
 
 fn source_editor_theme(theme: &RichTheme) -> RichTheme {
     let mut editor_theme = theme.clone();
-    editor_theme.surface_background = theme.code_background;
+    editor_theme.canvas.surface_background = theme.ui.input_background;
     editor_theme
 }
 
 fn label_editor_theme(theme: &RichTheme) -> RichTheme {
-    theme.clone()
+    let mut editor_theme = theme.clone();
+    editor_theme.canvas.surface_background = theme.ui.input_background;
+    editor_theme
 }
 
 fn plain_text_editor_policy(editable: bool) -> InteractionPolicy {
@@ -427,10 +429,10 @@ impl Render for MermaidLabelEditor {
         div()
             .size_full()
             .overflow_hidden()
-            .rounded(px(pt_to_px(3.5, self.zoom)))
+            .rounded(px(pt_to_px(self.theme.ui.control_radius, self.zoom)))
             .border_1()
-            .border_color(self.theme.accent)
-            .bg(self.theme.surface_background)
+            .border_color(self.theme.ui.input_focus_border)
+            .bg(self.theme.ui.input_background)
             .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
                 cx.stop_propagation();
             })

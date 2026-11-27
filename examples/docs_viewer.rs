@@ -1,9 +1,9 @@
 //! Demo GPUI application showcasing the non-paginated `gpui-rich` renderer.
 
 use gpui_kit::{
-    App, AppContext, BoxShadow, ClipboardItem, Context, Entity, FontWeight as GpuiFontWeight,
-    ImageFormat, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, point, px, rgb,
+    App, AppContext, ClipboardItem, Context, Entity, FontWeight as GpuiFontWeight, ImageFormat,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px, rgb,
 };
 use gpui_rich::gpui::{
     BlockRenderContext, BlockRenderer, CompletionAccept, CompletionAcceptKeys,
@@ -11,7 +11,7 @@ use gpui_rich::gpui::{
     CompletionQueryContext, CompletionQueryResult, CompletionTrigger, CustomRenderOutput,
     InlineRenderContext, InlineRenderer, MemoryAssetProvider, OverlayAnchor, OverlayDismissPolicy,
     OverlayId, OverlayPlacement, OverlaySpec, OverlayZLayer, RichDocumentEvent, RichDocumentView,
-    RichTheme, ToolbarState, ViewState, fuzzy_match_label, inline_preview_suffix,
+    RichEditor, RichTheme, ToolbarState, ViewState, fuzzy_match_label, inline_preview_suffix,
 };
 use gpui_rich::layout::{InlineBoxMetrics, Insets, pt_to_px};
 use gpui_rich::model::{
@@ -769,18 +769,19 @@ fn sync_selection_bubble_overlay(view: &mut RichDocumentView, cx: &mut Context<R
         OverlayAnchor::Selection,
         |context, _window, _cx| {
             let theme = context.theme;
+            let hover_bg = theme.ui.control_hover_background;
             let build_btn = |id: &'static str, label: &'static str, cmd: RichCommand| {
                 let view = context.view.clone();
                 div()
                     .id(id)
                     .px(px(7.0))
                     .py(px(3.0))
-                    .rounded(px(5.0))
+                    .rounded(px(theme.ui.control_radius))
                     .text_size(px(11.5))
                     .font_weight(GpuiFontWeight::SEMIBOLD)
-                    .text_color(theme.text)
+                    .text_color(theme.canvas.text)
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.code_background))
+                    .hover(move |style| style.bg(hover_bg))
                     .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
                         cx.stop_propagation();
                         let command = cmd.clone();
@@ -794,17 +795,12 @@ fn sync_selection_bubble_overlay(view: &mut RichDocumentView, cx: &mut Context<R
             div()
                 .px(px(5.0))
                 .py(px(4.0))
-                .rounded(px(8.0))
-                .bg(theme.surface_background)
+                .font_family(theme.ui.font_family.clone())
+                .rounded(px(theme.ui.popover_radius))
+                .bg(theme.ui.popover_background)
                 .border_1()
-                .border_color(theme.paper_border)
-                .shadow(vec![BoxShadow {
-                    color: theme.paper_shadow,
-                    offset: point(px(0.0), px(4.0)),
-                    blur_radius: px(12.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }])
+                .border_color(theme.ui.popover_border)
+                .shadow(theme.ui.popover_shadow.clone())
                 .flex()
                 .items_center()
                 .gap(px(2.0))
@@ -1802,7 +1798,7 @@ impl Render for DocsViewerApp {
             root = root.child(format_bar);
         }
 
-        let mut root = root.child(div().flex_1().size_full().child(self.document_view.clone()));
+        let mut root = root.child(RichEditor::new(&self.document_view).flex_1().size_full());
 
         if self.font_menu_open && policy.editing.enabled {
             let menu_bg = if dark { rgb(0x161b22) } else { rgb(0xffffff) };

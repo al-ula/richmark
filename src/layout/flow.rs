@@ -1,13 +1,15 @@
 use crate::layout::block::{
-    BlockLayout, BlockLayoutKind, LayoutCache, PlacedChildBlock, default_list_marker,
+    BlockChromeMetrics, BlockLayout, BlockLayoutKind, LayoutCache, PlacedChildBlock,
+    default_list_marker,
 };
 use crate::layout::geometry::{Point, Rect, pt_to_px};
 use crate::layout::line::{HitResult, LineFragment, ParagraphLayout};
 use crate::layout::shaper::{GlyphBackend, TextShaper};
 use crate::model::{
     Affinity, BlockId, BlockKind, BlockNode, BlockWidth, DocPos, Document, DocumentLayoutConfig,
-    DocumentSelection, Edges, HorizontalLayout, InlineObjectId, ListId, PathSegment,
+    DocumentSelection, Edges, HorizontalLayout, InlineObjectId, ListId, PathSegment, StyleSheet,
 };
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -300,6 +302,8 @@ pub struct FlowLayout<B: GlyphBackend> {
     last_zoom: f32,
     last_horizontal_layout: HorizontalLayout,
     last_margins_pt: Edges,
+    style_override: Option<StyleSheet>,
+    presentation_dirty: bool,
 }
 
 impl<B: GlyphBackend> Default for FlowLayout<B> {
@@ -319,11 +323,50 @@ impl<B: GlyphBackend> Default for FlowLayout<B> {
             last_zoom: 1.0,
             last_horizontal_layout: HorizontalLayout::default(),
             last_margins_pt: DocumentLayoutConfig::default().active_margins_pt(),
+            style_override: None,
+            presentation_dirty: false,
         }
     }
 }
 
 impl<B: GlyphBackend> FlowLayout<B> {
+    /// Returns the view-level [`StyleSheet`] overlay applied on top of [`Document::stylesheet`].
+    pub fn style_override(&self) -> Option<&StyleSheet> {
+        self.style_override.as_ref()
+    }
+
+    /// Replaces or clears the view-level [`StyleSheet`] overlay without mutating [`Document`].
+    pub fn set_style_override(&mut self, overlay: Option<StyleSheet>) -> bool {
+        if self.style_override == overlay {
+            return false;
+        }
+        self.style_override = overlay;
+        self.cache.invalidate_all_layouts();
+        self.presentation_dirty = true;
+        true
+    }
+
+    /// Resolves the effective [`StyleSheet`] by merging any view-level overlay onto `base`.
+    pub fn effective_stylesheet<'a>(&self, base: &'a StyleSheet) -> Cow<'a, StyleSheet> {
+        match &self.style_override {
+            Some(overlay) if !overlay.styles.is_empty() => Cow::Owned(base.merged_with(overlay)),
+            _ => Cow::Borrowed(base),
+        }
+    }
+
+    /// Returns the active pure-Rust [`BlockChromeMetrics`] used for built-in block chrome.
+    pub const fn chrome_metrics(&self) -> BlockChromeMetrics {
+        self.cache.chrome_metrics()
+    }
+
+    /// Updates [`BlockChromeMetrics`] and invalidates cached block layouts when values change.
+    pub fn set_chrome_metrics(&mut self, metrics: BlockChromeMetrics) -> bool {
+        if !self.cache.set_chrome_metrics(metrics) {
+            return false;
+        }
+        self.presentation_dirty = true;
+        true
+    }
     pub fn total_height(&self) -> f32 {
         self.top_padding_px + self.height_index.total_height() + self.bottom_padding_px
     }
@@ -387,7 +430,9 @@ impl<B: GlyphBackend> FlowLayout<B> {
         }
 
         let active_margins_pt = doc.config.active_margins_pt();
-        let geometry_changed = (horizontal.column_width - self.last_column_width).abs() > 0.5
+        let presentation_changed = std::mem::take(&mut self.presentation_dirty);
+        let geometry_changed = presentation_changed
+            || (horizontal.column_width - self.last_column_width).abs() > 0.5
             || (zoom - self.last_zoom).abs() > 0.001
             || doc.config.horizontal_layout != self.last_horizontal_layout
             || active_margins_pt != self.last_margins_pt;
@@ -395,6 +440,8 @@ impl<B: GlyphBackend> FlowLayout<B> {
         self.last_zoom = zoom;
         self.last_horizontal_layout = doc.config.horizontal_layout;
         self.last_margins_pt = active_margins_pt;
+
+        let effective_sheet = self.effective_stylesheet(&doc.stylesheet);
 
         let prev_metrics: HashMap<BlockId, BlockMetrics> = self
             .block_ids
@@ -433,7 +480,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
                 self.metrics.push(*prev);
             } else {
                 self.metrics
-                    .push(estimate_block_metrics(block, &doc.stylesheet, max_w, zoom));
+                    .push(estimate_block_metrics(block, &effective_sheet, max_w, zoom));
             }
         }
 
@@ -492,6 +539,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
         let start_idx = self.height_index.index_at_y(start_y);
         let mut idx = start_idx;
         let mut measured_indices = Vec::new();
+        let effective_sheet = self.effective_stylesheet(&doc.stylesheet);
 
         while idx < doc.blocks.len() {
             let y_rel = self.height_index.prefix_sum(idx);
@@ -510,7 +558,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
                 let layout = self.cache.get_or_layout(
                     block,
                     marker,
-                    &doc.stylesheet,
+                    &effective_sheet,
                     &doc.config,
                     max_w,
                     zoom,
@@ -546,7 +594,8 @@ impl<B: GlyphBackend> FlowLayout<B> {
 
     fn sync_geometry_if_needed(&mut self, doc: &Document, viewport_width: f32, zoom: f32) {
         let horizontal = resolve_horizontal_metrics(viewport_width, &doc.config, zoom);
-        if self.block_ids.len() != doc.blocks.len()
+        if self.presentation_dirty
+            || self.block_ids.len() != doc.blocks.len()
             || (horizontal.column_width - self.last_column_width).abs() > 0.5
             || (zoom - self.last_zoom).abs() > 0.001
             || doc.config.horizontal_layout != self.last_horizontal_layout
@@ -577,10 +626,11 @@ impl<B: GlyphBackend> FlowLayout<B> {
         let (block_x, max_w) =
             resolve_block_horizontal_span(viewport_width, &doc.config, block.width_mode, zoom);
         let marker = self.list_markers.get(idx).and_then(Option::as_deref);
+        let effective_sheet = self.effective_stylesheet(&doc.stylesheet);
         let layout = self.cache.get_or_layout(
             block,
             marker,
-            &doc.stylesheet,
+            &effective_sheet,
             &doc.config,
             max_w,
             zoom,
@@ -627,10 +677,11 @@ impl<B: GlyphBackend> FlowLayout<B> {
             resolve_block_horizontal_span(viewport_width, &doc.config, block.width_mode, zoom);
         let by = self.block_y(idx);
         let marker = self.list_markers[idx].as_deref();
+        let effective_sheet = self.effective_stylesheet(&doc.stylesheet);
         let layout = self.cache.get_or_layout(
             block,
             marker,
-            &doc.stylesheet,
+            &effective_sheet,
             &doc.config,
             max_w,
             zoom,
@@ -1265,10 +1316,11 @@ impl<B: GlyphBackend> FlowLayout<B> {
             resolve_block_horizontal_span(viewport_width, &doc.config, top_block.width_mode, zoom);
         let block_y = self.block_y(top_index);
         let marker = self.list_markers.get(top_index).and_then(|m| m.as_deref());
+        let effective_sheet = self.effective_stylesheet(&doc.stylesheet);
         let layout = self.cache.get_or_layout(
             top_block,
             marker,
-            &doc.stylesheet,
+            &effective_sheet,
             &doc.config,
             max_width,
             zoom,
@@ -1875,5 +1927,96 @@ fn estimate_block_metrics(
         space_before,
         space_after,
         measured: false,
+    }
+}
+
+#[cfg(test)]
+mod presentation_tests {
+    use super::*;
+    use crate::layout::shaper::MockShaper;
+    use crate::model::{BlockStyle, InlineContent, InlineStyle, LineHeight, NamedStyle, StyleId};
+
+    #[test]
+    fn view_style_override_changes_layout_without_mutating_document_stylesheet() {
+        let mut document = Document::new();
+        let heading_id = document.alloc_block_id();
+        document.blocks.push(BlockNode::new(
+            heading_id,
+            BlockKind::heading(1, false, InlineContent::plain("Heading")),
+            BlockStyle::named(StyleId::HEADING_1),
+        ));
+        let original_stylesheet = document.stylesheet.clone();
+
+        let mut flow = FlowLayout::default();
+        let mut shaper = MockShaper;
+        let baseline =
+            flow.layout_visible_blocks(&document, 0.0, 600.0, 400.0, 100.0, 1.0, &mut shaper);
+        let baseline_height = baseline[0].layout.height;
+        let baseline_after = baseline[0].layout.space_after_px;
+
+        let overlay = StyleSheet::empty().with_style(NamedStyle {
+            id: StyleId::HEADING_1,
+            name: "Large Heading 1".into(),
+            text: InlineStyle::default().with_font_size(36.0),
+            space_before_pt: 24.0,
+            space_after_pt: 20.0,
+            line_height: LineHeight::Multiplier(1.3),
+        });
+        assert!(flow.set_style_override(Some(overlay)));
+
+        let overridden =
+            flow.layout_visible_blocks(&document, 0.0, 600.0, 400.0, 100.0, 1.0, &mut shaper);
+        assert!(overridden[0].layout.height > baseline_height);
+        assert!(overridden[0].layout.space_after_px > baseline_after);
+        assert_eq!(document.stylesheet, original_stylesheet);
+    }
+
+    #[test]
+    fn chrome_metrics_update_block_geometry_and_invalidate_layout_cache() {
+        let mut document = Document::new();
+        let code_id = document.alloc_block_id();
+        document.blocks.push(BlockNode::new(
+            code_id,
+            BlockKind::code_block(Some("rust".into()), InlineContent::plain("fn main() {}")),
+            BlockStyle::named(StyleId::CODE_BLOCK),
+        ));
+        let quote_para_id = document.alloc_block_id();
+        let quote_id = document.alloc_block_id();
+        document.blocks.push(BlockNode::new(
+            quote_id,
+            BlockKind::blockquote(vec![BlockNode::new(
+                quote_para_id,
+                BlockKind::paragraph(InlineContent::plain("Quoted text")),
+                BlockStyle::default(),
+            )]),
+            BlockStyle::default(),
+        ));
+
+        let mut flow = FlowLayout::default();
+        let mut shaper = MockShaper;
+        let baseline =
+            flow.layout_visible_blocks(&document, 0.0, 600.0, 400.0, 100.0, 1.0, &mut shaper);
+        let baseline_code_height = baseline[0].layout.height;
+        let baseline_bar_width = match &baseline[1].layout.kind {
+            BlockLayoutKind::Blockquote { bar_rect, .. } => bar_rect.width,
+            other => panic!("expected blockquote layout, got {other:?}"),
+        };
+
+        let metrics = BlockChromeMetrics {
+            code_header_height_pt: 34.0,
+            code_padding_y_pt: 18.0,
+            blockquote_rail_width_pt: 6.0,
+            ..BlockChromeMetrics::default()
+        };
+        assert!(flow.set_chrome_metrics(metrics));
+
+        let updated =
+            flow.layout_visible_blocks(&document, 0.0, 600.0, 400.0, 100.0, 1.0, &mut shaper);
+        assert!(updated[0].layout.height > baseline_code_height);
+        let updated_bar_width = match &updated[1].layout.kind {
+            BlockLayoutKind::Blockquote { bar_rect, .. } => bar_rect.width,
+            other => panic!("expected blockquote layout, got {other:?}"),
+        };
+        assert!(updated_bar_width > baseline_bar_width);
     }
 }

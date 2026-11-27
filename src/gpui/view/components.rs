@@ -7,7 +7,54 @@ use crate::model::{
         VARIABLE_KIND,
     },
 };
-use gpui_kit::StatefulInteractiveElement;
+use gpui_kit::{AnyElement, App, Entity, StatefulInteractiveElement, Window};
+use std::rc::Rc;
+
+/// Snapshot passed to a custom [`DropdownMenuRenderer`] overriding the default component dropdown
+/// popover UI.
+pub struct DropdownMenuSnapshot<'render> {
+    pub block_id: BlockId,
+    pub object_id: InlineObjectId,
+    pub selected_option_id: &'render str,
+    pub options: &'render [DropdownOption],
+    pub can_choose: bool,
+    pub view: Entity<RichDocumentView>,
+    pub theme: &'render RichTheme,
+    pub zoom: f32,
+}
+
+impl DropdownMenuSnapshot<'_> {
+    /// Dispatches [`ComponentCommand::SelectDropdownOption`] and closes the dropdown popover.
+    pub fn select_option(&self, option_id: String, cx: &mut App) {
+        if !self.can_choose {
+            return;
+        }
+        let block_id = self.block_id;
+        let object_id = self.object_id;
+        self.view.update(cx, |this, cx| {
+            this.dispatch_command(
+                RichCommand::Component(ComponentCommand::SelectDropdownOption {
+                    block_id,
+                    object_id,
+                    option_id,
+                }),
+                cx,
+            );
+            this.dismiss_chip_popover(cx);
+        });
+    }
+
+    /// Dismisses the active dropdown popover without modifying the document.
+    pub fn dismiss(&self, cx: &mut App) {
+        self.view.update(cx, |this, cx| {
+            this.dismiss_chip_popover(cx);
+        });
+    }
+}
+
+/// Optional host callback overriding the default component dropdown menu UI.
+pub type DropdownMenuRenderer =
+    Rc<dyn Fn(&DropdownMenuSnapshot<'_>, &mut Window, &mut App) -> AnyElement>;
 
 pub(super) fn execute_component_command(
     view: &mut RichDocumentView,
@@ -382,40 +429,77 @@ pub(crate) fn build_dropdown_options(
     popover: &ActiveSmartChipPopover,
     view: gpui_kit::Entity<RichDocumentView>,
     theme: &RichTheme,
+    zoom: f32,
+    custom_renderer: Option<&DropdownMenuRenderer>,
+    window: &mut Window,
     cx: &mut gpui_kit::App,
-) -> Option<(gpui_kit::AnyElement, usize)> {
-    let this = view.read(cx);
-    let (_, selected_id, options) =
-        dropdown_options_for_inline(&this.document, popover.block_id, popover.object_id)?;
-    let editing = this.policy.editing;
-    let can_choose = editing.enabled && editing.components;
+) -> Option<(gpui_kit::AnyElement, usize, bool)> {
+    let (selected_id, options, can_choose) = {
+        let this = view.read(cx);
+        let (_, selected_id, options) =
+            dropdown_options_for_inline(&this.document, popover.block_id, popover.object_id)?;
+        let editing = this.policy.editing;
+        (selected_id, options, editing.enabled && editing.components)
+    };
     let option_count = options.len();
+    if let Some(renderer) = custom_renderer {
+        let snapshot = DropdownMenuSnapshot {
+            block_id: popover.block_id,
+            object_id: popover.object_id,
+            selected_option_id: &selected_id,
+            options: &options,
+            can_choose,
+            view,
+            theme,
+            zoom,
+        };
+        return Some((renderer(&snapshot, window, cx), option_count, true));
+    }
+    let hover_bg = theme.ui.item_hover_background;
     let mut menu = gpui_kit::div()
         .id("rich-dropdown-options")
         .p(gpui_kit::px(6.0))
-        .rounded(gpui_kit::px(7.0))
-        .bg(theme.surface_background)
+        .font_family(theme.ui.font_family.clone())
+        .rounded(gpui_kit::px(theme.ui.popover_radius))
+        .bg(theme.ui.popover_background)
         .border_1()
-        .border_color(theme.paper_border)
+        .border_color(theme.ui.popover_border)
+        .shadow(theme.ui.popover_shadow.clone())
         .flex()
         .max_h(gpui_kit::px(240.0))
         .overflow_y_scroll()
-        .flex_col();
+        .flex_col()
+        .gap(gpui_kit::px(2.0));
     for option in options {
         let selected = option.id == selected_id;
+        let row_bg = if selected {
+            theme.ui.item_selected_background
+        } else {
+            gpui_kit::transparent_black()
+        };
         let row = gpui_kit::div()
             .id(format!("rich-dropdown-option-{}", option.id))
             .px(gpui_kit::px(8.0))
             .py(gpui_kit::px(5.0))
-            .rounded(gpui_kit::px(4.0))
-            .text_color(if selected { theme.accent } else { theme.text })
+            .rounded(gpui_kit::px(theme.ui.control_radius))
+            .bg(row_bg)
+            .text_color(if selected {
+                theme.ui.item_selected_foreground
+            } else {
+                theme.canvas.text
+            })
             .child(option.label);
         menu = if can_choose {
             let view_for_option = view.clone();
             let block_id = popover.block_id;
             let object_id = popover.object_id;
             let option_id = option.id;
-            menu.child(row.cursor_pointer().on_click(move |_, _, cx| {
+            let interactive_row = if selected {
+                row.cursor_pointer()
+            } else {
+                row.cursor_pointer().hover(move |style| style.bg(hover_bg))
+            };
+            menu.child(interactive_row.on_click(move |_, _, cx| {
                 view_for_option.update(cx, |this, cx| {
                     this.dispatch_command(
                         RichCommand::Component(ComponentCommand::SelectDropdownOption {
@@ -432,7 +516,7 @@ pub(crate) fn build_dropdown_options(
             menu.child(row)
         };
     }
-    Some((menu.into_any_element(), option_count))
+    Some((menu.into_any_element(), option_count, false))
 }
 pub(super) fn dropdown_options_for_inline(
     document: &Document,

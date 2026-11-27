@@ -27,9 +27,9 @@ use crate::gpui::theme::RichTheme;
 use crate::gpui::view::RichDocumentView;
 use crate::model::{ExtensionCommand, ReadOnly, RichCommand, SharedStr};
 use gpui_kit::{
-    AnyElement, App, BoxShadow, Context, Corners, Entity, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, RenderImage, SharedString, StatefulInteractiveElement,
-    Styled, TextRun, WeakEntity, Window, canvas, div, point, px,
+    AnyElement, App, Context, Corners, Entity, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, RenderImage, SharedString, StatefulInteractiveElement, Styled,
+    TextRun, WeakEntity, Window, canvas, div, px,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -129,8 +129,63 @@ impl ExtensionCommand for OpenEmojiPicker {
     type Effect = ReadOnly;
 }
 
+/// Snapshot passed to a custom [`EmojiPickerRenderer`] configured on [`EmojiConfig`].
+pub struct EmojiPickerSnapshot<'render> {
+    pub active_category: Option<EmojiCategory>,
+    pub selected_index: usize,
+    pub scroll_row: usize,
+    pub entries: &'render [EmojiEntry],
+    pub view: Entity<RichDocumentView>,
+    pub theme: &'render RichTheme,
+    state: Rc<RefCell<EmojiRuntimeState>>,
+}
+
+impl EmojiPickerSnapshot<'_> {
+    /// Switches the active emoji category filter and schedules a view repaint.
+    pub fn select_category(&self, category: Option<EmojiCategory>, cx: &mut App) {
+        self.state.borrow_mut().picker.set_category(category);
+        self.view.update(cx, |_, cx| cx.notify());
+    }
+
+    /// Updates the highlighted emoji index inside the filtered entries list.
+    pub fn select_index(&self, index: usize, cx: &mut App) {
+        let changed = {
+            let mut runtime = self.state.borrow_mut();
+            if runtime.picker.selected_index != index {
+                runtime.picker.selected_index = index;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.view.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    /// Inserts `entry` into the document and closes the emoji picker overlay.
+    pub fn pick_entry(&self, entry: &EmojiEntry, cx: &mut App) {
+        let state = Rc::clone(&self.state);
+        self.view.update(cx, |this, cx| {
+            this.remove_overlay(&OverlayId::new(EMOJI_PICKER_OVERLAY_ID), cx);
+            insert_emoji_via_command(&state, entry, this, cx);
+        });
+    }
+
+    /// Dismisses the emoji picker overlay without inserting text.
+    pub fn dismiss(&self, cx: &mut App) {
+        self.view.update(cx, |this, cx| {
+            this.remove_overlay(&OverlayId::new(EMOJI_PICKER_OVERLAY_ID), cx);
+        });
+    }
+}
+
+/// Optional host callback overriding the default emoji picker popover UI.
+pub type EmojiPickerRenderer =
+    Rc<dyn Fn(&EmojiPickerSnapshot<'_>, &mut Window, &mut App) -> AnyElement>;
+
 /// Configuration for [`EmojiExtension`].
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct EmojiConfig {
     /// Registers the `/emoji` slash completion item opening the caret emoji picker.
     pub register_slash_completion: bool,
@@ -140,6 +195,21 @@ pub struct EmojiConfig {
     pub extra_entries: Vec<EmojiEntry>,
     /// When `true`, uses only [`Self::extra_entries`] instead of merging with the built-in catalog.
     pub replace_builtin_catalog: bool,
+    /// Optional custom renderer overriding the default emoji picker overlay UI.
+    pub picker_renderer: Option<EmojiPickerRenderer>,
+}
+
+impl std::fmt::Debug for EmojiConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("EmojiConfig")
+            .field("register_slash_completion", &self.register_slash_completion)
+            .field("register_colon_completion", &self.register_colon_completion)
+            .field("extra_entries", &self.extra_entries)
+            .field("replace_builtin_catalog", &self.replace_builtin_catalog)
+            .field("has_picker_renderer", &self.picker_renderer.is_some())
+            .finish()
+    }
 }
 
 impl Default for EmojiConfig {
@@ -149,6 +219,7 @@ impl Default for EmojiConfig {
             register_colon_completion: true,
             extra_entries: Vec::new(),
             replace_builtin_catalog: false,
+            picker_renderer: None,
         }
     }
 }
@@ -181,6 +252,12 @@ impl EmojiConfig {
     pub fn with_custom_catalog(mut self, entries: Vec<EmojiEntry>) -> Self {
         self.extra_entries = entries;
         self.replace_builtin_catalog = true;
+        self
+    }
+
+    /// Installs a custom [`EmojiPickerRenderer`] replacing the default picker popover UI.
+    pub fn with_picker_renderer(mut self, renderer: EmojiPickerRenderer) -> Self {
+        self.picker_renderer = Some(renderer);
         self
     }
 }
@@ -230,6 +307,7 @@ impl ExtensionPlugin for EmojiExtension {
 
         // Observe `OpenEmojiPicker` execution to mount the Layer A overlay on `view`.
         let open_state = Rc::clone(&shared);
+        let picker_renderer = self.config.picker_renderer.clone();
         cx.subscribe_self(move |this, event, cx| {
             if let crate::gpui::view::RichDocumentEvent::CommandExecuted {
                 command_id,
@@ -241,7 +319,10 @@ impl ExtensionPlugin for EmojiExtension {
                 && this.policy().editing.enabled
             {
                 open_state.borrow_mut().picker.reset();
-                let spec = build_emoji_picker_overlay_spec(Rc::clone(&open_state));
+                let spec = build_emoji_picker_overlay_spec(
+                    Rc::clone(&open_state),
+                    picker_renderer.clone(),
+                );
                 this.set_overlay(spec, cx);
             }
         })
@@ -442,15 +523,25 @@ impl EmojiPickerState {
     }
 }
 
-fn build_emoji_picker_overlay_spec(state: Rc<RefCell<EmojiRuntimeState>>) -> OverlaySpec {
+fn build_emoji_picker_overlay_spec(
+    state: Rc<RefCell<EmojiRuntimeState>>,
+    picker_renderer: Option<EmojiPickerRenderer>,
+) -> OverlaySpec {
     let render_state = Rc::clone(&state);
     let key_state = Rc::clone(&state);
 
     OverlaySpec::new(
         OverlayId::new(EMOJI_PICKER_OVERLAY_ID),
         OverlayAnchor::Caret,
-        move |context, window, _cx| {
-            build_emoji_picker_element(&render_state, context.theme, context.view.clone(), window)
+        move |context, window, cx| {
+            build_emoji_picker_element(
+                &render_state,
+                picker_renderer.as_ref(),
+                context.theme,
+                context.view.clone(),
+                window,
+                cx,
+            )
         },
     )
     .with_placement(OverlayPlacement::below_start())
@@ -539,9 +630,11 @@ fn insert_emoji_via_command(
 
 fn build_emoji_picker_element(
     state: &Rc<RefCell<EmojiRuntimeState>>,
+    picker_renderer: Option<&EmojiPickerRenderer>,
     theme: &RichTheme,
     view: Entity<RichDocumentView>,
-    window: &Window,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
     let (active_category, selected_index, scroll_row, filtered_entries) = {
         let runtime = state.borrow();
@@ -562,13 +655,21 @@ fn build_emoji_picker_element(
         )
     };
 
-    let shadow = vec![BoxShadow {
-        color: theme.paper_shadow,
-        offset: point(px(0.0), px(6.0)),
-        blur_radius: px(16.0),
-        spread_radius: px(0.0),
-        inset: false,
-    }];
+    if let Some(renderer) = picker_renderer {
+        let snapshot = EmojiPickerSnapshot {
+            active_category,
+            selected_index,
+            scroll_row,
+            entries: &filtered_entries,
+            view,
+            theme,
+            state: Rc::clone(state),
+        };
+        return renderer(&snapshot, window, cx);
+    }
+
+    let shadow = theme.ui.popover_shadow.clone();
+    let item_hover_bg = theme.ui.item_hover_background;
 
     // Category tabs
     let mut tabs = div().flex().flex_wrap().items_center().gap(px(3.0));
@@ -588,35 +689,40 @@ fn build_emoji_picker_element(
         let is_active = active_category == category;
         let state_for_tab = Rc::clone(state);
         let view_for_tab = view.clone();
+        let tab = div()
+            .id(("rich-emoji-tab", tab_index))
+            .px(px(6.0))
+            .py(px(2.5))
+            .rounded(px(theme.ui.control_radius))
+            .cursor_pointer()
+            .bg(if is_active {
+                theme.ui.item_selected_background
+            } else {
+                gpui_kit::transparent_black()
+            })
+            .text_size(px(10.5))
+            .font_weight(if is_active {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::NORMAL
+            })
+            .text_color(if is_active {
+                theme.ui.item_selected_foreground
+            } else {
+                theme.canvas.muted_text
+            });
+        let tab = if is_active {
+            tab
+        } else {
+            tab.hover(move |style| style.bg(item_hover_bg))
+        };
         tabs = tabs.child(
-            div()
-                .id(("rich-emoji-tab", tab_index))
-                .px(px(6.0))
-                .py(px(2.5))
-                .rounded(px(5.0))
-                .cursor_pointer()
-                .bg(if is_active {
-                    theme.selection_background
-                } else {
-                    gpui_kit::transparent_black()
-                })
-                .text_size(px(10.5))
-                .font_weight(if is_active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if is_active {
-                    theme.accent
-                } else {
-                    theme.muted_text
-                })
-                .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                    cx.stop_propagation();
-                    state_for_tab.borrow_mut().picker.set_category(category);
-                    view_for_tab.update(cx, |_, cx| cx.notify());
-                })
-                .child(label),
+            tab.on_mouse_down(MouseButton::Left, move |_, _window, cx| {
+                cx.stop_propagation();
+                state_for_tab.borrow_mut().picker.set_category(category);
+                view_for_tab.update(cx, |_, cx| cx.notify());
+            })
+            .child(label),
         );
     }
 
@@ -646,9 +752,9 @@ fn build_emoji_picker_element(
                     .id(("rich-emoji-cell", absolute_index))
                     .w(px(34.0))
                     .h(px(32.0))
-                    .rounded(px(6.0))
+                    .rounded(px(theme.ui.control_radius))
                     .bg(if is_selected {
-                        theme.selection_background
+                        theme.ui.item_selected_background
                     } else {
                         gpui_kit::transparent_black()
                     })
@@ -696,14 +802,14 @@ fn build_emoji_picker_element(
             .child(
                 div()
                     .text_size(px(11.0))
-                    .text_color(theme.muted_text)
+                    .text_color(theme.canvas.muted_text)
                     .child(format!(":{}:  {}", entry.shortcode, entry.name)),
             )
             .into_any_element()
     } else {
         div()
             .text_size(px(11.0))
-            .text_color(theme.muted_text)
+            .text_color(theme.canvas.muted_text)
             .child("No emojis")
             .into_any_element()
     };
@@ -711,10 +817,11 @@ fn build_emoji_picker_element(
     div()
         .w(px(306.0))
         .p(px(8.0))
-        .rounded(px(10.0))
-        .bg(theme.surface_background)
+        .font_family(theme.ui.font_family.clone())
+        .rounded(px(theme.ui.popover_radius))
+        .bg(theme.ui.popover_background)
         .border_1()
-        .border_color(theme.paper_border)
+        .border_color(theme.ui.popover_border)
         .shadow(shadow)
         .flex()
         .flex_col()
@@ -727,13 +834,13 @@ fn build_emoji_picker_element(
                 .px(px(2.0))
                 .text_size(px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text)
+                .text_color(theme.canvas.text)
                 .child(format!("Insert Emoji ({})", filtered_entries.len()))
                 .child(
                     div()
                         .text_size(px(10.0))
                         .font_weight(FontWeight::NORMAL)
-                        .text_color(theme.muted_text)
+                        .text_color(theme.canvas.muted_text)
                         .child("↑↓←→ · Tab/Enter · Esc"),
                 ),
         )
@@ -742,7 +849,7 @@ fn build_emoji_picker_element(
             div()
                 .pt(px(2.0))
                 .border_t_1()
-                .border_color(theme.code_border)
+                .border_color(theme.ui.separator)
                 .child(grid),
         )
         .child(
@@ -750,7 +857,7 @@ fn build_emoji_picker_element(
                 .pt(px(4.0))
                 .px(px(2.0))
                 .border_t_1()
-                .border_color(theme.code_border)
+                .border_color(theme.ui.separator)
                 .child(footer_content),
         )
         .into_any_element()

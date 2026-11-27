@@ -32,16 +32,18 @@ pub use completion::{
 pub use element::RichDocumentElement;
 pub use emoji::{
     EMOJI_PICKER_OVERLAY_ID, EmojiCategory, EmojiConfig, EmojiEntry, EmojiExtension,
-    OpenEmojiPicker, default_emoji_catalog,
+    EmojiPickerRenderer, EmojiPickerSnapshot, OpenEmojiPicker, default_emoji_catalog,
 };
-pub use equation::{EquationConfig, EquationExtension, INLINE_EQUATION_EDITOR_OVERLAY_ID};
+pub use equation::{
+    EquationConfig, EquationExtension, EquationTheme, INLINE_EQUATION_EDITOR_OVERLAY_ID,
+};
 pub use extension::{
     BlockRenderContext, BlockRenderer, CustomRenderOutput, DirectPaintCallback, EditCommandContext,
     ExtensionDiagnostic, ExtensionDiagnosticKind, ExtensionNamespace, ExtensionNodeTarget,
     ExtensionPlugin, ExtensionRegistrationError, ExtensionRegistry, InlineMeasureContext,
     InlineRenderContext, InlineRenderer, QueryContext, ReadCommandContext, ReadCommandOutcome,
 };
-pub use mermaid::{MermaidConfig, MermaidExtension};
+pub use mermaid::{MermaidConfig, MermaidExtension, MermaidTheme};
 pub use overlay::{
     COMPLETION_MENU_OVERLAY_ID, OverlayAlign, OverlayAnchor, OverlayDismissPolicy, OverlayId,
     OverlayKeyAction, OverlayKeyHandler, OverlayKeyResult, OverlayOffscreenBehavior,
@@ -53,22 +55,26 @@ pub use shaper::{
     FontResolver, GpuiGlyphBackend, GpuiShaper, clear_font_resolution_cache, resolve_font_family,
     rgba_to_hsla, to_gpui_font,
 };
-pub use theme::{RichTheme, SmartChipColors, SmartChipPalette};
+pub use theme::{
+    BlockTheme, CanvasTheme, DebugTheme, PaperTheme, RichTheme, ScrollbarTheme,
+    ScrollbarVisibility, SmartChipColors, SmartChipPalette, UiTheme,
+};
 pub use view::{
     ActiveSearchState, ActiveSmartChipPopover, ActiveTableContext, AlignCenter, AlignJustify,
     AlignLeft, AlignRight, Backspace, BackspaceWord, CanExecute, CaretBounds, ClearFormatting,
     ClearSelection, Copy, Cut, DecorationProviderId, DecreaseFontSize, Delete, DeleteTableColumn,
-    DeleteTableRow, DeleteWord, Enter, ExtensionDiagnostics, ImageResizeCorner, ImePreedit,
-    IncreaseFontSize, Indent, InsertTableColumnAfter, InsertTableColumnBefore, InsertTableRowAbove,
-    InsertTableRowBelow, MergeTableCells, MiddlewareId, MoveDocEnd, MoveDocStart, MoveDown,
-    MoveLeft, MoveLineEnd, MoveLineStart, MoveRight, MoveUp, MoveWordLeft, MoveWordRight, Outdent,
-    Paste, PastePlainText, RICH_DOCUMENT_KEY_CONTEXT, Redo, RichDocumentEvent, RichDocumentView,
-    SelectAll, SelectDocEnd, SelectDocStart, SelectDown, SelectLeft, SelectLineEnd,
-    SelectLineStart, SelectRight, SelectUp, SelectWordLeft, SelectWordRight, SelectedInlineImage,
-    SelectionBounds, SelectionRects, SetHeading1, SetHeading2, SetHeading3, SetParagraph,
-    SoftBreak, SplitTableCell, ToggleBold, ToggleBulletList, ToggleChecklist, ToggleDebugOverlay,
-    ToggleInlineCode, ToggleItalic, ToggleStrikethrough, ToggleSubscript, ToggleSuperscript,
-    ToggleUnderline, ToolbarSnapshot, ToolbarState, TriggerCompletion, Undo, ViewQuery,
-    ViewSnapshot, ViewState, ViewportBounds, ZoomIn, ZoomOut, ZoomReset,
-    register_default_keybindings,
+    DeleteTableRow, DeleteWord, DropdownMenuRenderer, DropdownMenuSnapshot, Enter,
+    ExtensionDiagnostics, ImageResizeCorner, ImePreedit, IncreaseFontSize, Indent,
+    InsertTableColumnAfter, InsertTableColumnBefore, InsertTableRowAbove, InsertTableRowBelow,
+    MergeTableCells, MiddlewareId, MoveDocEnd, MoveDocStart, MoveDown, MoveLeft, MoveLineEnd,
+    MoveLineStart, MoveRight, MoveUp, MoveWordLeft, MoveWordRight, Outdent, Paste, PastePlainText,
+    RICH_DOCUMENT_KEY_CONTEXT, Redo, RichDocumentEvent, RichDocumentView, RichEditor, SelectAll,
+    SelectDocEnd, SelectDocStart, SelectDown, SelectLeft, SelectLineEnd, SelectLineStart,
+    SelectRight, SelectUp, SelectWordLeft, SelectWordRight, SelectedInlineImage, SelectionBounds,
+    SelectionRects, SetHeading1, SetHeading2, SetHeading3, SetParagraph, SmartChipPopoverContext,
+    SmartChipPopoverRenderer, SoftBreak, SplitTableCell, ThemeCustomizer, ToggleBold,
+    ToggleBulletList, ToggleChecklist, ToggleDebugOverlay, ToggleInlineCode, ToggleItalic,
+    ToggleStrikethrough, ToggleSubscript, ToggleSuperscript, ToggleUnderline, ToolbarSnapshot,
+    ToolbarState, TriggerCompletion, Undo, ViewQuery, ViewSnapshot, ViewState, ViewportBounds,
+    ZoomIn, ZoomOut, ZoomReset, register_default_keybindings,
 };

@@ -15,7 +15,7 @@ use crate::gpui::overlay::{
 use crate::gpui::shaper::{FontResolver, GpuiGlyphBackend, GpuiShaper};
 use crate::gpui::theme::RichTheme;
 use crate::layout::{
-    FlowLayout, Point, Rect, ShaperRunSpec, TableColumnDividerHit, pt_to_px,
+    BlockChromeMetrics, FlowLayout, Point, Rect, ShaperRunSpec, TableColumnDividerHit, pt_to_px,
     resolve_horizontal_metrics,
 };
 use crate::model::{
@@ -28,17 +28,20 @@ use crate::model::{
     ImageAssetSource, InlineContent, InlineObject, InlineObjectId, InlineSpec, InlineStyle,
     InteractionPolicy, LinkTarget, ListKind, MarkKind, MoveDirection, MoveUnit, NamedStyle,
     NumberStyle, OBJECT_REPLACEMENT_UTF8_LEN, PathSegment, ReadOnly, ResolvedCommand,
-    ResolvedTextStyle, RgbaColor, RichCommand, SelectionValue, SharedStr, Step, StyleId, SyncDelta,
-    TextAlign, Transaction, block_kinds,
+    ResolvedTextStyle, RgbaColor, RichCommand, SelectionValue, SharedStr, Step, StyleId,
+    StyleSheet, SyncDelta, TextAlign, Transaction, block_kinds,
 };
 use gpui_kit::{
-    App, Bounds, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    Font, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point as GpuiPoint, Render, ScrollDelta, ScrollEvent,
-    Styled, Task, UTF16Selection, Window, actions, div, point, px, size,
+    AnyElement, App, Bounds, ClipboardItem, Context, Element, ElementId, Entity,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId,
+    InspectorElementId, InteractiveElement, IntoElement, KeyBinding, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point as GpuiPoint,
+    Refineable, Render, ScrollDelta, ScrollEvent, StyleRefinement, Styled, Task, UTF16Selection,
+    Window, actions, div, point, px, size,
 };
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 use unicode_segmentation::UnicodeSegmentation;
@@ -57,6 +60,7 @@ mod table;
 
 pub use crate::model::ActiveTableContext;
 pub use actions::*;
+pub use components::{DropdownMenuRenderer, DropdownMenuSnapshot};
 pub(crate) use input::image_resize_handle_rects;
 use input::{
     extract_clipboard_fragment, extract_clipboard_html, is_external_uri, last_text_pos_in_nodes,
@@ -70,6 +74,37 @@ const CARET_SCROLL_MARGIN_PX: f32 = 28.0;
 const MAX_LIST_INDENT_LEVEL: u8 = 6;
 const CLIPBOARD_HTML_METADATA_KEY: &str = "gpui_rich_html";
 const CLIPBOARD_FRAGMENT_METADATA_KEY: &str = "gpui_rich_fragment_v1";
+
+/// Optional host callback applied on top of the resolved [`RichTheme`] (including live
+/// `gpui-kit` theme updates when [`RichDocumentView::follow_app_theme`] is enabled).
+pub type ThemeCustomizer = Rc<dyn Fn(&mut RichTheme, &App)>;
+
+/// Context passed to a custom [`SmartChipPopoverRenderer`].
+pub struct SmartChipPopoverContext<'render> {
+    pub popover: &'render ActiveSmartChipPopover,
+    pub view: Entity<RichDocumentView>,
+    pub theme: &'render RichTheme,
+    pub zoom: f32,
+}
+
+impl SmartChipPopoverContext<'_> {
+    /// Copies the chip label to the system clipboard and dismisses the popover.
+    pub fn copy_label_and_dismiss(&self, cx: &mut App) {
+        cx.write_to_clipboard(ClipboardItem::new_string(self.popover.label.clone()));
+        self.dismiss(cx);
+    }
+
+    /// Dismisses the active smart chip popover.
+    pub fn dismiss(&self, cx: &mut App) {
+        self.view.update(cx, |this, cx| {
+            this.dismiss_chip_popover(cx);
+        });
+    }
+}
+
+/// Optional host callback replacing the default smart chip popover UI.
+pub type SmartChipPopoverRenderer =
+    Rc<dyn Fn(&SmartChipPopoverContext<'_>, &mut Window, &mut App) -> AnyElement>;
 
 /// Interactive viewer and rich text editor host for a non-paginated document.
 pub struct RichDocumentView {
@@ -86,6 +121,10 @@ pub struct RichDocumentView {
     policy: InteractionPolicy,
     pub theme: RichTheme,
     pub follow_app_theme: bool,
+    theme_customizer: Option<ThemeCustomizer>,
+    pub(crate) placeholder: Option<gpui_kit::SharedString>,
+    pub(crate) smart_chip_popover_renderer: Option<SmartChipPopoverRenderer>,
+    pub(crate) dropdown_menu_renderer: Option<DropdownMenuRenderer>,
     pub open_external_links: bool,
     pub ime_preedit: Option<ImePreedit>,
     pub(crate) extensions: ExtensionRegistry,
@@ -149,6 +188,10 @@ impl RichDocumentView {
             policy: InteractionPolicy::viewer(),
             theme: RichTheme::light(),
             follow_app_theme: false,
+            theme_customizer: None,
+            placeholder: None,
+            smart_chip_popover_renderer: None,
+            dropdown_menu_renderer: None,
             open_external_links: true,
             ime_preedit: None,
             extensions: ExtensionRegistry::new(),
@@ -572,6 +615,112 @@ impl RichDocumentView {
         self
     }
 
+    /// Builder method attaching a [`ThemeCustomizer`] applied after resolving the active theme.
+    pub fn with_theme_customizer(
+        mut self,
+        customizer: impl Fn(&mut RichTheme, &App) + 'static,
+    ) -> Self {
+        self.theme_customizer = Some(Rc::new(customizer));
+        self
+    }
+
+    /// Builder method configuring placeholder text shown when the document has a single empty
+    /// paragraph.
+    pub fn with_placeholder(mut self, placeholder: impl Into<gpui_kit::SharedString>) -> Self {
+        self.placeholder = Some(placeholder.into());
+        self
+    }
+
+    /// Updates or clears the empty-document placeholder text.
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: Option<gpui_kit::SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.placeholder = placeholder;
+        cx.notify();
+    }
+
+    /// Returns the configured empty-document placeholder text, if any.
+    pub fn placeholder(&self) -> Option<&str> {
+        self.placeholder.as_deref()
+    }
+
+    /// Builder method overriding the default smart chip popover UI.
+    pub fn with_smart_chip_popover_renderer(mut self, renderer: SmartChipPopoverRenderer) -> Self {
+        self.smart_chip_popover_renderer = Some(renderer);
+        self
+    }
+
+    /// Replaces or clears the custom [`SmartChipPopoverRenderer`].
+    pub fn set_smart_chip_popover_renderer(
+        &mut self,
+        renderer: Option<SmartChipPopoverRenderer>,
+        cx: &mut Context<Self>,
+    ) {
+        self.smart_chip_popover_renderer = renderer;
+        cx.notify();
+    }
+
+    /// Builder method overriding the default component dropdown menu UI.
+    pub fn with_dropdown_menu_renderer(mut self, renderer: DropdownMenuRenderer) -> Self {
+        self.dropdown_menu_renderer = Some(renderer);
+        self
+    }
+
+    /// Replaces or clears the custom [`DropdownMenuRenderer`].
+    pub fn set_dropdown_menu_renderer(
+        &mut self,
+        renderer: Option<DropdownMenuRenderer>,
+        cx: &mut Context<Self>,
+    ) {
+        self.dropdown_menu_renderer = renderer;
+        cx.notify();
+    }
+
+    /// Builder method configuring a view-only [`StyleSheet`] overlay applied on top of
+    /// [`Document::stylesheet`] during layout without mutating the document.
+    pub fn with_style_override(mut self, overlay: StyleSheet) -> Self {
+        self.flow.set_style_override(Some(overlay));
+        self
+    }
+
+    /// Replaces or clears the view-only [`StyleSheet`] overlay, invalidating cached layouts.
+    pub fn set_style_override(&mut self, overlay: Option<StyleSheet>, cx: &mut Context<Self>) {
+        if self.flow.set_style_override(overlay) {
+            cx.notify();
+        }
+    }
+
+    /// Returns the active view-only [`StyleSheet`] overlay, if any.
+    pub fn style_override(&self) -> Option<&StyleSheet> {
+        self.flow.style_override()
+    }
+
+    /// Resolves the effective [`StyleSheet`] for layout and presentation queries by merging any
+    /// view-level overlay onto [`Document::stylesheet`].
+    pub fn effective_stylesheet(&self) -> std::borrow::Cow<'_, StyleSheet> {
+        self.flow.effective_stylesheet(&self.document.stylesheet)
+    }
+
+    /// Builder method configuring pure-Rust [`BlockChromeMetrics`] for built-in block chrome.
+    pub fn with_chrome_metrics(mut self, metrics: BlockChromeMetrics) -> Self {
+        self.flow.set_chrome_metrics(metrics);
+        self
+    }
+
+    /// Updates pure-Rust [`BlockChromeMetrics`] and invalidates cached layouts when changed.
+    pub fn set_chrome_metrics(&mut self, metrics: BlockChromeMetrics, cx: &mut Context<Self>) {
+        if self.flow.set_chrome_metrics(metrics) {
+            cx.notify();
+        }
+    }
+
+    /// Returns the active [`BlockChromeMetrics`] used by this view's layout engine.
+    pub const fn chrome_metrics(&self) -> BlockChromeMetrics {
+        self.flow.chrome_metrics()
+    }
+
     /// Builder method attaching a [`CommandMiddleware`] hook.
     pub fn with_middleware(mut self, middleware: impl CommandMiddleware + 'static) -> Self {
         self.add_middleware(middleware);
@@ -833,13 +982,28 @@ impl RichDocumentView {
         cx.notify();
     }
 
-    /// Resolves the active [`RichTheme`] for painting, honoring [`Self::follow_app_theme`].
+    /// Replaces or clears the [`ThemeCustomizer`] applied after resolving the active theme.
+    pub fn set_theme_customizer(
+        &mut self,
+        customizer: Option<ThemeCustomizer>,
+        cx: &mut Context<Self>,
+    ) {
+        self.theme_customizer = customizer;
+        cx.notify();
+    }
+
+    /// Resolves the active [`RichTheme`] for painting, honoring [`Self::follow_app_theme`]
+    /// and any registered [`ThemeCustomizer`].
     pub fn active_theme(&self, cx: &App) -> RichTheme {
-        if self.follow_app_theme {
+        let mut resolved = if self.follow_app_theme {
             RichTheme::from_app(cx)
         } else {
             self.theme.clone()
+        };
+        if let Some(customizer) = &self.theme_customizer {
+            customizer(&mut resolved, cx);
         }
+        resolved
     }
 
     /// Tracks focus transitions from `RichDocumentElement::prepaint` to drive caret blinking
@@ -1535,5 +1699,104 @@ impl Render for RichDocumentView {
             .on_mouse_move(cx.listener(Self::handle_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
             .child(RichDocumentElement::new(cx.entity()))
+    }
+}
+
+/// Stylable GPUI wrapper around [`Entity<RichDocumentView>`] implementing [`Styled`],
+/// [`RenderOnce`], and [`IntoElement`].
+///
+/// Apply layout, border, corner radius, shadow, background, and focus-ring styles directly in
+/// GPUI `render()` trees without mutating [`RichDocumentView`].
+pub struct RichEditor {
+    view: Entity<RichDocumentView>,
+    style: StyleRefinement,
+    focus_style: Option<StyleRefinement>,
+}
+
+impl RichEditor {
+    /// Wraps `view` in a stylable GPUI element container.
+    pub fn new(view: &Entity<RichDocumentView>) -> Self {
+        Self {
+            view: view.clone(),
+            style: StyleRefinement::default(),
+            focus_style: None,
+        }
+    }
+
+    /// Configures a [`StyleRefinement`] applied while the wrapped editor has keyboard focus.
+    pub fn focus_style(mut self, builder: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
+        self.focus_style = Some(builder(StyleRefinement::default()));
+        self
+    }
+}
+
+impl Styled for RichEditor {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl Element for RichEditor {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let is_focused = self.view.read(cx).focus_handle.is_focused(window);
+        let mut container = div().size_full().overflow_hidden();
+        container.style().refine(&self.style);
+        if is_focused && let Some(focus_refinement) = &self.focus_style {
+            container.style().refine(focus_refinement);
+        }
+        let mut element = container.child(self.view.clone()).into_any_element();
+        let layout_id = element.request_layout(window, cx);
+        (layout_id, element)
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        element.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        element: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        element.paint(window, cx);
+    }
+}
+
+#[cfg(not(feature = "gpui-fast"))]
+impl IntoElement for RichEditor {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
     }
 }

@@ -11,10 +11,10 @@ use crate::gpui::overlay::{
     OverlayRenderFn, OverlayZLayer, is_anchor_visible_in_viewport, resolve_overlay_origin,
 };
 use crate::gpui::shaper::{GpuiGlyphBackend, GpuiShaper, rgba_to_hsla};
-use crate::gpui::theme::RichTheme;
+use crate::gpui::theme::{RichTheme, ScrollbarVisibility};
 use crate::gpui::view::{
-    ActiveSmartChipPopover, ImageResizeCorner, ImePreedit, RichDocumentView,
-    image_resize_handle_rects,
+    ActiveSmartChipPopover, DropdownMenuRenderer, ImageResizeCorner, ImePreedit, RichDocumentView,
+    SmartChipPopoverContext, SmartChipPopoverRenderer, image_resize_handle_rects,
 };
 use crate::layout::{
     BlockLayout, BlockLayoutKind, HorizontalMetrics, InlineBoxFragment, Insets, LineFragment,
@@ -27,8 +27,8 @@ use crate::model::{
     InlineObjectId, OverlayDecorationKind, RgbaColor, SharedStr, UnderlineKind,
 };
 use gpui_kit::{
-    AnyElement, App, AvailableSpace, BorderStyle, Bounds, BoxShadow, ClipboardItem, ContentMask,
-    Corners, CursorStyle, Edges, Element, ElementId, ElementInputHandler, Entity, FocusHandle,
+    AnyElement, App, AvailableSpace, BorderStyle, Bounds, ClipboardItem, ContentMask, Corners,
+    CursorStyle, Edges, Element, ElementId, ElementInputHandler, Entity, FocusHandle,
     GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, InteractiveElement,
     IntoElement, LayoutId, Length, MouseButton, ParentElement, Pixels, Point, SharedString,
     StatefulInteractiveElement, StrikethroughStyle, Style, Styled, TextRun, UnderlineStyle, Window,
@@ -43,7 +43,7 @@ mod paint;
 use paint::{
     build_smart_chip_popover_element, collect_pending_custom_nodes, paint_block_chrome,
     paint_block_foreground, paint_block_inline_backgrounds, paint_decoration_overlay,
-    paint_ime_preedit, paint_selected_image_handles,
+    paint_ime_preedit, paint_selected_image_handles, paint_small_label,
 };
 
 const OVERSCAN_PX: f32 = 300.0;
@@ -68,6 +68,14 @@ impl IntoElement for RichDocumentElement {
     fn into_element(self) -> Self::Element {
         self
     }
+}
+
+/// Prepaint payload for painting an empty-document placeholder prompt on Layer 4.
+struct PrepaintPlaceholder {
+    text: SharedString,
+    x: f32,
+    y: f32,
+    font_size_px: f32,
 }
 
 /// Prepaint payload for painting an ephemeral IME preedit composition overlay on Layer 5.
@@ -150,6 +158,7 @@ struct BlockChromeControls {
 pub struct RichPrepaintState {
     visible_blocks: Vec<VisibleBlock<GpuiGlyphBackend>>,
     selection_rects: Vec<Rect>,
+    search_match_highlights: Vec<(Rect, bool)>,
     decoration_highlights: Vec<(Rect, RgbaColor)>,
     block_inline_decorations: HashMap<BlockId, Vec<InlineDecoration>>,
     decoration_overlays: Vec<PrepaintDecorationOverlay>,
@@ -161,6 +170,7 @@ pub struct RichPrepaintState {
     chrome_custom_nodes: HashMap<BlockId, PrepaintedCustomChrome>,
     hosted_custom_elements: Vec<(Bounds<Pixels>, AnyElement)>,
     direct_custom_paints: Vec<(Bounds<Pixels>, DirectPaintCallback)>,
+    placeholder: Option<PrepaintPlaceholder>,
     caret_rect: Option<Rect>,
     preedit_overlay: Option<PrepaintPreedit>,
     scroll_x: f32,
@@ -218,6 +228,7 @@ impl Element for RichDocumentElement {
         let (
             visible_blocks,
             selection_rects,
+            search_match_highlights,
             decoration_highlights,
             block_inline_decorations,
             decoration_overlays,
@@ -225,9 +236,12 @@ impl Element for RichDocumentElement {
             selected_image_overlay,
             column_divider_guide,
             pending_chip_popover,
+            smart_chip_popover_renderer,
+            dropdown_menu_renderer,
             pending_overlays,
             pending_custom_blocks,
             pending_custom_inlines,
+            placeholder,
             caret_rect,
             preedit_overlay,
             scroll_x,
@@ -310,6 +324,7 @@ impl Element for RichDocumentElement {
                 .map(|selection| view.flow.selection_rects_for_visible(selection, &visible))
                 .unwrap_or_default();
 
+            let mut search_match_highlights = Vec::new();
             let mut decoration_highlights = Vec::new();
             let mut block_inline_decorations: HashMap<BlockId, Vec<InlineDecoration>> =
                 HashMap::new();
@@ -321,12 +336,20 @@ impl Element for RichDocumentElement {
                 let leaf_paragraphs =
                     collect_visible_leaf_paragraphs_in_y_range(&visible, min_y, max_y);
                 for leaf in leaf_paragraphs {
+                    for (match_range, is_active) in view.navigation.matches_in_block(leaf.block_id)
+                    {
+                        for rect in leaf.paragraph.selection_rects(match_range, false) {
+                            search_match_highlights
+                                .push((rect.translate(leaf.origin_x, leaf.origin_y), is_active));
+                        }
+                    }
+                    if view.decoration_providers.is_empty() {
+                        continue;
+                    }
                     let Some(block) = view.document.find_block(leaf.block_id) else {
                         continue;
                     };
                     let mut writer = DecorationWriter::new(block);
-                    view.navigation
-                        .write_decorations(leaf.block_id, &mut writer);
                     let context = DecorationContext {
                         document: &view.document,
                         block,
@@ -374,7 +397,7 @@ impl Element for RichDocumentElement {
                     let block_font_pt = block
                         .style
                         .resolved_base_text(
-                            &view.document.stylesheet,
+                            &view.effective_stylesheet(),
                             &view.document.config.default_style,
                         )
                         .font_size_pt;
@@ -428,7 +451,7 @@ impl Element for RichDocumentElement {
                         block
                             .style
                             .resolved_base_text(
-                                &view.document.stylesheet,
+                                &view.effective_stylesheet(),
                                 &view.document.config.default_style,
                             )
                             .font_size_pt
@@ -561,7 +584,7 @@ impl Element for RichDocumentElement {
                         block
                             .style
                             .resolved_base_text(
-                                &view.document.stylesheet,
+                                &view.effective_stylesheet(),
                                 &view.document.config.default_style,
                             )
                             .font_size_pt
@@ -688,12 +711,54 @@ impl Element for RichDocumentElement {
                 CursorStyle::Arrow
             };
 
+            let placeholder = if preedit_overlay.is_none()
+                && let Some(placeholder_text) =
+                    view.placeholder.as_ref().filter(|text| !text.is_empty())
+                && view.document.blocks.len() == 1
+                && let Some(first_block) = view.document.blocks.first()
+                && first_block.kind.is_paragraph()
+                && first_block
+                    .kind
+                    .inline_content()
+                    .is_some_and(|content| content.text.is_empty())
+                && let Some(first_visible) = visible.first()
+                && first_visible.id == first_block.id
+            {
+                let first_line = first_visible
+                    .layout
+                    .paragraph()
+                    .and_then(|paragraph| paragraph.lines.first());
+                let block_font_pt = first_block
+                    .style
+                    .resolved_base_text(
+                        &view.effective_stylesheet(),
+                        &view.document.config.default_style,
+                    )
+                    .font_size_pt;
+                let (origin_x, origin_y) = first_line
+                    .map(|line| (first_visible.x + line.rect.x, first_visible.y + line.rect.y))
+                    .unwrap_or((first_visible.x, first_visible.y));
+                Some(PrepaintPlaceholder {
+                    text: placeholder_text.clone(),
+                    x: origin_x,
+                    y: origin_y,
+                    font_size_px: pt_to_px(block_font_pt, view.zoom).max(10.0),
+                })
+            } else {
+                None
+            };
+
             let theme = view.active_theme(cx);
             let focus_handle = view.focus_handle.clone();
+            let smart_chip_popover_renderer: Option<SmartChipPopoverRenderer> =
+                view.smart_chip_popover_renderer.clone();
+            let dropdown_menu_renderer: Option<DropdownMenuRenderer> =
+                view.dropdown_menu_renderer.clone();
 
             (
                 visible,
                 selection_rects,
+                search_match_highlights,
                 decoration_highlights,
                 block_inline_decorations,
                 decoration_overlays,
@@ -701,9 +766,12 @@ impl Element for RichDocumentElement {
                 selected_image_overlay,
                 column_divider_guide,
                 pending_chip_popover,
+                smart_chip_popover_renderer,
+                dropdown_menu_renderer,
                 pending_overlays,
                 pending_custom_blocks,
                 pending_custom_inlines,
+                placeholder,
                 caret_rect,
                 preedit_overlay,
                 view.scroll_x,
@@ -908,16 +976,15 @@ impl Element for RichDocumentElement {
         let viewport_clamp_rect = Rect::new(origin_x, origin_y, viewport_width, viewport_height);
 
         if let Some((popover, anchor_rect)) = pending_chip_popover {
-            let popover_w = 224.0f32;
             let dropdown = crate::gpui::view::components::build_dropdown_options(
                 &popover,
                 self.view.clone(),
                 &theme,
+                zoom,
+                dropdown_menu_renderer.as_ref(),
+                window,
                 cx,
             );
-            let popover_h = dropdown
-                .as_ref()
-                .map_or(84.0, |(_, count)| (14.0 + *count as f32 * 29.0).min(240.0));
             let anchor_bounds = rect_to_bounds(anchor_rect);
             let anchor_window_rect = Rect::new(
                 anchor_bounds.origin.x.into(),
@@ -926,35 +993,72 @@ impl Element for RichDocumentElement {
                 anchor_bounds.size.height.into(),
             );
             let placement = OverlayPlacement::below_start();
-            let origin = resolve_overlay_origin(
-                anchor_window_rect,
-                crate::layout::Size::new(popover_w, popover_h),
-                window_clamp_rect,
-                placement,
-            );
-            let inner = dropdown.map_or_else(
-                || {
-                    build_smart_chip_popover_element(
-                        &popover,
-                        &theme,
-                        self.view.clone(),
-                        popover_w,
-                        popover_h,
-                    )
-                },
-                |(menu, _)| menu,
-            );
+
+            let (inner, fixed_size) = match dropdown {
+                Some((menu, _, true)) => (menu, None),
+                Some((menu, count, false)) => (
+                    menu,
+                    Some((224.0f32, (14.0 + count as f32 * 29.0).min(240.0))),
+                ),
+                None => {
+                    if let Some(custom_renderer) = &smart_chip_popover_renderer {
+                        let context = SmartChipPopoverContext {
+                            popover: &popover,
+                            view: self.view.clone(),
+                            theme: &theme,
+                            zoom,
+                        };
+                        (custom_renderer(&context, window, cx), None)
+                    } else {
+                        let popover_w = 224.0f32;
+                        let popover_h = 84.0f32;
+                        (
+                            build_smart_chip_popover_element(
+                                &popover,
+                                &theme,
+                                self.view.clone(),
+                                popover_w,
+                                popover_h,
+                            ),
+                            Some((popover_w, popover_h)),
+                        )
+                    }
+                }
+            };
+
             let mut wrapped = div()
                 .on_mouse_down(MouseButton::Left, |_, _window, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _window, cx| cx.stop_propagation())
                 .on_scroll(|_, _window, cx| cx.stop_propagation())
                 .child(inner)
                 .into_any_element();
-            let available = size(
-                AvailableSpace::Definite(px(popover_w)),
-                AvailableSpace::Definite(px(popover_h)),
+            let popover_size = if let Some((width, height)) = fixed_size {
+                wrapped.layout_as_root(
+                    size(
+                        AvailableSpace::Definite(px(width)),
+                        AvailableSpace::Definite(px(height)),
+                    ),
+                    window,
+                    cx,
+                );
+                crate::layout::Size::new(width, height)
+            } else {
+                let measured = wrapped.layout_as_root(
+                    size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                    window,
+                    cx,
+                );
+                crate::layout::Size::new(
+                    f32::from(measured.width).max(1.0),
+                    f32::from(measured.height).max(1.0),
+                )
+            };
+            let origin = resolve_overlay_origin(
+                anchor_window_rect,
+                popover_size,
+                window_clamp_rect,
+                placement,
             );
-            wrapped.layout_as_root(available, window, cx);
             window.defer_draw(
                 wrapped,
                 point(px(origin.x), px(origin.y)),
@@ -1020,6 +1124,7 @@ impl Element for RichDocumentElement {
         RichPrepaintState {
             visible_blocks,
             selection_rects,
+            search_match_highlights,
             decoration_highlights,
             block_inline_decorations,
             decoration_overlays,
@@ -1031,6 +1136,7 @@ impl Element for RichDocumentElement {
             chrome_custom_nodes,
             hosted_custom_elements,
             direct_custom_paints,
+            placeholder,
             caret_rect,
             preedit_overlay,
             scroll_x,
@@ -1098,37 +1204,39 @@ impl Element for RichDocumentElement {
         let theme = &prepaint.theme;
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            // Layer 0: Fluid canvas backdrop or neutral desk + infinite-length continuous paper sheet.
+            // Layer 0: Fluid canvas backdrop or desk + infinite-length continuous paper sheet.
             if let Some(sheet) = prepaint.horizontal.paper_sheet {
-                window.paint_quad(fill(bounds, theme.desk_background));
+                if theme.canvas.desk_background.a > 0.0 {
+                    window.paint_quad(fill(bounds, theme.canvas.desk_background));
+                }
 
                 let sheet_height = (prepaint.total_height - sheet.top_y - sheet.desk_margin)
                     .max(viewport_height - sheet.top_y + prepaint.scroll_y);
                 let sheet_origin = canvas_to_window(sheet.x, sheet.top_y);
                 let sheet_bounds =
                     Bounds::new(sheet_origin, size(px(sheet.width), px(sheet_height)));
-                let sheet_radius = Corners::all(px(3.0));
-                window.paint_drop_shadows(
-                    sheet_bounds,
-                    sheet_radius,
-                    &[BoxShadow {
-                        color: theme.paper_shadow,
-                        offset: point(px(0.0), px(2.0)),
-                        blur_radius: px(10.0),
-                        spread_radius: px(0.0),
-                        inset: false,
-                    }],
-                );
-                window.paint_quad(quad(
-                    sheet_bounds,
-                    sheet_radius,
-                    theme.surface_background,
-                    Edges::all(px(1.0)),
-                    theme.paper_border,
-                    BorderStyle::Solid,
-                ));
-            } else {
-                window.paint_quad(fill(bounds, theme.surface_background));
+                let sheet_radius = Corners::all(px(theme.paper.radius.max(0.0)));
+                if !theme.paper.shadow.is_empty() {
+                    window.paint_drop_shadows(sheet_bounds, sheet_radius, &theme.paper.shadow);
+                }
+                let border_width = theme.paper.border_width.max(0.0);
+                let border_color = if border_width > 0.0 {
+                    theme.paper.border
+                } else {
+                    gpui_kit::transparent_black()
+                };
+                if theme.canvas.surface_background.a > 0.0 || border_width > 0.0 {
+                    window.paint_quad(quad(
+                        sheet_bounds,
+                        sheet_radius,
+                        theme.canvas.surface_background,
+                        Edges::all(px(border_width)),
+                        border_color,
+                        BorderStyle::Solid,
+                    ));
+                }
+            } else if theme.canvas.surface_background.a > 0.0 {
+                window.paint_quad(fill(bounds, theme.canvas.surface_background));
             }
 
             // Layer 1: Block chrome (tables, blockquotes, code frames, rules, list markers, chevrons, custom chrome).
@@ -1149,6 +1257,18 @@ impl Element for RichDocumentElement {
             }
 
             // Layer 2: Ephemeral decoration highlights (find/comments) and active selection highlights.
+            for (rect, is_active) in &prepaint.search_match_highlights {
+                let top_left = canvas_to_window(rect.x, rect.y);
+                let highlight_color = if *is_active {
+                    theme.canvas.search_active_match_background
+                } else {
+                    theme.canvas.search_match_background
+                };
+                window.paint_quad(fill(
+                    Bounds::new(top_left, size(px(rect.width), px(rect.height))),
+                    highlight_color,
+                ));
+            }
             for (rect, color) in &prepaint.decoration_highlights {
                 let top_left = canvas_to_window(rect.x, rect.y);
                 window.paint_quad(fill(
@@ -1160,7 +1280,7 @@ impl Element for RichDocumentElement {
                 let top_left = canvas_to_window(rect.x, rect.y);
                 window.paint_quad(fill(
                     Bounds::new(top_left, size(px(rect.width), px(rect.height))),
-                    theme.selection_background,
+                    theme.canvas.selection_background,
                 ));
             }
 
@@ -1209,6 +1329,18 @@ impl Element for RichDocumentElement {
                     },
                 );
             }
+            if let Some(placeholder) = &prepaint.placeholder {
+                let origin = canvas_to_window(placeholder.x, placeholder.y);
+                paint_small_label(
+                    placeholder.text.as_ref(),
+                    origin,
+                    placeholder.font_size_px,
+                    theme.canvas.muted_text,
+                    &theme.ui.font_family,
+                    window,
+                    cx,
+                );
+            }
 
             // Layer 5: Ephemeral decoration overlays (ghost text, remote carets), image handles,
             // table column resize guide, active caret/IME preedit, smart chip popovers, and scrollbars.
@@ -1225,9 +1357,9 @@ impl Element for RichDocumentElement {
             if let Some(guide) = &prepaint.column_divider_guide {
                 let guide_w = if guide.dragging { 2.5 } else { 2.0 };
                 let guide_color = if guide.dragging {
-                    theme.accent
+                    theme.canvas.accent
                 } else {
-                    theme.accent.alpha(0.65)
+                    theme.canvas.accent.alpha(0.65)
                 };
                 let guide_origin = canvas_to_window(guide.canvas_x - guide_w * 0.5, guide.table_y);
                 window.paint_quad(fill(
@@ -1242,63 +1374,115 @@ impl Element for RichDocumentElement {
                 paint_ime_preedit(preedit_overlay, theme, &canvas_to_window, window, cx);
             } else if let Some(caret) = prepaint.caret_rect {
                 let top_left = canvas_to_window(caret.x.round(), caret.y.round());
-                window.paint_quad(fill(
-                    Bounds::new(top_left, size(px(2.0), px(caret.height.max(12.0)))),
-                    theme.caret,
-                ));
+                let caret_width = theme.canvas.caret_width.max(1.0);
+                let caret_radius = theme.canvas.caret_radius.max(0.0);
+                let caret_bounds =
+                    Bounds::new(top_left, size(px(caret_width), px(caret.height.max(12.0))));
+                if caret_radius > 0.0 {
+                    window.paint_quad(quad(
+                        caret_bounds,
+                        Corners::all(px(caret_radius)),
+                        theme.canvas.caret_color,
+                        Edges::all(px(0.0)),
+                        gpui_kit::transparent_black(),
+                        BorderStyle::Solid,
+                    ));
+                } else {
+                    window.paint_quad(fill(caret_bounds, theme.canvas.caret_color));
+                }
             }
 
-            if prepaint.total_height > viewport_height + 1.0 {
+            if theme.scrollbar.visibility != ScrollbarVisibility::Hidden {
+                let show_vertical = theme.scrollbar.visibility == ScrollbarVisibility::Always
+                    || prepaint.total_height > viewport_height + 1.0;
+                let show_horizontal = theme.scrollbar.visibility == ScrollbarVisibility::Always
+                    || prepaint.horizontal.canvas_width > viewport_width + 1.0;
                 let track_padding = 4.0;
-                let thumb_width = 7.0;
-                let track_height = (viewport_height - 2.0 * track_padding).max(20.0);
-                let visible_ratio = (viewport_height / prepaint.total_height).clamp(0.05, 1.0);
-                let thumb_height = (track_height * visible_ratio).max(28.0);
-                let max_scroll = (prepaint.total_height - viewport_height).max(1.0);
-                let progress = (prepaint.scroll_y / max_scroll).clamp(0.0, 1.0);
-                let thumb_y = origin_y + track_padding + progress * (track_height - thumb_height);
-                let thumb_bounds = Bounds::new(
-                    point(
-                        px(origin_x + viewport_width - thumb_width - 4.0),
-                        px(thumb_y),
-                    ),
-                    size(px(thumb_width), px(thumb_height)),
-                );
-                window.paint_quad(quad(
-                    thumb_bounds,
-                    Corners::all(px(3.5)),
-                    theme.scrollbar_thumb,
-                    Edges::all(px(0.0)),
-                    gpui_kit::transparent_black(),
-                    BorderStyle::Solid,
-                ));
-            }
+                let thumb_thickness = theme.scrollbar.width.max(2.0);
+                let thumb_radius = theme.scrollbar.radius.max(0.0);
 
-            if prepaint.horizontal.canvas_width > viewport_width + 1.0 {
-                let track_padding = 4.0;
-                let thumb_height = 7.0;
-                let track_width = (viewport_width - 2.0 * track_padding - 12.0).max(20.0);
-                let visible_ratio =
-                    (viewport_width / prepaint.horizontal.canvas_width).clamp(0.05, 1.0);
-                let thumb_width = (track_width * visible_ratio).max(28.0);
-                let max_scroll_x = (prepaint.horizontal.canvas_width - viewport_width).max(1.0);
-                let progress = (prepaint.scroll_x / max_scroll_x).clamp(0.0, 1.0);
-                let thumb_x = origin_x + track_padding + progress * (track_width - thumb_width);
-                let thumb_bounds = Bounds::new(
-                    point(
-                        px(thumb_x),
-                        px(origin_y + viewport_height - thumb_height - 4.0),
-                    ),
-                    size(px(thumb_width), px(thumb_height)),
-                );
-                window.paint_quad(quad(
-                    thumb_bounds,
-                    Corners::all(px(3.5)),
-                    theme.scrollbar_thumb,
-                    Edges::all(px(0.0)),
-                    gpui_kit::transparent_black(),
-                    BorderStyle::Solid,
-                ));
+                if show_vertical {
+                    let track_height = (viewport_height - 2.0 * track_padding).max(20.0);
+                    let track_x = origin_x + viewport_width - thumb_thickness - track_padding;
+                    if let Some(track_color) = theme.scrollbar.track {
+                        let track_bounds = Bounds::new(
+                            point(px(track_x), px(origin_y + track_padding)),
+                            size(px(thumb_thickness), px(track_height)),
+                        );
+                        window.paint_quad(quad(
+                            track_bounds,
+                            Corners::all(px(thumb_radius)),
+                            track_color,
+                            Edges::all(px(0.0)),
+                            gpui_kit::transparent_black(),
+                            BorderStyle::Solid,
+                        ));
+                    }
+                    let visible_ratio = if prepaint.total_height > 0.0 {
+                        (viewport_height / prepaint.total_height).clamp(0.05, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let thumb_height = (track_height * visible_ratio)
+                        .clamp(28.0_f32.min(track_height), track_height);
+                    let max_scroll = (prepaint.total_height - viewport_height).max(1.0);
+                    let progress = (prepaint.scroll_y / max_scroll).clamp(0.0, 1.0);
+                    let thumb_y =
+                        origin_y + track_padding + progress * (track_height - thumb_height);
+                    let thumb_bounds = Bounds::new(
+                        point(px(track_x), px(thumb_y)),
+                        size(px(thumb_thickness), px(thumb_height)),
+                    );
+                    window.paint_quad(quad(
+                        thumb_bounds,
+                        Corners::all(px(thumb_radius)),
+                        theme.scrollbar.thumb,
+                        Edges::all(px(0.0)),
+                        gpui_kit::transparent_black(),
+                        BorderStyle::Solid,
+                    ));
+                }
+
+                if show_horizontal {
+                    let track_width = (viewport_width - 2.0 * track_padding - 12.0).max(20.0);
+                    let track_y = origin_y + viewport_height - thumb_thickness - track_padding;
+                    if let Some(track_color) = theme.scrollbar.track {
+                        let track_bounds = Bounds::new(
+                            point(px(origin_x + track_padding), px(track_y)),
+                            size(px(track_width), px(thumb_thickness)),
+                        );
+                        window.paint_quad(quad(
+                            track_bounds,
+                            Corners::all(px(thumb_radius)),
+                            track_color,
+                            Edges::all(px(0.0)),
+                            gpui_kit::transparent_black(),
+                            BorderStyle::Solid,
+                        ));
+                    }
+                    let visible_ratio = if prepaint.horizontal.canvas_width > 0.0 {
+                        (viewport_width / prepaint.horizontal.canvas_width).clamp(0.05, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let thumb_width =
+                        (track_width * visible_ratio).clamp(28.0_f32.min(track_width), track_width);
+                    let max_scroll_x = (prepaint.horizontal.canvas_width - viewport_width).max(1.0);
+                    let progress = (prepaint.scroll_x / max_scroll_x).clamp(0.0, 1.0);
+                    let thumb_x = origin_x + track_padding + progress * (track_width - thumb_width);
+                    let thumb_bounds = Bounds::new(
+                        point(px(thumb_x), px(track_y)),
+                        size(px(thumb_width), px(thumb_thickness)),
+                    );
+                    window.paint_quad(quad(
+                        thumb_bounds,
+                        Corners::all(px(thumb_radius)),
+                        theme.scrollbar.thumb,
+                        Edges::all(px(0.0)),
+                        gpui_kit::transparent_black(),
+                        BorderStyle::Solid,
+                    ));
+                }
             }
         });
     }

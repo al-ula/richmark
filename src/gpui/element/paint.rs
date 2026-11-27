@@ -38,10 +38,10 @@ pub(super) fn paint_custom_chrome_or_fallback(
         let node_bounds = Bounds::new(origin, size(px(bounds.width), px(bounds.height)));
         window.paint_quad(quad(
             node_bounds,
-            Corners::all(px(pt_to_px(5.0, zoom))),
-            theme.code_background,
+            Corners::all(px(pt_to_px(theme.ui.card_radius, zoom))),
+            theme.ui.card_background,
             Edges::all(px(1.0)),
-            theme.code_border,
+            theme.ui.card_border,
             BorderStyle::Solid,
         ));
     }
@@ -68,9 +68,9 @@ fn paint_table_chrome(
         let cell_bounds = Bounds::new(cell_origin, size(px(cell.rect.width), px(cell.rect.height)));
         let fill_color = cell.background.map(rgba_to_hsla).unwrap_or_else(|| {
             if cell.is_header {
-                theme.table_header_background
+                theme.blocks.table_header_background
             } else {
-                theme.table_cell_background
+                theme.blocks.table_cell_background
             }
         });
         window.paint_quad(quad(
@@ -132,7 +132,8 @@ pub(super) fn paint_block_chrome(
                 symbol,
                 glyph_origin,
                 pt_to_px(11.5, zoom),
-                theme.muted_text,
+                theme.canvas.muted_text,
+                &theme.ui.font_family,
                 window,
                 cx,
             );
@@ -162,13 +163,19 @@ pub(super) fn paint_block_chrome(
                 let box_origin = to_window(block_x + rect.x, block_y + rect.y);
                 let box_bounds = Bounds::new(box_origin, size(px(rect.width), px(rect.height)));
                 let (background, border) = if *is_checked {
-                    (theme.accent, theme.accent)
+                    (
+                        theme.blocks.checkbox_checked_background,
+                        theme.blocks.checkbox_checked_background,
+                    )
                 } else {
-                    (theme.surface_background, theme.muted_text)
+                    (
+                        theme.blocks.checkbox_unchecked_background,
+                        theme.blocks.checkbox_unchecked_border,
+                    )
                 };
                 window.paint_quad(quad(
                     box_bounds,
-                    Corners::all(px(pt_to_px(2.0, zoom))),
+                    Corners::all(px(pt_to_px(theme.blocks.checkbox_radius, zoom))),
                     background,
                     Edges::all(px(1.25)),
                     border,
@@ -182,7 +189,7 @@ pub(super) fn paint_block_chrome(
                     window.paint_quad(quad(
                         Bounds::new(inner_origin, size(px(inner_size), px(inner_size))),
                         Corners::all(px(1.0)),
-                        theme.accent_foreground,
+                        theme.blocks.checkbox_checked_foreground,
                         Edges::all(px(0.0)),
                         gpui_kit::transparent_black(),
                         BorderStyle::Solid,
@@ -195,7 +202,8 @@ pub(super) fn paint_block_chrome(
                     marker,
                     origin,
                     pt_to_px(11.0, zoom),
-                    theme.muted_text,
+                    theme.canvas.muted_text,
+                    &theme.ui.font_family,
                     window,
                     cx,
                 );
@@ -205,8 +213,8 @@ pub(super) fn paint_block_chrome(
             let bar_origin = to_window(block_x + bar_rect.x, block_y + bar_rect.y);
             window.paint_quad(quad(
                 Bounds::new(bar_origin, size(px(bar_rect.width), px(bar_rect.height))),
-                Corners::all(px(1.5)),
-                theme.blockquote_rail,
+                Corners::all(px(theme.blocks.blockquote_rail_radius.max(0.0))),
+                theme.blocks.blockquote_rail,
                 Edges::all(px(0.0)),
                 gpui_kit::transparent_black(),
                 BorderStyle::Solid,
@@ -239,10 +247,10 @@ pub(super) fn paint_block_chrome(
                     frame_origin,
                     size(px(frame_rect.width), px(frame_rect.height)),
                 ),
-                Corners::all(px(pt_to_px(5.0, zoom))),
-                theme.code_background,
+                Corners::all(px(pt_to_px(theme.blocks.code_radius, zoom))),
+                theme.blocks.code_background,
                 Edges::all(px(1.0)),
-                theme.code_border,
+                theme.blocks.code_border,
                 BorderStyle::Solid,
             ));
             if let Some(label) = language {
@@ -254,7 +262,8 @@ pub(super) fn paint_block_chrome(
                     label,
                     label_origin,
                     pt_to_px(8.5, zoom),
-                    theme.muted_text,
+                    theme.canvas.muted_text,
+                    &theme.ui.font_family,
                     window,
                     cx,
                 );
@@ -270,22 +279,22 @@ pub(super) fn paint_block_chrome(
             );
             let (btn_bg, btn_border, btn_fg, btn_text) = if is_copied {
                 (
-                    theme.accent.alpha(0.14),
-                    theme.accent,
-                    theme.accent,
+                    theme.ui.control_active_background,
+                    theme.ui.control_active_border,
+                    theme.ui.control_active_foreground,
                     "Copied",
                 )
             } else {
                 (
-                    theme.surface_background,
-                    theme.code_border,
-                    theme.muted_text,
+                    theme.ui.control_background,
+                    theme.ui.control_border,
+                    theme.ui.control_foreground,
                     "Copy",
                 )
             };
             window.paint_quad(quad(
                 btn_bounds,
-                Corners::all(px(pt_to_px(3.5, zoom))),
+                Corners::all(px(pt_to_px(theme.ui.control_radius, zoom))),
                 btn_bg,
                 Edges::all(px(1.0)),
                 btn_border,
@@ -305,6 +314,7 @@ pub(super) fn paint_block_chrome(
                 btn_text_origin,
                 pt_to_px(8.0, zoom),
                 btn_fg,
+                &theme.ui.font_family,
                 window,
                 cx,
             );
@@ -325,10 +335,11 @@ pub(super) fn paint_block_chrome(
             );
         }
         BlockLayoutKind::HorizontalRule { rule_y } => {
-            let line_origin = to_window(block_x, block_y + *rule_y);
+            let thickness = theme.blocks.rule_thickness.max(1.0);
+            let line_origin = to_window(block_x, block_y + *rule_y - thickness * 0.5);
             window.paint_quad(fill(
-                Bounds::new(line_origin, size(px(layout.width), px(1.0))),
-                theme.rule_color,
+                Bounds::new(line_origin, size(px(layout.width), px(thickness))),
+                theme.blocks.rule_color,
             ));
         }
         BlockLayoutKind::CustomText { bounds, .. } => {
@@ -532,7 +543,7 @@ fn paint_paragraph_backgrounds(
                         let width = (end_x - start_x).max(0.0);
                         if width > 0.0 {
                             let radius = if decoration.inline_code {
-                                pt_to_px(3.0, zoom)
+                                pt_to_px(theme.blocks.inline_code_radius, zoom)
                             } else {
                                 0.0
                             };
@@ -694,10 +705,10 @@ pub(super) fn paint_block_foreground(
                 let node_bounds = Bounds::new(origin, size(px(bounds.width), px(bounds.height)));
                 window.paint_quad(quad(
                     node_bounds,
-                    Corners::all(px(pt_to_px(5.0, zoom))),
-                    theme.code_background,
+                    Corners::all(px(pt_to_px(theme.ui.card_radius, zoom))),
+                    theme.ui.card_background,
                     Edges::all(px(1.0)),
-                    theme.code_border,
+                    theme.ui.card_border,
                     BorderStyle::Solid,
                 ));
                 let label = format!("Custom block: {kind}");
@@ -709,7 +720,8 @@ pub(super) fn paint_block_foreground(
                     &label,
                     label_origin,
                     pt_to_px(10.0, zoom),
-                    theme.muted_text,
+                    theme.canvas.muted_text,
+                    &theme.ui.font_family,
                     window,
                     cx,
                 );
@@ -739,13 +751,13 @@ fn paint_paragraph_foreground(
             let line_origin = to_window(origin_x + line.rect.x, origin_y + line.rect.y);
             window.paint_quad(outline(
                 Bounds::new(line_origin, size(px(line.rect.width), px(line.rect.height))),
-                theme.debug_line_outline,
+                theme.debug.line_outline,
                 BorderStyle::Solid,
             ));
             let base_origin = to_window(origin_x + line.rect.x, origin_y + line.baseline_y);
             window.paint_quad(fill(
                 Bounds::new(base_origin, size(px(line.rect.width), px(1.0))),
-                theme.debug_baseline,
+                theme.debug.baseline,
             ));
         }
 
@@ -865,7 +877,7 @@ fn paint_text_fragment(
         .runs
         .first()
         .map(|run| theme.resolve_text_color(run.color))
-        .unwrap_or(theme.text);
+        .unwrap_or(theme.canvas.text);
     let thickness = px((fragment.font_size_px * 0.065).clamp(1.0, 2.5));
 
     for decoration in &fragment.decorations {
@@ -988,7 +1000,7 @@ fn paint_inline_box(
             label,
             accent,
         } => {
-            let chip_colors = theme.smart_chips.for_kind(*kind);
+            let chip_colors = theme.blocks.smart_chips.for_kind(*kind);
             let resolved_border = accent.map(rgba_to_hsla).unwrap_or(chip_colors.border);
             window.paint_quad(quad(
                 bounds,
@@ -1007,12 +1019,13 @@ fn paint_inline_box(
                 text_origin,
                 pt_to_px(10.0, zoom),
                 chip_colors.text,
+                &theme.ui.font_family,
                 window,
                 cx,
             );
         }
         InlineObject::Image { asset_id, alt, .. } => {
-            let radius = Corners::all(px(pt_to_px(4.0, zoom)));
+            let radius = Corners::all(px(pt_to_px(theme.blocks.image_radius, zoom)));
             if let Some(LoadedAsset::Ready(render_image)) = image_assets.get(asset_id) {
                 if let Err(error) =
                     window.paint_image(bounds, bounds, radius, Arc::clone(render_image), 0, false)
@@ -1025,9 +1038,9 @@ fn paint_inline_box(
             window.paint_quad(quad(
                 bounds,
                 radius,
-                theme.image_placeholder_background,
+                theme.blocks.image_placeholder_background,
                 Edges::all(px(1.0)),
-                theme.image_placeholder_border,
+                theme.blocks.image_placeholder_border,
                 BorderStyle::Solid,
             ));
             let caption = match image_assets.get(asset_id) {
@@ -1051,7 +1064,8 @@ fn paint_inline_box(
                 caption,
                 text_origin,
                 pt_to_px(9.5, zoom),
-                theme.muted_text,
+                theme.canvas.muted_text,
+                &theme.ui.font_family,
                 window,
                 cx,
             );
@@ -1062,7 +1076,8 @@ fn paint_inline_box(
                 &label,
                 top_left,
                 pt_to_px(8.5, zoom),
-                theme.link,
+                theme.canvas.link,
+                &theme.ui.font_family,
                 window,
                 cx,
             );
@@ -1070,10 +1085,10 @@ fn paint_inline_box(
         InlineObject::Custom { kind, .. } => {
             window.paint_quad(quad(
                 bounds,
-                Corners::all(px(pt_to_px(4.0, zoom))),
-                theme.inline_code_background,
+                Corners::all(px(pt_to_px(theme.ui.control_radius, zoom))),
+                theme.ui.card_background,
                 Edges::all(px(1.0)),
-                theme.code_border,
+                theme.ui.card_border,
                 BorderStyle::Solid,
             ));
             let text_origin = to_window(
@@ -1084,7 +1099,8 @@ fn paint_inline_box(
                 kind,
                 text_origin,
                 pt_to_px(9.5, zoom),
-                theme.muted_text,
+                theme.canvas.muted_text,
+                &theme.ui.font_family,
                 window,
                 cx,
             );
@@ -1330,9 +1346,9 @@ pub(super) fn paint_selected_image_handles(
         window.paint_quad(quad(
             bounds,
             Corners::all(px(3.0)),
-            theme.accent.alpha(0.08),
+            theme.ui.handle_border.alpha(0.08),
             Edges::all(px(1.5)),
-            theme.accent,
+            theme.ui.handle_border,
             BorderStyle::Dashed,
         ));
     } else {
@@ -1341,7 +1357,7 @@ pub(super) fn paint_selected_image_handles(
             Corners::all(px(3.0)),
             gpui_kit::transparent_black(),
             Edges::all(px(1.5)),
-            theme.accent,
+            theme.ui.handle_border,
             BorderStyle::Solid,
         ));
     }
@@ -1351,9 +1367,9 @@ pub(super) fn paint_selected_image_handles(
         window.paint_quad(quad(
             Bounds::new(origin, size(px(handle_rect.width), px(handle_rect.height))),
             Corners::all(px(2.0)),
-            theme.surface_background,
+            theme.ui.handle_background,
             Edges::all(px(1.5)),
-            theme.accent,
+            theme.ui.handle_border,
             BorderStyle::Solid,
         ));
     }
@@ -1367,8 +1383,8 @@ pub(super) fn paint_selected_image_handles(
         );
         window.paint_quad(quad(
             Bounds::new(badge_origin, size(px(badge_w), px(badge_h))),
-            Corners::all(px(4.0)),
-            theme.accent,
+            Corners::all(px(theme.ui.control_radius)),
+            theme.ui.primary_background,
             Edges::all(px(0.0)),
             gpui_kit::transparent_black(),
             BorderStyle::Solid,
@@ -1381,7 +1397,8 @@ pub(super) fn paint_selected_image_handles(
             label,
             text_origin,
             11.0,
-            theme.accent_foreground,
+            theme.ui.primary_foreground,
+            &theme.ui.font_family,
             window,
             cx,
         );
@@ -1395,7 +1412,7 @@ pub(super) fn build_smart_chip_popover_element(
     width_px: f32,
     height_px: f32,
 ) -> AnyElement {
-    let chip_colors = theme.smart_chips.for_kind(popover.kind);
+    let chip_colors = theme.blocks.smart_chips.for_kind(popover.kind);
     let (badge_label, subtitle) = match popover.kind {
         ChipKind::Person => ("Person", "People mention"),
         ChipKind::Date => ("Date", "Calendar date chip"),
@@ -1409,23 +1426,19 @@ pub(super) fn build_smart_chip_popover_element(
         .accent
         .map(rgba_to_hsla)
         .unwrap_or(chip_colors.border);
+    let hover_bg = theme.ui.control_hover_background;
 
     div()
         .id("rich-smart-chip-popover")
         .w(px(width_px))
         .h(px(height_px))
         .p(px(10.0))
-        .rounded(px(8.0))
-        .bg(theme.surface_background)
+        .font_family(theme.ui.font_family.clone())
+        .rounded(px(theme.ui.popover_radius))
+        .bg(theme.ui.popover_background)
         .border_1()
-        .border_color(theme.paper_border)
-        .shadow(vec![BoxShadow {
-            color: theme.paper_shadow,
-            offset: point(px(0.0), px(4.0)),
-            blur_radius: px(12.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }])
+        .border_color(theme.ui.popover_border)
+        .shadow(theme.ui.popover_shadow.clone())
         .flex()
         .flex_col()
         .justify_between()
@@ -1459,7 +1472,7 @@ pub(super) fn build_smart_chip_popover_element(
                             div()
                                 .text_size(px(12.0))
                                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
+                                .text_color(theme.canvas.text)
                                 .child(popover.label.clone()),
                         ),
                 )
@@ -1468,10 +1481,11 @@ pub(super) fn build_smart_chip_popover_element(
                         .id("rich-chip-popover-close")
                         .px(px(5.0))
                         .py(px(1.0))
-                        .rounded(px(4.0))
+                        .rounded(px(theme.ui.control_radius))
                         .text_size(px(11.0))
-                        .text_color(theme.muted_text)
+                        .text_color(theme.ui.control_foreground)
                         .cursor_pointer()
+                        .hover(move |style| style.bg(hover_bg))
                         .on_click(move |_, _window, cx| {
                             view_for_close.update(cx, |this, cx| {
                                 this.dismiss_chip_popover(cx);
@@ -1488,7 +1502,7 @@ pub(super) fn build_smart_chip_popover_element(
                 .child(
                     div()
                         .text_size(px(11.0))
-                        .text_color(theme.muted_text)
+                        .text_color(theme.canvas.muted_text)
                         .child(subtitle),
                 )
                 .child(
@@ -1496,13 +1510,14 @@ pub(super) fn build_smart_chip_popover_element(
                         .id("rich-chip-popover-copy")
                         .px(px(8.0))
                         .py(px(2.0))
-                        .rounded(px(4.0))
-                        .bg(theme.code_background)
+                        .rounded(px(theme.ui.control_radius))
+                        .bg(theme.ui.control_background)
                         .border_1()
-                        .border_color(theme.code_border)
+                        .border_color(theme.ui.control_border)
                         .text_size(px(10.5))
-                        .text_color(theme.text)
+                        .text_color(theme.canvas.text)
                         .cursor_pointer()
+                        .hover(move |style| style.bg(hover_bg))
                         .on_click(move |_, _window, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(
                                 label_for_copy.clone(),
@@ -1537,9 +1552,17 @@ pub(super) fn paint_decoration_overlay(
             }
             let ghost_color = color
                 .map(|rgba| theme.resolve_text_color(rgba))
-                .unwrap_or_else(|| theme.muted_text.alpha(0.65));
+                .unwrap_or_else(|| theme.canvas.muted_text.alpha(0.65));
             let origin = to_window(anchor_rect.x, anchor_rect.y);
-            paint_small_label(text, origin, *font_size_px, ghost_color, window, cx);
+            paint_small_label(
+                text,
+                origin,
+                *font_size_px,
+                ghost_color,
+                &theme.ui.font_family,
+                window,
+                cx,
+            );
         }
         PrepaintDecorationOverlay::RemoteCaret {
             caret_rect,
@@ -1558,8 +1581,8 @@ pub(super) fn paint_decoration_overlay(
                 let badge_font_px = pt_to_px(8.5, zoom).max(9.0);
                 let run = TextRun {
                     len: name.len(),
-                    font: gpui_kit::font(".SystemUIFont"),
-                    color: theme.inverse_text,
+                    font: gpui_kit::font(theme.ui.font_family.clone()),
+                    color: theme.canvas.inverse_text,
                     background_color: None,
                     underline: None,
                     strikethrough: None,
@@ -1618,8 +1641,8 @@ pub(super) fn paint_ime_preedit(
     let font_size_px = overlay.font_size_px;
     let run = TextRun {
         len: text.len(),
-        font: gpui_kit::font(".SystemUIFont"),
-        color: theme.text,
+        font: gpui_kit::font(theme.ui.font_family.clone()),
+        color: theme.canvas.text,
         background_color: None,
         underline: None,
         strikethrough: None,
@@ -1638,10 +1661,15 @@ pub(super) fn paint_ime_preedit(
         point(origin.x - px(pad_x), origin.y),
         size(px(shaped_width + 2.0 * pad_x), px(height)),
     );
+    let pill_background = if theme.canvas.surface_background.a > 0.0 {
+        theme.canvas.surface_background
+    } else {
+        theme.ui.popover_background
+    };
     window.paint_quad(quad(
         pill_bounds,
         Corners::all(px(2.0)),
-        theme.surface_background,
+        pill_background,
         Edges::all(px(0.0)),
         gpui_kit::transparent_black(),
         BorderStyle::Solid,
@@ -1664,7 +1692,7 @@ pub(super) fn paint_ime_preedit(
         px(shaped_width.max(4.0)),
         &UnderlineStyle {
             thickness: px(1.5),
-            color: Some(theme.caret),
+            color: Some(theme.canvas.caret_color),
             wavy: false,
         },
     );
@@ -1677,9 +1705,9 @@ pub(super) fn paint_ime_preedit(
                 (overlay.anchor_rect.x + caret_offset_x).round(),
                 overlay.anchor_rect.y.round(),
             ),
-            size(px(2.0), px(height)),
+            size(px(theme.canvas.caret_width.max(1.0)), px(height)),
         ),
-        theme.caret,
+        theme.canvas.caret_color,
     ));
 }
 
@@ -1688,6 +1716,7 @@ pub(super) fn paint_small_label(
     origin: Point<Pixels>,
     font_size_px: f32,
     color: Hsla,
+    font_family: &SharedString,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -1696,7 +1725,7 @@ pub(super) fn paint_small_label(
     }
     let run = TextRun {
         len: text.len(),
-        font: gpui_kit::font(".SystemUIFont"),
+        font: gpui_kit::font(font_family.clone()),
         color,
         background_color: None,
         underline: None,

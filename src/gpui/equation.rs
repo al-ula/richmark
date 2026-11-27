@@ -18,7 +18,6 @@ use crate::gpui::extension::{
 use crate::gpui::overlay::{
     OverlayAnchor, OverlayDismissPolicy, OverlayId, OverlayPlacement, OverlaySpec, OverlayZLayer,
 };
-use crate::gpui::shaper::rgba_to_hsla;
 use crate::gpui::theme::RichTheme;
 use crate::gpui::view::{RichDocumentEvent, RichDocumentView};
 use crate::layout::{InlineBoxMetrics, Size, pt_to_px};
@@ -61,6 +60,57 @@ const BLOCK_EDITOR_VERT_PAD_PT: f32 = 14.0;
 const INLINE_PAD_X_PT: f32 = 2.0;
 const COPY_FEEDBACK_DURATION: Duration = Duration::from_millis(1400);
 const LIVE_COMPILE_DEBOUNCE: Duration = Duration::from_millis(90);
+
+/// Optional typed theme override for [`EquationExtension`] attached via
+/// [`RichTheme::with_extension_theme`] or [`RichTheme::set_extension_theme`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EquationTheme {
+    /// Ink color used when compiling display equations.
+    pub ink_color: Hsla,
+    /// Card container background used while editing a display equation block.
+    pub card_background: Hsla,
+    /// Card container border used while editing a display equation block.
+    pub card_border: Hsla,
+    /// Preview pane background inside the display equation edit card.
+    pub preview_background: Hsla,
+    /// Hover wash applied to rendered display equation blocks.
+    pub rendered_hover_background: Hsla,
+    /// Background wash applied to an inline equation pill while its editor popover is open.
+    pub inline_active_background: Hsla,
+    /// Border stroke applied to an inline equation pill while its editor popover is open.
+    pub inline_active_border: Hsla,
+    /// Hover wash applied to editable inline equation pills.
+    pub inline_hover_background: Hsla,
+}
+
+impl EquationTheme {
+    /// Derives default equation styling from `theme` (or returns any attached [`EquationTheme`]).
+    pub fn resolve(theme: &RichTheme) -> Self {
+        if let Some(custom) = theme.extension_theme::<Self>() {
+            return *custom;
+        }
+        Self::from_rich_theme(theme)
+    }
+
+    /// Builds default equation tokens from `theme`'s canvas and UI domains.
+    pub fn from_rich_theme(theme: &RichTheme) -> Self {
+        let preview_background = if theme.canvas.surface_background.a > 0.0 {
+            theme.canvas.surface_background
+        } else {
+            theme.ui.popover_background
+        };
+        Self {
+            ink_color: theme.canvas.text,
+            card_background: theme.ui.card_background,
+            card_border: theme.ui.focus_ring.alpha(0.65),
+            preview_background,
+            rendered_hover_background: theme.ui.item_hover_background,
+            inline_active_background: theme.ui.control_active_background,
+            inline_active_border: theme.ui.focus_ring.alpha(0.65),
+            inline_hover_background: theme.ui.item_hover_background,
+        }
+    }
+}
 
 /// Configuration options for [`EquationExtension`].
 #[derive(Clone)]
@@ -876,22 +926,6 @@ fn hsla_to_rgba(color: Hsla) -> RgbaColor {
     )
 }
 
-fn error_foreground(theme: &RichTheme) -> Hsla {
-    if theme.is_dark() {
-        rgba_to_hsla(RgbaColor::rgb(0xff, 0x7b, 0x72))
-    } else {
-        rgba_to_hsla(RgbaColor::rgb(0xcf, 0x22, 0x2e))
-    }
-}
-
-fn error_background(theme: &RichTheme) -> Hsla {
-    if theme.is_dark() {
-        rgba_to_hsla(RgbaColor::rgba(0xf8, 0x51, 0x49, 0x26))
-    } else {
-        rgba_to_hsla(RgbaColor::rgba(0xcf, 0x22, 0x2e, 0x14))
-    }
-}
-
 fn quantize_device_px(value: f32) -> u32 {
     let clamped = value.max(1.0);
     if clamped <= 64.0 {
@@ -1250,7 +1284,8 @@ impl BlockRenderer for EquationBlockRenderer {
         let block_id = context.block_id;
         let zoom = context.zoom;
         let theme = context.theme;
-        let ink_color = hsla_to_rgba(theme.text);
+        let eq_theme = EquationTheme::resolve(theme);
+        let ink_color = hsla_to_rgba(eq_theme.ink_color);
         let font_size_pt = self.state.borrow().block_font_size_pt(context.data);
         let options = EquationRenderOptions::display(font_size_pt, ink_color);
         let options_hash = options.fingerprint();
@@ -1317,15 +1352,16 @@ impl BlockRenderer for EquationBlockRenderer {
         if mode == EquationViewMode::Rendered {
             let can_edit = policy.editing.enabled;
             let parent_for_click = parent_view.clone();
+            let rendered_hover_bg = eq_theme.rendered_hover_background;
             let mut rendered_card = div()
                 .id(("equation-block-card", block_id.0))
                 .relative()
                 .size_full()
-                .rounded(px(pt_to_px(4.0, zoom)))
+                .rounded(px(pt_to_px(theme.ui.card_radius, zoom)))
                 .flex()
                 .items_center()
                 .justify_center()
-                .hover(|style| style.bg(theme.code_background.alpha(0.65)))
+                .hover(move |style| style.bg(rendered_hover_bg))
                 .child(formula_body);
 
             if can_edit {
@@ -1405,19 +1441,20 @@ impl BlockRenderer for EquationBlockRenderer {
             .id(("equation-block-edit-card", block_id.0))
             .size_full()
             .overflow_hidden()
+            .font_family(theme.ui.font_family.clone())
             .flex()
             .flex_col()
-            .rounded(px(pt_to_px(5.0, zoom)))
+            .rounded(px(pt_to_px(theme.ui.card_radius, zoom)))
             .border_1()
-            .border_color(theme.accent.alpha(0.55))
-            .bg(theme.code_background)
+            .border_color(eq_theme.card_border)
+            .bg(eq_theme.card_background)
             .child(header)
             .child(
                 div()
                     .flex_1()
                     .min_h(px(0.0))
                     .w_full()
-                    .bg(theme.surface_background)
+                    .bg(eq_theme.preview_background)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1429,7 +1466,7 @@ impl BlockRenderer for EquationBlockRenderer {
                     .h(px(editor_h))
                     .flex_none()
                     .border_t_1()
-                    .border_color(theme.code_border)
+                    .border_color(theme.ui.separator)
                     .overflow_hidden()
                     .child(editor_entity),
             )
@@ -1830,30 +1867,36 @@ impl InlineRenderer for InlineEquationRenderer {
                     .size_full(),
                 );
                 if inline_error.is_some() {
-                    wrapper = wrapper.border_b_1().border_color(error_foreground(theme));
+                    wrapper = wrapper
+                        .border_b_1()
+                        .border_color(theme.ui.danger_foreground);
                 }
                 wrapper.into_any_element()
             }
             EquationVisual::Loading => div()
                 .text_size(px(pt_to_px(font_size_pt * 0.85, zoom)))
-                .text_color(theme.muted_text)
+                .text_color(theme.canvas.muted_text)
                 .child(context.data.source.clone())
                 .into_any_element(),
             EquationVisual::Error(_) => div()
                 .px(px(pt_to_px(3.0, zoom)))
-                .rounded(px(pt_to_px(3.0, zoom)))
-                .bg(error_background(theme))
+                .rounded(px(pt_to_px(theme.ui.control_radius, zoom)))
+                .bg(theme.ui.danger_background)
+                .border_1()
+                .border_color(theme.ui.danger_border)
                 .text_size(px(pt_to_px(font_size_pt * 0.82, zoom)))
-                .text_color(error_foreground(theme))
+                .text_color(theme.ui.danger_foreground)
                 .child(context.data.source.clone())
                 .into_any_element(),
         };
 
+        let eq_theme = EquationTheme::resolve(theme);
+        let inline_hover_bg = eq_theme.inline_hover_background;
         let mut pill = div()
             .id(("inline-equation-node", (block_id.0 << 20) ^ object_id.0))
             .size_full()
             .px(px(pad_x))
-            .rounded(px(pt_to_px(3.0, zoom)))
+            .rounded(px(pt_to_px(theme.ui.control_radius, zoom)))
             .flex()
             .items_center()
             .justify_center()
@@ -1861,13 +1904,13 @@ impl InlineRenderer for InlineEquationRenderer {
 
         if is_active_editor {
             pill = pill
-                .bg(theme.accent.alpha(0.12))
+                .bg(eq_theme.inline_active_background)
                 .border_1()
-                .border_color(theme.accent.alpha(0.55));
+                .border_color(eq_theme.inline_active_border);
         } else if editable {
             pill = pill
                 .cursor_pointer()
-                .hover(|style| style.bg(theme.accent.alpha(0.08)));
+                .hover(move |style| style.bg(inline_hover_bg));
         }
 
         if editable {
@@ -2117,10 +2160,12 @@ fn build_equation_preview_element(
                     div()
                         .px(px(pt_to_px(6.0, zoom)))
                         .py(px(pt_to_px(2.0, zoom)))
-                        .rounded(px(pt_to_px(3.0, zoom)))
-                        .bg(error_background(theme))
+                        .rounded(px(pt_to_px(theme.ui.control_radius, zoom)))
+                        .bg(theme.ui.danger_background)
+                        .border_1()
+                        .border_color(theme.ui.danger_border)
                         .text_size(px(pt_to_px(8.5, zoom)))
-                        .text_color(error_foreground(theme))
+                        .text_color(theme.ui.danger_foreground)
                         .child(error.to_string()),
                 );
             }
@@ -2128,16 +2173,18 @@ fn build_equation_preview_element(
         }
         EquationVisual::Loading => div()
             .text_size(px(pt_to_px(9.5, zoom)))
-            .text_color(theme.muted_text)
+            .text_color(theme.canvas.muted_text)
             .child("Rendering equation…")
             .into_any_element(),
         EquationVisual::Error(error) => div()
             .px(px(pt_to_px(8.0, zoom)))
             .py(px(pt_to_px(4.0, zoom)))
-            .rounded(px(pt_to_px(4.0, zoom)))
-            .bg(error_background(theme))
+            .rounded(px(pt_to_px(theme.ui.control_radius, zoom)))
+            .bg(theme.ui.danger_background)
+            .border_1()
+            .border_color(theme.ui.danger_border)
             .text_size(px(pt_to_px(9.0, zoom)))
-            .text_color(error_foreground(theme))
+            .text_color(theme.ui.danger_foreground)
             .child(format!("LaTeX error: {error}"))
             .into_any_element(),
     };
@@ -2158,7 +2205,7 @@ fn build_equation_preview_element(
                 .absolute()
                 .right(px(pad_x))
                 .text_size(px(pt_to_px(10.0, zoom)))
-                .text_color(theme.muted_text)
+                .text_color(theme.canvas.muted_text)
                 .child(tag.to_owned()),
         );
     }
@@ -2169,7 +2216,9 @@ fn build_equation_preview_element(
 fn style_header_pill(
     id: (&'static str, u64),
     zoom: f32,
+    radius_pt: f32,
     background: Hsla,
+    hover_background: Hsla,
     border: Hsla,
     foreground: Hsla,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
@@ -2180,13 +2229,14 @@ fn style_header_pill(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(pt_to_px(3.5, zoom)))
+        .rounded(px(pt_to_px(radius_pt, zoom)))
         .border_1()
         .border_color(border)
         .bg(background)
         .text_size(px(pt_to_px(8.0, zoom)))
         .text_color(foreground)
         .cursor_pointer()
+        .hover(move |style| style.bg(hover_background))
 }
 
 fn build_block_edit_header(
@@ -2204,25 +2254,29 @@ fn build_block_edit_header(
     let copy_source = source.to_owned();
     let copy_state = Rc::clone(&state);
     let copy_parent = parent_view.clone();
-    let (copy_bg, copy_border, copy_fg, copy_label) = if copied {
+    let (copy_bg, copy_hover_bg, copy_border, copy_fg, copy_label) = if copied {
         (
-            theme.accent.alpha(0.14),
-            theme.accent,
-            theme.accent,
+            theme.ui.control_active_background,
+            theme.ui.control_active_background,
+            theme.ui.control_active_border,
+            theme.ui.control_active_foreground,
             "Copied",
         )
     } else {
         (
-            theme.surface_background,
-            theme.code_border,
-            theme.muted_text,
+            theme.ui.control_background,
+            theme.ui.control_hover_background,
+            theme.ui.control_border,
+            theme.ui.control_foreground,
             "Copy LaTeX",
         )
     };
     let copy_button = style_header_pill(
         ("equation-copy", block_id.0),
         zoom,
+        theme.ui.control_radius,
         copy_bg,
+        copy_hover_bg,
         copy_border,
         copy_fg,
     )
@@ -2264,9 +2318,11 @@ fn build_block_edit_header(
     let done_button = style_header_pill(
         ("equation-done", block_id.0),
         zoom,
-        theme.accent,
-        theme.accent,
-        theme.accent_foreground,
+        theme.ui.control_radius,
+        theme.ui.primary_background,
+        theme.ui.primary_hover_background,
+        theme.ui.primary_background,
+        theme.ui.primary_foreground,
     )
     .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
         if let Some(view) = done_parent.upgrade() {
@@ -2293,7 +2349,7 @@ fn build_block_edit_header(
         .items_center()
         .justify_between()
         .border_b_1()
-        .border_color(theme.code_border)
+        .border_color(theme.ui.separator)
         .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
             cx.stop_propagation();
         })
@@ -2301,7 +2357,7 @@ fn build_block_edit_header(
             div()
                 .text_size(px(pt_to_px(8.5, zoom)))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.muted_text)
+                .text_color(theme.canvas.muted_text)
                 .child("LaTeX Equation"),
         )
         .child(

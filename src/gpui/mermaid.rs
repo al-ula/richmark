@@ -58,6 +58,53 @@ const DEFAULT_CACHE_CAPACITY: usize = 64;
 const COPY_FEEDBACK_DURATION: Duration = Duration::from_millis(1400);
 const LIVE_COMPILE_DEBOUNCE: Duration = Duration::from_millis(120);
 
+/// Optional typed theme override for [`MermaidExtension`] attached via
+/// [`RichTheme::with_extension_theme`] or [`RichTheme::set_extension_theme`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct MermaidTheme {
+    /// Color palette passed into the Mermaid diagram compiler.
+    pub palette: MermaidThemePalette,
+    /// Outer Mermaid card background fill.
+    pub card_background: Hsla,
+    /// Outer Mermaid card border stroke.
+    pub card_border: Hsla,
+    /// Background wash behind the rendered diagram stage in split mode.
+    pub stage_background: Hsla,
+}
+
+impl MermaidTheme {
+    /// Returns any attached [`MermaidTheme`] on `theme`, falling back to [`Self::from_rich_theme`].
+    pub fn resolve(theme: &RichTheme) -> Self {
+        if let Some(custom) = theme.extension_theme::<Self>() {
+            return custom.clone();
+        }
+        Self::from_rich_theme(theme)
+    }
+
+    /// Builds default Mermaid styling tokens from `theme`'s UI and canvas domains.
+    pub fn from_rich_theme(theme: &RichTheme) -> Self {
+        let surface_color = if theme.canvas.surface_background.a > 0.0 {
+            theme.canvas.surface_background
+        } else {
+            theme.ui.popover_background
+        };
+        Self {
+            palette: MermaidThemePalette {
+                dark: theme.is_dark(),
+                background: hsla_to_rgba(theme.ui.card_background),
+                surface: hsla_to_rgba(surface_color),
+                text: hsla_to_rgba(theme.canvas.text),
+                muted_text: hsla_to_rgba(theme.canvas.muted_text),
+                border: hsla_to_rgba(theme.ui.card_border),
+                accent: hsla_to_rgba(theme.canvas.accent),
+            },
+            card_background: theme.ui.card_background,
+            card_border: theme.ui.card_border,
+            stage_background: surface_color.alpha(0.35),
+        }
+    }
+}
+
 /// Configuration options for [`MermaidExtension`].
 #[derive(Clone)]
 pub struct MermaidConfig {
@@ -1012,6 +1059,7 @@ impl BlockRenderer for MermaidBlockRenderer {
                     let reset_parent = parent_view.clone();
                     let container_usable_w = (total_w - divider_w).max(200.0);
 
+                    let divider_hover_bg = theme.ui.item_hover_background;
                     let divider = div()
                         .id(("mermaid-split-divider", block_id.0))
                         .w(px(divider_w))
@@ -1021,7 +1069,7 @@ impl BlockRenderer for MermaidBlockRenderer {
                         .items_center()
                         .justify_center()
                         .cursor_col_resize()
-                        .hover(|style| style.bg(theme.accent.alpha(0.10)))
+                        .hover(move |style| style.bg(divider_hover_bg))
                         .on_mouse_down(MouseButton::Left, move |event, _window, cx| {
                             if event.click_count >= 2 {
                                 reset_state
@@ -1045,7 +1093,7 @@ impl BlockRenderer for MermaidBlockRenderer {
                             }
                             cx.stop_propagation();
                         })
-                        .child(div().w(px(1.0)).h_full().bg(theme.code_border));
+                        .child(div().w(px(1.0)).h_full().bg(theme.ui.separator));
 
                     div()
                         .flex_1()
@@ -1121,7 +1169,7 @@ impl BlockRenderer for MermaidBlockRenderer {
                                 .min_w(px(0.0))
                                 .h_full()
                                 .overflow_hidden()
-                                .bg(theme.surface_background.alpha(0.35))
+                                .bg(MermaidTheme::resolve(theme).stage_background)
                                 .child(diagram_pane),
                         )
                         .into_any_element()
@@ -1140,7 +1188,7 @@ impl BlockRenderer for MermaidBlockRenderer {
                                 .flex_none()
                                 .overflow_hidden()
                                 .border_b_1()
-                                .border_color(theme.code_border)
+                                .border_color(theme.ui.separator)
                                 .child(editor_entity),
                         )
                         .child(
@@ -1149,7 +1197,7 @@ impl BlockRenderer for MermaidBlockRenderer {
                                 .min_h(px(0.0))
                                 .w_full()
                                 .overflow_hidden()
-                                .bg(theme.surface_background.alpha(0.35))
+                                .bg(MermaidTheme::resolve(theme).stage_background)
                                 .child(diagram_pane),
                         )
                         .into_any_element()
@@ -1170,16 +1218,18 @@ impl BlockRenderer for MermaidBlockRenderer {
             editor_entity,
         );
 
+        let mermaid_theme = MermaidTheme::resolve(theme);
         let card = div()
             .relative()
             .size_full()
             .overflow_hidden()
+            .font_family(theme.ui.font_family.clone())
             .flex()
             .flex_col()
-            .rounded(px(pt_to_px(5.0, zoom)))
+            .rounded(px(pt_to_px(theme.ui.card_radius, zoom)))
             .border_1()
-            .border_color(theme.code_border)
-            .bg(theme.code_background)
+            .border_color(mermaid_theme.card_border)
+            .bg(mermaid_theme.card_background)
             .child(header)
             .child(body)
             .into_any_element();
@@ -1567,7 +1617,9 @@ fn run_background_compile_and_raster(
 fn style_code_pill(
     id: (&'static str, u64),
     zoom: f32,
+    radius_pt: f32,
     background: Hsla,
+    hover_background: Hsla,
     border: Hsla,
     foreground: Hsla,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
@@ -1578,13 +1630,14 @@ fn style_code_pill(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(pt_to_px(3.5, zoom)))
+        .rounded(px(pt_to_px(radius_pt, zoom)))
         .border_1()
         .border_color(border)
         .bg(background)
         .text_size(px(pt_to_px(8.0, zoom)))
         .text_color(foreground)
         .cursor_pointer()
+        .hover(move |style| style.bg(hover_background))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1611,32 +1664,46 @@ fn build_header_bar(
                      label: &'static str,
                      target_mode: MermaidViewMode,
                      active: bool| {
-        let (bg, border, fg) = if active {
-            (theme.accent.alpha(0.14), theme.accent, theme.accent)
+        let (bg, hover_bg, border, fg) = if active {
+            (
+                theme.ui.control_active_background,
+                theme.ui.control_active_background,
+                theme.ui.control_active_border,
+                theme.ui.control_active_foreground,
+            )
         } else {
             (
-                theme.surface_background,
-                theme.code_border,
-                theme.muted_text,
+                theme.ui.control_background,
+                theme.ui.control_hover_background,
+                theme.ui.control_border,
+                theme.ui.control_foreground,
             )
         };
         let parent_for_mode = parent_view.clone();
-        style_code_pill((id_prefix, block_id.0), zoom, bg, border, fg)
-            .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
-                if let Some(view) = parent_for_mode.upgrade() {
-                    view.update(cx, |view, cx| {
-                        view.dispatch_extension_command(
-                            SetMermaidViewMode {
-                                block_id,
-                                mode: target_mode,
-                            },
-                            cx,
-                        );
-                    });
-                }
-                cx.stop_propagation();
-            })
-            .child(label)
+        style_code_pill(
+            (id_prefix, block_id.0),
+            zoom,
+            theme.ui.control_radius,
+            bg,
+            hover_bg,
+            border,
+            fg,
+        )
+        .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
+            if let Some(view) = parent_for_mode.upgrade() {
+                view.update(cx, |view, cx| {
+                    view.dispatch_extension_command(
+                        SetMermaidViewMode {
+                            block_id,
+                            mode: target_mode,
+                        },
+                        cx,
+                    );
+                });
+            }
+            cx.stop_propagation();
+        })
+        .child(label)
     };
 
     let show_divider = mode != MermaidViewMode::Diagram;
@@ -1650,13 +1717,13 @@ fn build_header_bar(
         .items_center()
         .justify_between()
         .when(show_divider, |bar| {
-            bar.border_b_1().border_color(theme.code_border)
+            bar.border_b_1().border_color(theme.ui.separator)
         })
         .child(
             div()
                 .text_size(px(pt_to_px(8.5, zoom)))
                 .line_height(px(pt_to_px(8.5 * 1.25, zoom)))
-                .text_color(theme.muted_text)
+                .text_color(theme.canvas.muted_text)
                 .child("mermaid"),
         )
         .child(
@@ -1685,61 +1752,71 @@ fn build_header_bar(
                     ))
                 })
                 .when(show_copy, |row| {
-                    let (bg, border, fg, label) = if copied {
+                    let (bg, hover_bg, border, fg, label) = if copied {
                         (
-                            theme.accent.alpha(0.14),
-                            theme.accent,
-                            theme.accent,
+                            theme.ui.control_active_background,
+                            theme.ui.control_active_background,
+                            theme.ui.control_active_border,
+                            theme.ui.control_active_foreground,
                             "Copied",
                         )
                     } else {
                         (
-                            theme.surface_background,
-                            theme.code_border,
-                            theme.muted_text,
+                            theme.ui.control_background,
+                            theme.ui.control_hover_background,
+                            theme.ui.control_border,
+                            theme.ui.control_foreground,
                             "Copy",
                         )
                     };
                     row.child(
-                        style_code_pill(("mermaid-copy", block_id.0), zoom, bg, border, fg)
-                            .min_w(px(pt_to_px(42.0, zoom)))
-                            .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
-                                let text = copy_editor
-                                    .as_ref()
-                                    .map(|editor| editor.read(cx).current_source(cx))
-                                    .unwrap_or_else(|| owned_source.clone());
-                                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                let weak_state = Rc::downgrade(&copy_state);
-                                let parent_for_timer = copy_parent.clone();
-                                let reset_task = cx.spawn(async move |async_app: &mut AsyncApp| {
-                                    async_app
-                                        .background_executor()
-                                        .timer(COPY_FEEDBACK_DURATION)
-                                        .await;
-                                    async_app.update(|cx| {
-                                        if let Some(state_rc) = weak_state.upgrade() {
-                                            let mut runtime = state_rc.borrow_mut();
-                                            if runtime.copied_block == Some(block_id) {
-                                                runtime.copied_block = None;
-                                            }
-                                            runtime.copy_reset_task = None;
+                        style_code_pill(
+                            ("mermaid-copy", block_id.0),
+                            zoom,
+                            theme.ui.control_radius,
+                            bg,
+                            hover_bg,
+                            border,
+                            fg,
+                        )
+                        .min_w(px(pt_to_px(42.0, zoom)))
+                        .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
+                            let text = copy_editor
+                                .as_ref()
+                                .map(|editor| editor.read(cx).current_source(cx))
+                                .unwrap_or_else(|| owned_source.clone());
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            let weak_state = Rc::downgrade(&copy_state);
+                            let parent_for_timer = copy_parent.clone();
+                            let reset_task = cx.spawn(async move |async_app: &mut AsyncApp| {
+                                async_app
+                                    .background_executor()
+                                    .timer(COPY_FEEDBACK_DURATION)
+                                    .await;
+                                async_app.update(|cx| {
+                                    if let Some(state_rc) = weak_state.upgrade() {
+                                        let mut runtime = state_rc.borrow_mut();
+                                        if runtime.copied_block == Some(block_id) {
+                                            runtime.copied_block = None;
                                         }
-                                        if let Some(view) = parent_for_timer.upgrade() {
-                                            view.update(cx, |_, cx| cx.notify());
-                                        }
-                                    });
+                                        runtime.copy_reset_task = None;
+                                    }
+                                    if let Some(view) = parent_for_timer.upgrade() {
+                                        view.update(cx, |_, cx| cx.notify());
+                                    }
                                 });
-                                {
-                                    let mut runtime = copy_state.borrow_mut();
-                                    runtime.copied_block = Some(block_id);
-                                    runtime.copy_reset_task = Some(reset_task);
-                                }
-                                if let Some(view) = copy_parent.upgrade() {
-                                    view.update(cx, |_, cx| cx.notify());
-                                }
-                                cx.stop_propagation();
-                            })
-                            .child(label),
+                            });
+                            {
+                                let mut runtime = copy_state.borrow_mut();
+                                runtime.copied_block = Some(block_id);
+                                runtime.copy_reset_task = Some(reset_task);
+                            }
+                            if let Some(view) = copy_parent.upgrade() {
+                                view.update(cx, |_, cx| cx.notify());
+                            }
+                            cx.stop_propagation();
+                        })
+                        .child(label),
                     )
                 }),
         )
@@ -1878,8 +1955,8 @@ fn build_diagram_body(
                                 .cursor_text()
                                 .hover(|style| {
                                     style
-                                        .bg(theme.accent.alpha(0.12))
-                                        .border_color(theme.accent.alpha(0.55))
+                                        .bg(theme.ui.control_active_background)
+                                        .border_color(theme.ui.focus_ring.alpha(0.65))
                                 })
                                 .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
                                     let previous_editor = {
@@ -1960,7 +2037,7 @@ fn build_diagram_body(
             .items_center()
             .justify_center()
             .text_size(px(pt_to_px(9.5, zoom)))
-            .text_color(theme.muted_text)
+            .text_color(theme.canvas.muted_text)
             .child("Rendering Mermaid diagram...")
             .into_any_element(),
         DiagramVisual::Error(error) => {
@@ -1982,7 +2059,7 @@ fn build_diagram_body(
                             div()
                                 .text_size(px(pt_to_px(9.0, zoom)))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
+                                .text_color(theme.ui.danger_foreground)
                                 .child(format!("Mermaid error: {error}")),
                         )
                         .when(policy.editing.enabled, |row| {
@@ -1990,9 +2067,11 @@ fn build_diagram_body(
                                 style_code_pill(
                                     ("mermaid-error-split", block_id.0),
                                     zoom,
-                                    theme.surface_background,
-                                    theme.code_border,
-                                    theme.muted_text,
+                                    theme.ui.control_radius,
+                                    theme.ui.control_background,
+                                    theme.ui.control_hover_background,
+                                    theme.ui.control_border,
+                                    theme.ui.control_foreground,
                                 )
                                 .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
                                     if let Some(view) = split_parent.upgrade() {
@@ -2016,12 +2095,12 @@ fn build_diagram_body(
                     div()
                         .w_full()
                         .p(px(pt_to_px(6.0, zoom)))
-                        .rounded(px(pt_to_px(3.5, zoom)))
+                        .rounded(px(pt_to_px(theme.ui.control_radius, zoom)))
                         .border_1()
-                        .border_color(theme.code_border)
-                        .bg(theme.surface_background)
+                        .border_color(theme.ui.danger_border)
+                        .bg(theme.ui.danger_background)
                         .text_size(px(pt_to_px(8.5, zoom)))
-                        .text_color(theme.muted_text)
+                        .text_color(theme.ui.danger_foreground)
                         .child(snippet),
                 )
                 .into_any_element()
@@ -2047,12 +2126,12 @@ fn build_diagram_body(
                     .w_full()
                     .px(px(pt_to_px(6.0, zoom)))
                     .py(px(pt_to_px(3.0, zoom)))
-                    .rounded(px(pt_to_px(3.0, zoom)))
+                    .rounded(px(pt_to_px(theme.ui.control_radius, zoom)))
                     .border_1()
-                    .border_color(theme.code_border)
-                    .bg(theme.surface_background)
+                    .border_color(theme.ui.danger_border)
+                    .bg(theme.ui.danger_background)
                     .text_size(px(pt_to_px(8.0, zoom)))
-                    .text_color(theme.muted_text)
+                    .text_color(theme.ui.danger_foreground)
                     .child(format!("Mermaid error: {error}")),
             )
         })
@@ -2063,7 +2142,7 @@ fn build_diagram_body(
                     .flex()
                     .justify_center()
                     .text_size(px(pt_to_px(8.5, zoom)))
-                    .text_color(theme.muted_text)
+                    .text_color(theme.canvas.muted_text)
                     .child(text),
             )
         })
@@ -2091,15 +2170,7 @@ fn quantize_device_px(raw: f32) -> u32 {
 }
 
 fn palette_from_rich_theme(theme: &RichTheme) -> MermaidThemePalette {
-    MermaidThemePalette {
-        dark: theme.is_dark(),
-        background: hsla_to_rgba(theme.code_background),
-        surface: hsla_to_rgba(theme.surface_background),
-        text: hsla_to_rgba(theme.text),
-        muted_text: hsla_to_rgba(theme.muted_text),
-        border: hsla_to_rgba(theme.code_border),
-        accent: hsla_to_rgba(theme.accent),
-    }
+    MermaidTheme::resolve(theme).palette
 }
 
 fn hsla_to_rgba(color: Hsla) -> RgbaColor {

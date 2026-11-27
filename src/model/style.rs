@@ -558,8 +558,31 @@ impl Default for StyleSheet {
 }
 
 impl StyleSheet {
+    /// Creates an empty [`StyleSheet`] suitable for building sparse view-level style overlays.
+    pub fn empty() -> Self {
+        Self {
+            styles: HashMap::new(),
+        }
+    }
+
+    /// Inserts or replaces `style` by its [`NamedStyle::id`] and returns `self`.
+    pub fn with_style(mut self, style: NamedStyle) -> Self {
+        self.styles.insert(style.id, style);
+        self
+    }
+
     pub fn get(&self, id: StyleId) -> Option<&NamedStyle> {
         self.styles.get(&id)
+    }
+
+    /// Returns a merged stylesheet containing all entries from `self` overridden by any matching
+    /// [`StyleId`] present in `overlay`.
+    pub fn merged_with(&self, overlay: &StyleSheet) -> StyleSheet {
+        let mut merged = self.styles.clone();
+        for (style_id, named_style) in &overlay.styles {
+            merged.insert(*style_id, named_style.clone());
+        }
+        StyleSheet { styles: merged }
     }
 }
 
