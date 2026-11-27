@@ -8,6 +8,7 @@ use crate::model::{
     InlineObjectId, InlineStyle, InlineVAlign, LineHeight, LinkTarget, OBJECT_REPLACEMENT_CHAR,
     ResolvedTextStyle, RgbaColor, StyleSheet, TextAlign, TextDirection, UnderlineKind,
 };
+use smallvec::SmallVec;
 use std::ops::Range;
 use unicode_bidi::{BidiInfo, Level};
 use unicode_linebreak::linebreaks;
@@ -655,6 +656,7 @@ enum ShapedItem<B: GlyphBackend> {
         baseline_shift_px: f32,
         bidi_level: u8,
         segment: ShapedSegment<B>,
+        glyph_orders: SmallVec<[GlyphOrder; 4]>,
         decorations: Vec<DecorationSpan>,
     },
     InlineBox {
@@ -681,6 +683,49 @@ impl<B: GlyphBackend> ShapedItem<B> {
             | Self::Tab { doc_range }
             | Self::HardBreak { doc_range } => doc_range.clone(),
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum GlyphOrder {
+    Ascending,
+    Descending,
+    Unordered,
+}
+
+impl GlyphOrder {
+    fn of<G>(glyphs: &[ShapedGlyph<G>]) -> Self {
+        let ascending = glyphs
+            .windows(2)
+            .all(|pair| pair[0].byte_index <= pair[1].byte_index);
+        if ascending {
+            return Self::Ascending;
+        }
+        if glyphs
+            .windows(2)
+            .all(|pair| pair[0].byte_index >= pair[1].byte_index)
+        {
+            Self::Descending
+        } else {
+            Self::Unordered
+        }
+    }
+
+    fn candidates<G>(self, glyphs: &[ShapedGlyph<G>], range: Range<usize>) -> &[ShapedGlyph<G>] {
+        let indices = match self {
+            Self::Ascending => {
+                let start = glyphs.partition_point(|glyph| glyph.byte_index < range.start);
+                let end = glyphs.partition_point(|glyph| glyph.byte_index < range.end);
+                start..end
+            }
+            Self::Descending => {
+                let start = glyphs.partition_point(|glyph| glyph.byte_index >= range.end);
+                let end = glyphs.partition_point(|glyph| glyph.byte_index >= range.start);
+                start..end
+            }
+            Self::Unordered => return glyphs,
+        };
+        &glyphs[indices]
     }
 }
 
@@ -830,7 +875,6 @@ pub(crate) fn layout_paragraph_for_block<S: TextShaper>(
 
     // 1. Itemize into ShapedItems (batched by uniform font_size + baseline_shift + bidi_level).
     let items = itemize_and_shape(block_id, content, &base_text, &bidi, zoom, shaper);
-
     // 2. Collect UAX #14 break points plus forced breaks around tabs, hard breaks, and U+FFFC.
     let mut break_points: Vec<usize> = linebreaks(&content.text)
         .map(|(offset, _)| offset)
@@ -1277,12 +1321,18 @@ fn itemize_and_shape<S: TextShaper>(
 
             let text_slice = content.text.get(segment_start..segment_end).unwrap_or("");
             let segment = shaper.shape_segment(text_slice, font_size_px, &run_specs);
+            let glyph_orders = segment
+                .runs
+                .iter()
+                .map(|run| GlyphOrder::of(&run.glyphs))
+                .collect();
             out.push(ShapedItem::Text {
                 doc_range: segment_start..segment_end,
                 font_size_px,
                 baseline_shift_px,
                 bidi_level,
                 segment,
+                glyph_orders,
                 decorations,
             });
             pending.clear();
@@ -1424,12 +1474,11 @@ fn slice_items_range<B: GlyphBackend>(
     items: &[ShapedItem<B>],
     range: Range<usize>,
 ) -> Vec<LineFragment<B>> {
+    let first = items.partition_point(|item| item.doc_range().end <= range.start);
+    let last = first + items[first..].partition_point(|item| item.doc_range().start < range.end);
     let mut out = Vec::new();
-    for item in items {
+    for item in &items[first..last] {
         let ir = item.doc_range();
-        if ir.end <= range.start || ir.start >= range.end {
-            continue;
-        }
         let s = ir.start.max(range.start);
         let e = ir.end.min(range.end);
         if s >= e {
@@ -1442,6 +1491,7 @@ fn slice_items_range<B: GlyphBackend>(
                 baseline_shift_px,
                 bidi_level,
                 segment,
+                glyph_orders,
                 decorations,
             } => {
                 let local_s = s - doc_range.start;
@@ -1453,19 +1503,24 @@ fn slice_items_range<B: GlyphBackend>(
                 let width = (right_x - left_x).max(0.0);
 
                 let mut runs = Vec::new();
-                for run in &segment.runs {
-                    let mut glyphs = Vec::new();
-                    for g in &run.glyphs {
-                        if g.byte_index >= local_s && g.byte_index < local_e {
-                            glyphs.push(ShapedGlyph {
-                                glyph_id: g.glyph_id,
-                                x: g.x - left_x,
-                                y: g.y,
-                                byte_index: doc_range.start + g.byte_index,
-                                is_emoji: g.is_emoji,
-                            });
-                        }
-                    }
+                for (run, &order) in segment.runs.iter().zip(glyph_orders) {
+                    let local_range = local_s..local_e;
+                    let candidates = order.candidates(&run.glyphs, local_range.clone());
+                    let project = |glyph: &ShapedGlyph<B::Glyph>| ShapedGlyph {
+                        glyph_id: glyph.glyph_id,
+                        x: glyph.x - left_x,
+                        y: glyph.y,
+                        byte_index: doc_range.start + glyph.byte_index,
+                        is_emoji: glyph.is_emoji,
+                    };
+                    let glyphs: Vec<_> = match order {
+                        GlyphOrder::Unordered => candidates
+                            .iter()
+                            .filter(|glyph| local_range.contains(&glyph.byte_index))
+                            .map(project)
+                            .collect(),
+                        _ => candidates.iter().map(project).collect(),
+                    };
                     if !glyphs.is_empty() {
                         runs.push(ShapedGlyphRun {
                             font: run.font,
@@ -1475,16 +1530,21 @@ fn slice_items_range<B: GlyphBackend>(
                     }
                 }
 
-                let mut x_for_byte = Vec::new();
+                let positions = &segment.x_for_byte;
+                let start = positions.partition_point(|&(byte, _)| byte <= local_s);
+                let end = positions.partition_point(|&(byte, _)| byte < local_e);
+                let mut x_for_byte = Vec::with_capacity(end - start + 2);
                 x_for_byte.push((s, (x_s - left_x).clamp(0.0, width)));
-                for &(lb, lx) in &segment.x_for_byte {
-                    if lb > local_s && lb < local_e {
-                        x_for_byte.push((doc_range.start + lb, (lx - left_x).clamp(0.0, width)));
-                    }
+                for &(lb, lx) in &positions[start..end] {
+                    x_for_byte.push((doc_range.start + lb, (lx - left_x).clamp(0.0, width)));
                 }
                 x_for_byte.push((e, (x_e - left_x).clamp(0.0, width)));
 
-                let sliced_decs = decorations
+                let first = decorations.partition_point(|span| span.doc_range.end <= s);
+                let last =
+                    first + decorations[first..].partition_point(|span| span.doc_range.start < e);
+
+                let sliced_decs = decorations[first..last]
                     .iter()
                     .filter_map(|d| {
                         let ds = d.doc_range.start.max(s);
@@ -1823,9 +1883,64 @@ fn apply_justification<B: GlyphBackend>(
 }
 
 #[cfg(test)]
-mod source_tests {
+mod tests {
     use super::*;
     use crate::layout::MockShaper;
+
+    #[test]
+    fn slicing_preserves_glyph_order_and_cluster_membership() {
+        for (bytes, expected) in [
+            ([0, 1, 1, 2, 3, 4], [1, 2, 3]),
+            ([4, 3, 2, 1, 1, 0], [2, 3, 4]),
+            ([3, 1, 4, 1, 0, 2], [1, 3, 5]),
+        ] {
+            let glyphs: Vec<_> = bytes
+                .into_iter()
+                .enumerate()
+                .map(|(index, byte_index)| ShapedGlyph {
+                    glyph_id: index as u32,
+                    x: index as f32,
+                    y: 0.0,
+                    byte_index,
+                    is_emoji: false,
+                })
+                .collect();
+            let glyph_orders = std::iter::once(GlyphOrder::of(&glyphs)).collect();
+            let item = ShapedItem::<crate::layout::MockBackend>::Text {
+                doc_range: 5..10,
+                font_size_px: 12.0,
+                baseline_shift_px: 0.0,
+                bidi_level: 0,
+                glyph_orders,
+                decorations: Vec::new(),
+                segment: ShapedSegment {
+                    font_size_px: 12.0,
+                    ascent: 9.0,
+                    descent: 3.0,
+                    width: 5.0,
+                    x_for_byte: (0..=5).map(|byte| (byte, byte as f32)).collect(),
+                    runs: vec![ShapedGlyphRun {
+                        font: 0,
+                        color: RgbaColor::BLACK,
+                        glyphs,
+                    }],
+                },
+            };
+            let fragments = slice_items_range(&[item], 6..8);
+            let [LineFragment::Text(fragment)] = fragments.as_slice() else {
+                panic!("expected one sliced text fragment");
+            };
+            let actual: Vec<_> = fragment.runs[0]
+                .glyphs
+                .iter()
+                .map(|glyph| (glyph.glyph_id, glyph.byte_index))
+                .collect();
+            assert_eq!(
+                actual,
+                expected.map(|index| (index as u32, bytes[index] + 5))
+            );
+        }
+    }
 
     #[test]
     fn source_preserving_layout_keeps_collapsed_boundaries_and_glyph_offsets() {

@@ -440,6 +440,29 @@ impl<B: GlyphBackend> FlowLayout<B> {
         self.rebuild_height_index();
     }
 
+    #[cfg(any(feature = "gpui", test))]
+    pub(crate) fn mark_text_edits(
+        &mut self,
+        doc: &Document,
+        viewport_width: f32,
+        zoom: f32,
+        dirty_blocks: &[BlockId],
+    ) -> bool {
+        if viewport_width <= 1.0 || self.needs_geometry_sync(doc, viewport_width, zoom) {
+            return false;
+        }
+        // Transactions also mark the ancestors dirty. Keep their last measured heights
+        // until reflow so scroll anchors don't move on an estimate.
+        for id in dirty_blocks {
+            if let Some(&index) = self.id_to_index.get(id)
+                && let Some(metric) = self.metrics.get_mut(index)
+            {
+                metric.measured = false;
+            }
+        }
+        true
+    }
+
     pub fn capture_anchor(&self, scroll_y: f32) -> Option<ScrollAnchor> {
         if self.block_ids.is_empty() {
             return None;
@@ -545,15 +568,18 @@ impl<B: GlyphBackend> FlowLayout<B> {
     }
 
     fn sync_geometry_if_needed(&mut self, doc: &Document, viewport_width: f32, zoom: f32) {
+        if self.needs_geometry_sync(doc, viewport_width, zoom) {
+            self.sync_document(doc, viewport_width, zoom);
+        }
+    }
+
+    fn needs_geometry_sync(&self, doc: &Document, viewport_width: f32, zoom: f32) -> bool {
         let horizontal = resolve_horizontal_metrics(viewport_width, &doc.config, zoom);
-        if self.block_ids.len() != doc.blocks.len()
+        self.block_ids.len() != doc.blocks.len()
             || (horizontal.column_width - self.last_column_width).abs() > 0.5
             || (zoom - self.last_zoom).abs() > 0.001
             || doc.config.horizontal_layout != self.last_horizontal_layout
             || doc.config.active_margins_pt() != self.last_margins_pt
-        {
-            self.sync_document(doc, viewport_width, zoom);
-        }
     }
     /// Measures the top-level block containing `pos`, including off-screen nested table cells,
     /// and returns the resulting canvas-space caret rectangle.
@@ -1875,5 +1901,75 @@ fn estimate_block_metrics(
         space_before,
         space_after,
         measured: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::{MockBackend, MockShaper};
+    use crate::model::{
+        BlockStyle, ColumnSpec, InlineContent, Step, TableBlock, TableBorderStyle, TableCell,
+        TableRow, Transaction,
+    };
+
+    #[test]
+    fn text_edit_in_table_keeps_the_downstream_anchor_through_reflow() {
+        let mut doc = Document::new();
+        doc.config.horizontal_layout = HorizontalLayout::Fill;
+        let table_id = doc.alloc_block_id();
+        let cell_id = doc.alloc_block_id();
+        let text_id = doc.alloc_block_id();
+        let cell_text = BlockNode::new(
+            text_id,
+            BlockKind::paragraph(InlineContent::plain("Cell text")),
+            BlockStyle::default(),
+        );
+        doc.push_block(BlockNode::new(
+            table_id,
+            BlockKind::table(TableBlock {
+                columns: vec![ColumnSpec::Auto],
+                column_kinds: Default::default(),
+                rows: vec![TableRow {
+                    is_header: false,
+                    cells: vec![TableCell::simple(cell_id, vec![cell_text])],
+                }],
+                border_style: TableBorderStyle::default(),
+            }),
+            BlockStyle::default(),
+        ));
+        let downstream = doc.add_paragraph(InlineContent::plain("Anchor"), BlockStyle::default());
+        doc.add_paragraph(
+            InlineContent::plain("Trailing\nlines\nkeep the anchor scrollable"),
+            BlockStyle::default(),
+        );
+
+        let mut flow = FlowLayout::<MockBackend>::default();
+        let mut shaper = MockShaper;
+        let viewport_width = 500.0;
+        flow.layout_visible_blocks(&doc, 0.0, viewport_width, 500.0, 0.0, 1.0, &mut shaper);
+        let original_y = flow.block_y_by_id(downstream).unwrap();
+        let scroll_y = original_y + 2.0;
+        let applied = doc.apply(Transaction::new(vec![Step::InsertText {
+            block_id: text_id,
+            offset: 0,
+            text: "One\nTwo\nThree\n".into(),
+            style: None,
+        }]));
+        assert!(flow.mark_text_edits(&doc, viewport_width, 1.0, &applied.change_set.dirty_blocks));
+        let anchor = flow.capture_anchor(scroll_y).unwrap();
+        assert_eq!(anchor.block_id, downstream);
+        flow.layout_visible_blocks(
+            &doc,
+            scroll_y,
+            viewport_width,
+            24.0,
+            300.0,
+            1.0,
+            &mut shaper,
+        );
+        let reflowed_y = flow.block_y_by_id(downstream).unwrap();
+        assert!(reflowed_y > original_y);
+        assert!((flow.restore_anchor(anchor, 24.0) - (reflowed_y + 2.0)).abs() < 0.001);
     }
 }

@@ -18,8 +18,8 @@ use crate::gpui::view::{
 };
 use crate::layout::{
     BlockLayout, BlockLayoutKind, HorizontalMetrics, InlineBoxFragment, Insets, LineFragment,
-    ParagraphLayout, Rect, TextFragment, VisibleBlock, collect_visible_leaf_paragraphs_in_y_range,
-    pt_to_px, resolve_horizontal_metrics,
+    ParagraphLayout, Rect, TableCellLayout, TableLayout, TextFragment, VisibleBlock,
+    collect_visible_leaf_paragraphs_in_y_range, pt_to_px, resolve_horizontal_metrics,
 };
 use crate::model::{
     Affinity, BlockId, BlockShapeKind, ChipKind, CustomPayload, DecorationContext,
@@ -36,7 +36,7 @@ use gpui_kit::{
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 mod paint;
 
@@ -47,6 +47,156 @@ use paint::{
 };
 
 const OVERSCAN_PX: f32 = 300.0;
+
+type GpuiTableLayout = TableLayout<GpuiGlyphBackend>;
+pub(super) type TablePaintCache = HashMap<BlockId, TablePaintIndex>;
+
+#[derive(Default)]
+struct TablePaintCells(HashMap<BlockId, Vec<usize>>);
+
+impl TablePaintCells {
+    fn iter<'a>(
+        &'a self,
+        id: BlockId,
+        table: &'a GpuiTableLayout,
+    ) -> impl Iterator<Item = &'a TableCellLayout<GpuiGlyphBackend>> {
+        self.0
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .map(|&index| &table.cells[index])
+    }
+}
+
+pub(super) struct TablePaintIndex {
+    layout: Weak<BlockLayout<GpuiGlyphBackend>>,
+    leaves: usize,
+    bounds: Vec<(f32, f32)>,
+}
+
+impl TablePaintIndex {
+    fn new(layout: &Arc<BlockLayout<GpuiGlyphBackend>>, table: &GpuiTableLayout) -> Self {
+        let leaves = table.cells.len().next_power_of_two();
+        let mut bounds = vec![(f32::INFINITY, f32::NEG_INFINITY); 2 * leaves];
+        for (bounds, cell) in bounds[leaves..].iter_mut().zip(&table.cells) {
+            *bounds = if cell.rect.y.is_finite()
+                && cell.rect.bottom().is_finite()
+                && cell
+                    .children
+                    .iter()
+                    .all(|child| block_paint_fits_cell(&child.layout, child.y, cell.rect.height))
+            {
+                (cell.rect.y, cell.rect.bottom())
+            } else {
+                (f32::NEG_INFINITY, f32::INFINITY)
+            };
+        }
+        // Subtree bounds prune offscreen cells even when a long rowspan crosses many rows.
+        for node in (1..leaves).rev() {
+            let (left_top, left_bottom) = bounds[2 * node];
+            let (right_top, right_bottom) = bounds[2 * node + 1];
+            bounds[node] = (left_top.min(right_top), left_bottom.max(right_bottom));
+        }
+        Self {
+            layout: Arc::downgrade(layout),
+            leaves,
+            bounds,
+        }
+    }
+
+    fn collect(&self, node: usize, min_y: f32, max_y: f32, cells: &mut Vec<usize>) {
+        let (top, bottom) = self.bounds[node];
+        if top > bottom || top > max_y || bottom < min_y {
+            return;
+        }
+        if node >= self.leaves {
+            cells.push(node - self.leaves);
+        } else {
+            self.collect(2 * node, min_y, max_y, cells);
+            self.collect(2 * node + 1, min_y, max_y, cells);
+        }
+    }
+}
+
+fn block_paint_fits_cell(
+    layout: &BlockLayout<GpuiGlyphBackend>,
+    top: f32,
+    cell_height: f32,
+) -> bool {
+    if !(top >= 0.0 && top + layout.height <= cell_height + 0.01) {
+        return false;
+    }
+    let paragraph = match &layout.kind {
+        BlockLayoutKind::Paragraph(paragraph)
+        | BlockLayoutKind::Heading { paragraph, .. }
+        | BlockLayoutKind::ListItem { paragraph, .. }
+        | BlockLayoutKind::CodeBlock { paragraph, .. } => paragraph,
+        BlockLayoutKind::Blockquote { children, .. } => {
+            return children
+                .iter()
+                .all(|child| block_paint_fits_cell(&child.layout, top + child.y, cell_height));
+        }
+        BlockLayoutKind::HorizontalRule { .. } => return true,
+        // A hosted renderer or nested table can paint outside its measured block.
+        _ => return false,
+    };
+    let content_y = top + layout.content_origin().y;
+    paragraph.lines.iter().all(|line| {
+        line.fragments.iter().all(|fragment| match fragment {
+            LineFragment::Text(text) => {
+                let baseline = content_y + line.baseline_y - text.baseline_shift_px;
+                let extent = (2.0 * text.font_size_px).max(text.ascent.max(text.descent));
+                baseline - extent >= -OVERSCAN_PX && baseline + extent <= cell_height + OVERSCAN_PX
+            }
+            LineFragment::InlineBox(inline) => {
+                let rect = line.inline_box_rect(inline);
+                !matches!(&inline.object, InlineObject::Custom { .. })
+                    && content_y + rect.y >= 0.0
+                    && content_y + rect.bottom() <= cell_height + 0.01
+            }
+            LineFragment::Tab(_) => true,
+        })
+    })
+}
+
+struct TablePaintViewport<'a> {
+    cache: &'a mut TablePaintCache,
+    cells: TablePaintCells,
+    min_y: f32,
+    max_y: f32,
+    zoom: f32,
+}
+
+impl TablePaintViewport<'_> {
+    fn prepare(
+        &mut self,
+        layout: &Arc<BlockLayout<GpuiGlyphBackend>>,
+        table: &GpuiTableLayout,
+        origin_y: f32,
+    ) -> Vec<usize> {
+        let index = self
+            .cache
+            .entry(layout.id)
+            .or_insert_with(|| TablePaintIndex::new(layout, table));
+        if !std::ptr::eq(index.layout.as_ptr(), Arc::as_ptr(layout)) {
+            *index = TablePaintIndex::new(layout, table);
+        }
+        let border = pt_to_px(table.border_style.width_pt, self.zoom).max(1.0);
+        let mut cells = Vec::new();
+        index.collect(
+            1,
+            self.min_y - origin_y - border,
+            self.max_y - origin_y + border,
+            &mut cells,
+        );
+        cells
+    }
+
+    fn finish(self) -> TablePaintCells {
+        self.cache.retain(|id, _| self.cells.0.contains_key(id));
+        self.cells
+    }
+}
 
 /// Custom GPUI element painting the continuous non-paginated document canvas.
 pub struct RichDocumentElement {
@@ -149,6 +299,7 @@ struct BlockChromeControls {
 /// Prepaint payload passed from `Element::prepaint` into `Element::paint`.
 pub struct RichPrepaintState {
     visible_blocks: Vec<VisibleBlock<GpuiGlyphBackend>>,
+    table_paint_cells: TablePaintCells,
     selection_rects: Vec<Rect>,
     decoration_highlights: Vec<(Rect, RgbaColor)>,
     block_inline_decorations: HashMap<BlockId, Vec<InlineDecoration>>,
@@ -217,6 +368,7 @@ impl Element for RichDocumentElement {
 
         let (
             visible_blocks,
+            table_paint_cells,
             selection_rects,
             decoration_highlights,
             block_inline_decorations,
@@ -445,6 +597,13 @@ impl Element for RichDocumentElement {
             let mut pending_custom_blocks = Vec::new();
             let mut pending_custom_inlines = Vec::new();
             let mut visible_image_ids: HashSet<ImageAssetId> = HashSet::new();
+            let mut table_viewport = TablePaintViewport {
+                cache: &mut view.table_paint_cache,
+                cells: TablePaintCells::default(),
+                min_y: view.scroll_y - OVERSCAN_PX,
+                max_y: view.scroll_y + viewport_height + OVERSCAN_PX,
+                zoom: view.zoom,
+            };
             for entry in &visible {
                 collect_pending_custom_nodes(
                     &entry.layout,
@@ -454,8 +613,10 @@ impl Element for RichDocumentElement {
                     &mut pending_custom_blocks,
                     &mut pending_custom_inlines,
                     &mut visible_image_ids,
+                    &mut table_viewport,
                 );
             }
+            let table_paint_cells = table_viewport.finish();
 
             let mut image_assets = HashMap::new();
             for asset_id in visible_image_ids {
@@ -693,6 +854,7 @@ impl Element for RichDocumentElement {
 
             (
                 visible,
+                table_paint_cells,
                 selection_rects,
                 decoration_highlights,
                 block_inline_decorations,
@@ -1019,6 +1181,7 @@ impl Element for RichDocumentElement {
 
         RichPrepaintState {
             visible_blocks,
+            table_paint_cells,
             selection_rects,
             decoration_highlights,
             block_inline_decorations,
@@ -1141,6 +1304,7 @@ impl Element for RichDocumentElement {
                     &prepaint.chrome_controls,
                     bounds,
                     &mut prepaint.chrome_custom_nodes,
+                    &prepaint.table_paint_cells,
                     theme,
                     &canvas_to_window,
                     window,
@@ -1171,6 +1335,7 @@ impl Element for RichDocumentElement {
                     visible.x,
                     visible.y,
                     prepaint.zoom,
+                    &prepaint.table_paint_cells,
                     theme,
                     &canvas_to_window,
                     window,
@@ -1190,6 +1355,7 @@ impl Element for RichDocumentElement {
                     &prepaint.image_assets,
                     &prepaint.handled_custom_blocks,
                     &prepaint.handled_custom_inlines,
+                    &prepaint.table_paint_cells,
                     &canvas_to_window,
                     window,
                     cx,
@@ -1301,5 +1467,74 @@ impl Element for RichDocumentElement {
                 ));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::PlacedChildBlock;
+
+    #[test]
+    fn table_paint_retains_intersecting_rowspans_and_overflow_in_cell_order() {
+        let cell = |id, row, rowspan, height, children| TableCellLayout {
+            cell_id: BlockId(id),
+            row,
+            col: 0,
+            cell_index: 0,
+            colspan: 1,
+            rowspan,
+            is_header: false,
+            rect: Rect::new(0.0, row as f32 * 40.0, 40.0, height),
+            background: None,
+            children,
+        };
+        let overflow = Arc::new(BlockLayout {
+            id: BlockId(9),
+            version: 0,
+            width: 40.0,
+            height: 12.0,
+            space_before_px: 0.0,
+            space_after_px: 0.0,
+            kind: BlockLayoutKind::HorizontalRule { rule_y: 6.0 },
+        });
+        let layout = Arc::new(BlockLayout {
+            id: BlockId(1),
+            version: 0,
+            width: 40.0,
+            height: 480.0,
+            space_before_px: 0.0,
+            space_after_px: 0.0,
+            kind: BlockLayoutKind::Table(TableLayout {
+                total_width: 40.0,
+                total_height: 480.0,
+                border_style: Default::default(),
+                column_widths: vec![40.0],
+                row_heights: vec![40.0; 12],
+                cells: vec![
+                    cell(2, 0, 4, 160.0, vec![]),
+                    cell(3, 0, 1, 40.0, vec![]),
+                    cell(4, 1, 1, 40.0, vec![]),
+                    cell(5, 2, 1, 40.0, vec![]),
+                    cell(6, 3, 1, 40.0, vec![]),
+                    cell(
+                        7,
+                        11,
+                        1,
+                        40.0,
+                        vec![PlacedChildBlock {
+                            x: 0.0,
+                            y: -355.0,
+                            layout: overflow,
+                        }],
+                    ),
+                ],
+            }),
+        });
+        let table = layout.table_layout().unwrap();
+        let index = TablePaintIndex::new(&layout, table);
+        let mut visible = Vec::new();
+        index.collect(1, 85.0, 100.0, &mut visible);
+        assert_eq!(visible, [0, 3, 5]);
     }
 }

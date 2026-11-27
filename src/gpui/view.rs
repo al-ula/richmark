@@ -3,7 +3,7 @@
 
 use crate::gpui::asset::{AssetProvider, LoadedAsset, decode_bundled_image, decode_image_asset};
 use crate::gpui::completion::CompletionManager;
-use crate::gpui::element::RichDocumentElement;
+use crate::gpui::element::{RichDocumentElement, TablePaintCache};
 use crate::gpui::extension::{
     BlockRenderer, CommandExecutionResult, EditCommandContext, ExtensionDiagnostic,
     ExtensionPlugin, ExtensionRegistrationError, ExtensionRegistry, InlineRenderer, QueryContext,
@@ -77,6 +77,7 @@ pub struct RichDocumentView {
     source: Option<Box<source::SourceView>>,
     pub history: History,
     pub flow: FlowLayout<GpuiGlyphBackend>,
+    pub(super) table_paint_cache: TablePaintCache,
     pub selection: Option<DocumentSelection>,
     pub focus_handle: FocusHandle,
     pub scroll_x: f32,
@@ -140,6 +141,7 @@ impl RichDocumentView {
             source: None,
             history: History::default(),
             flow: FlowLayout::default(),
+            table_paint_cache: TablePaintCache::default(),
             selection: None,
             focus_handle: cx.focus_handle(),
             scroll_x: 0.0,
