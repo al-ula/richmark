@@ -49,13 +49,15 @@ pub(super) fn paint_custom_chrome_or_fallback(
 
 #[allow(clippy::too_many_arguments)]
 fn paint_table_chrome(
-    table: &crate::layout::TableLayout<GpuiGlyphBackend>,
+    table: &GpuiTableLayout,
+    block_id: BlockId,
     origin_x: f32,
     origin_y: f32,
     zoom: f32,
     controls: &BlockChromeControls,
     viewport_bounds: Bounds<Pixels>,
     chrome_custom_nodes: &mut HashMap<BlockId, PrepaintedCustomChrome>,
+    table_paint_cells: &TablePaintCells,
     theme: &RichTheme,
     to_window: &impl Fn(f32, f32) -> Point<Pixels>,
     window: &mut Window,
@@ -63,7 +65,7 @@ fn paint_table_chrome(
 ) {
     let border_color = theme.resolve_table_border(table.border_style.color);
     let border_width = pt_to_px(table.border_style.width_pt, zoom).max(1.0);
-    for cell in &table.cells {
+    for cell in table_paint_cells.iter(block_id, table) {
         let cell_origin = to_window(origin_x + cell.rect.x, origin_y + cell.rect.y);
         let cell_bounds = Bounds::new(cell_origin, size(px(cell.rect.width), px(cell.rect.height)));
         let fill_color = cell.background.map(rgba_to_hsla).unwrap_or_else(|| {
@@ -90,6 +92,7 @@ fn paint_table_chrome(
                 controls,
                 viewport_bounds,
                 chrome_custom_nodes,
+                table_paint_cells,
                 theme,
                 to_window,
                 window,
@@ -108,6 +111,7 @@ pub(super) fn paint_block_chrome(
     controls: &BlockChromeControls,
     viewport_bounds: Bounds<Pixels>,
     chrome_custom_nodes: &mut HashMap<BlockId, PrepaintedCustomChrome>,
+    table_paint_cells: &TablePaintCells,
     theme: &RichTheme,
     to_window: &impl Fn(f32, f32) -> Point<Pixels>,
     window: &mut Window,
@@ -228,6 +232,7 @@ pub(super) fn paint_block_chrome(
                     controls,
                     viewport_bounds,
                     chrome_custom_nodes,
+                    table_paint_cells,
                     theme,
                     to_window,
                     window,
@@ -322,12 +327,14 @@ pub(super) fn paint_block_chrome(
         BlockLayoutKind::Table(table) => {
             paint_table_chrome(
                 table,
+                layout.id,
                 block_x,
                 block_y,
                 zoom,
                 controls,
                 viewport_bounds,
                 chrome_custom_nodes,
+                table_paint_cells,
                 theme,
                 to_window,
                 window,
@@ -382,6 +389,7 @@ pub(super) fn paint_block_chrome(
                     controls,
                     viewport_bounds,
                     chrome_custom_nodes,
+                    table_paint_cells,
                     theme,
                     to_window,
                     window,
@@ -410,12 +418,14 @@ pub(super) fn paint_block_chrome(
             );
             paint_table_chrome(
                 table,
+                layout.id,
                 block_x + content_origin.x,
                 block_y + content_origin.y,
                 zoom,
                 controls,
                 viewport_bounds,
                 chrome_custom_nodes,
+                table_paint_cells,
                 theme,
                 to_window,
                 window,
@@ -432,6 +442,7 @@ pub(super) fn paint_block_inline_backgrounds(
     block_x: f32,
     block_y: f32,
     zoom: f32,
+    table_paint_cells: &TablePaintCells,
     theme: &RichTheme,
     to_window: &impl Fn(f32, f32) -> Point<Pixels>,
     window: &mut Window,
@@ -472,39 +483,23 @@ pub(super) fn paint_block_inline_backgrounds(
                     block_x + child.x,
                     block_y + child.y,
                     zoom,
+                    table_paint_cells,
                     theme,
                     to_window,
                     window,
                 );
             }
         }
-        BlockLayoutKind::Table(table) => {
-            for cell in &table.cells {
+        BlockLayoutKind::Table(table) | BlockLayoutKind::CustomGrid { table, .. } => {
+            let origin = layout.content_origin();
+            for cell in table_paint_cells.iter(layout.id, table) {
                 for child in &cell.children {
                     paint_block_inline_backgrounds(
                         &child.layout,
-                        block_x + cell.rect.x + child.x,
-                        block_y + cell.rect.y + child.y,
+                        block_x + origin.x + cell.rect.x + child.x,
+                        block_y + origin.y + cell.rect.y + child.y,
                         zoom,
-                        theme,
-                        to_window,
-                        window,
-                    );
-                }
-            }
-        }
-        BlockLayoutKind::CustomGrid {
-            content_origin,
-            table,
-            ..
-        } => {
-            for cell in &table.cells {
-                for child in &cell.children {
-                    paint_block_inline_backgrounds(
-                        &child.layout,
-                        block_x + content_origin.x + cell.rect.x + child.x,
-                        block_y + content_origin.y + cell.rect.y + child.y,
-                        zoom,
+                        table_paint_cells,
                         theme,
                         to_window,
                         window,
@@ -577,6 +572,7 @@ pub(super) fn paint_block_foreground(
     image_assets: &HashMap<ImageAssetId, LoadedAsset>,
     handled_custom_blocks: &HashSet<BlockId>,
     handled_custom_inlines: &HashSet<(BlockId, InlineObjectId)>,
+    table_paint_cells: &TablePaintCells,
     to_window: &impl Fn(f32, f32) -> Point<Pixels>,
     window: &mut Window,
     cx: &mut App,
@@ -646,19 +642,21 @@ pub(super) fn paint_block_foreground(
                     image_assets,
                     handled_custom_blocks,
                     handled_custom_inlines,
+                    table_paint_cells,
                     to_window,
                     window,
                     cx,
                 );
             }
         }
-        BlockLayoutKind::Table(table) => {
-            for cell in &table.cells {
+        BlockLayoutKind::Table(table) | BlockLayoutKind::CustomGrid { table, .. } => {
+            let origin = layout.content_origin();
+            for cell in table_paint_cells.iter(layout.id, table) {
                 for child in &cell.children {
                     paint_block_foreground(
                         &child.layout,
-                        block_x + cell.rect.x + child.x,
-                        block_y + cell.rect.y + child.y,
+                        block_x + origin.x + cell.rect.x + child.x,
+                        block_y + origin.y + cell.rect.y + child.y,
                         zoom,
                         debug_overlay,
                         theme,
@@ -666,31 +664,7 @@ pub(super) fn paint_block_foreground(
                         image_assets,
                         handled_custom_blocks,
                         handled_custom_inlines,
-                        to_window,
-                        window,
-                        cx,
-                    );
-                }
-            }
-        }
-        BlockLayoutKind::CustomGrid {
-            content_origin,
-            table,
-            ..
-        } => {
-            for cell in &table.cells {
-                for child in &cell.children {
-                    paint_block_foreground(
-                        &child.layout,
-                        block_x + content_origin.x + cell.rect.x + child.x,
-                        block_y + content_origin.y + cell.rect.y + child.y,
-                        zoom,
-                        debug_overlay,
-                        theme,
-                        block_inline_decorations,
-                        image_assets,
-                        handled_custom_blocks,
-                        handled_custom_inlines,
+                        table_paint_cells,
                         to_window,
                         window,
                         cx,
@@ -1108,14 +1082,16 @@ fn paint_inline_box(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn collect_pending_custom_nodes(
-    layout: &BlockLayout<GpuiGlyphBackend>,
+    layout: &Arc<BlockLayout<GpuiGlyphBackend>>,
     block_x: f32,
     block_y: f32,
     extensions: &ExtensionRegistry,
     out_blocks: &mut Vec<PendingCustomBlock>,
     out_inlines: &mut Vec<PendingCustomInline>,
     out_images: &mut HashSet<ImageAssetId>,
+    table_viewport: &mut TablePaintViewport<'_>,
 ) {
     match &layout.kind {
         BlockLayoutKind::CustomLeaf { kind, data, bounds } => {
@@ -1191,6 +1167,7 @@ pub(super) fn collect_pending_custom_nodes(
                     out_blocks,
                     out_inlines,
                     out_images,
+                    table_viewport,
                 );
             }
         }
@@ -1199,8 +1176,7 @@ pub(super) fn collect_pending_custom_nodes(
             data,
             bounds,
             chrome,
-            content_origin,
-            table,
+            ..
         } => {
             if let Some(renderer) = extensions.get_block(kind) {
                 out_blocks.push(PendingCustomBlock {
@@ -1213,19 +1189,6 @@ pub(super) fn collect_pending_custom_nodes(
                     is_chrome: true,
                     renderer,
                 });
-            }
-            for cell in &table.cells {
-                for child in &cell.children {
-                    collect_pending_custom_nodes(
-                        &child.layout,
-                        block_x + content_origin.x + cell.rect.x + child.x,
-                        block_y + content_origin.y + cell.rect.y + child.y,
-                        extensions,
-                        out_blocks,
-                        out_inlines,
-                        out_images,
-                    );
-                }
             }
         }
         BlockLayoutKind::Paragraph(paragraph)
@@ -1266,25 +1229,33 @@ pub(super) fn collect_pending_custom_nodes(
                     out_blocks,
                     out_inlines,
                     out_images,
+                    table_viewport,
                 );
             }
         }
-        BlockLayoutKind::Table(table) => {
-            for cell in &table.cells {
-                for child in &cell.children {
-                    collect_pending_custom_nodes(
-                        &child.layout,
-                        block_x + cell.rect.x + child.x,
-                        block_y + cell.rect.y + child.y,
-                        extensions,
-                        out_blocks,
-                        out_inlines,
-                        out_images,
-                    );
-                }
+        BlockLayoutKind::Table(_) | BlockLayoutKind::HorizontalRule { .. } => {}
+    }
+    if let Some(table) = layout.table_layout() {
+        let content_origin = layout.content_origin();
+        let origin_x = block_x + content_origin.x;
+        let origin_y = block_y + content_origin.y;
+        let cells = table_viewport.prepare(layout, table, origin_y);
+        for &index in &cells {
+            let cell = &table.cells[index];
+            for child in &cell.children {
+                collect_pending_custom_nodes(
+                    &child.layout,
+                    origin_x + cell.rect.x + child.x,
+                    origin_y + cell.rect.y + child.y,
+                    extensions,
+                    out_blocks,
+                    out_inlines,
+                    out_images,
+                    table_viewport,
+                );
             }
         }
-        BlockLayoutKind::HorizontalRule { .. } => {}
+        table_viewport.cells.0.insert(layout.id, cells);
     }
 }
 

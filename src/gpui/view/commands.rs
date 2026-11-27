@@ -183,6 +183,12 @@ impl RichDocumentView {
         if self.source.is_some() {
             return ChangeSet::default();
         }
+        let text_only = transaction.steps.iter().all(|step| match step {
+            Step::InsertText { .. } => true,
+            // Deleting a footnote reference can renumber later references.
+            Step::DeleteRange { .. } => self.document.anchors.footnotes().next().is_none(),
+            _ => false,
+        });
         let anchor = self.flow.capture_anchor(self.scroll_y);
         let next_selection = transaction.selection_after.clone();
         let applied = self.document.apply(transaction);
@@ -198,7 +204,17 @@ impl RichDocumentView {
             self.update_selection(Some(selection), cx);
         }
 
-        self.resync_layout_with_anchor(anchor);
+        if !text_only
+            || applied.change_set.structure_changed
+            || !self.flow.mark_text_edits(
+                &self.document,
+                self.last_viewport_bounds.size.width.into(),
+                self.zoom,
+                &applied.change_set.dirty_blocks,
+            )
+        {
+            self.resync_layout_with_anchor(anchor);
+        }
         self.notify_transaction_applied(applied.change_set.clone(), cx);
         self.reset_caret_blink(cx);
         // Avoid jumping scroll back to a stale parent caret while focus sits inside a hosted child.
