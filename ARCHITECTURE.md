@@ -2,7 +2,7 @@
 
 `gpui-rich` is a non-paginated, Google Docs-style rich text editor and renderer on `gpui-kit` (GPUI). It is organized as a single Rust crate with three layers: pure-Rust `src/model`, pure-Rust `src/layout`, and feature-gated `src/gpui` targeting `gpui-kit 0.10` (`default-features = false`, optional `gpui-fast`, `mermaid`, and `equation` features). Interactive showcase apps live in `examples/docs_viewer.rs` (desktop) and `examples/docs_viewer_web/` (WebAssembly).
 
-Completed foundational work (Phases 1 to 3) is reflected in the architecture below. Upcoming library improvements (Phases 4 to 6) are tracked in `ROADMAP.md`.
+Completed foundational work is reflected below. Remaining library improvements are tracked in `ROADMAP.md`.
 
 ---
 
@@ -67,7 +67,7 @@ flowchart TD
 | **2. Selection & Highlights** | Text selection rects (across top-level, blockquote, and table leaf blocks), rectangular `TableCells` grid highlights, and Layer 2 inline decoration backgrounds (find matches, comment highlights). |
 | **3. Inline Backgrounds** | Text highlight colors and rounded inline code pills. |
 | **4. Foreground Content** | Monochrome glyphs, color emoji, solid and wavy underlines (including spellcheck decorations), strikethroughs, per-glyph syntax color overrides, smart chip pills, decoded inline images and resize handles, footnote refs, hosted custom renderers, and optional debug baseline/line-rect overlay. |
-| **5. Overlays & Scrollbars** | Active caret sized to local font metrics, inline ghost text and remote collaborator carets, vertical scrollbar thumb, and horizontal scrollbar thumb when `canvas_width > viewport_width`. |
+| **5. Overlays & Scrollbars** | Active caret, inline ghost text, collaborator carets, reorder guides and native file-drop caret, and vertical/horizontal scrollbar thumbs. |
 | **Deferred Draw Pass** | Layer A anchored overlays (`OverlayZLayer::Passive`, `Interactive`, `Menu`) and Layer B completion popovers painted outside the document clip mask. |
 
 ---
@@ -114,6 +114,7 @@ view.set_policy(policy, cx);
 1. **Theming & Host Events (`RichTheme` + `EventEmitter<RichDocumentEvent>`)**:
    * `RichTheme` (`src/gpui/theme.rs`) separates visual tokens across `canvas`, `paper`, `blocks`, `ui`, `scrollbar`, and `debug`, with `light()`, `dark()`, `from_gpui_theme()`, and typed per-extension overrides via `extension_theme::<T>()`.
    * `RichDocumentEvent` emits `LinkActivated`, `SmartChipActivated`, `CodeBlockCopied`, `SelectionChanged`, `DocumentMutated`, `SourceEdited`, and `CommandExecuted`.
+   * Hover events are opt-in; the current target remains queryable without subscribing. Secondary presses request a host-owned context menu with a structured target. Viewport events report deduplicated effective scroll offsets and zoom after layout.
 2. **Ephemeral Decorations (`DecorationProvider`)**:
    * Computes transient visual overlays (`InlineDecoration` and `OverlayDecoration`) at layout/paint time through a validated `DecorationWriter` without mutating `Document` or `History`.
    * Feeds Layer 2 (find and comment highlights), Layer 4 (syntax foreground colors and spellcheck underlines), and Layer 5 (ghost text and remote carets).
@@ -122,8 +123,12 @@ view.set_policy(policy, cx);
    * Typed `ExtensionCommand` handlers declare a sealed `ReadOnly` or `Edit` effect (`register_read_command` / `register_edit_command`), and typed `ExtensionQuery` handlers expose read-only extension state.
    * `CommandMiddleware` intercepts commands (`before_command` -> `Continue | Cancel | Replace`) and observes committed edits (`after_transaction(&ChangeSet)`), powering read-only guards, auto-save debouncing, and CRDT sync.
 4. **Anchored Overlays (Layer A) & Completion Controller (Layer B)**:
-   * `src/gpui/overlay.rs` resolves `OverlaySpec` anchors (`Caret`, `DocPos`, `Selection`, `InlineObject`) in prepaint for zero-lag scroll/zoom tracking, auto-flip, clamping, and deferred painting.
+   * `src/gpui/overlay.rs` resolves caret, selection, inline-object, block, table row, column, and cell anchors in prepaint. All four sides support flip and clamping. Hover overlays can stay open across the gap between the anchor and the popup.
    * `src/gpui/completion.rs` builds multi-provider prefix, word-prefix, and manual completion sessions on Layer A with sync-first results, race-free async updates, optional side detail cards, inline ghost-text previews, and atomic undo acceptance.
+5. **Canvas geometry and pointer capture**:
+   * `BlockBounds`, `TableGeometry`, and `HitTestPoint` project the current layout into window coordinates, including nested containers and table cells. `CurrentHoverTarget` reports the last canvas pointer target.
+   * A host grip can start a `CanvasDragSource` reorder on primary press. The view captures the gesture instead of starting text selection or column resizing, scrolls near viewport edges, and commits through the existing undoable sibling/grid commands.
+   * Native `ExternalPaths` drops provide a preview caret and emit `FilesDropped` with the resolved `DocPos`. Opening files, inspecting formats, and inserting content belong to the host.
 
 ### Built-In Extensions
 

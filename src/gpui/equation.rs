@@ -2031,6 +2031,7 @@ fn build_inline_equation_overlay_spec(
         on_scroll: false,
         on_selection_change: false,
         on_document_edit: false,
+        hover_bridge: false,
     })
 }
 

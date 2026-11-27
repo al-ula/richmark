@@ -305,6 +305,24 @@ pub enum RichDocumentEvent {
     SourceEdited {
         change: crate::model::SourceChangeSet,
     },
+    /// The canvas pointer's structured target changed (opt-in on the view).
+    HoverChanged { target: Option<HoverTarget> },
+    /// A secondary-button press requested a host-owned context menu.
+    ContextMenuRequested {
+        position: GpuiPoint<Pixels>,
+        target: Option<HitTarget>,
+    },
+    /// The effective scroll offset or zoom changed.
+    ViewportChanged {
+        scroll_x: f32,
+        scroll_y: f32,
+        zoom: f32,
+    },
+    /// Native paths were dropped at a document position. No files have been read.
+    FilesDropped {
+        paths: Vec<std::path::PathBuf>,
+        pos: DocPos,
+    },
     /// A [`RichCommand`] completed, no-oped, or was rejected/cancelled in the dispatcher.
     CommandExecuted {
         command_id: &'static str,

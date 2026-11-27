@@ -1,12 +1,15 @@
 use gpui_kit::{
-    App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, Styled, Window, WindowBounds, WindowOptions, div, point, px, size,
+    App, AppContext, Bounds, Context, Entity, ExternalPaths, FileDropEvent, InputEvent,
+    InteractiveElement, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Render, Styled, Window, WindowBounds, WindowOptions, div, point,
+    px, size,
 };
 use gpui_rich::gpui::{
-    BlockRenderContext, BlockRenderer, CustomRenderOutput, ExtensionDiagnosticKind,
-    ExtensionNamespace, ExtensionNodeTarget, ExtensionRegistrationError, ImageAssetError, Indent,
-    InlineRenderContext, InlineRenderer, LoadedAsset, MemoryAssetProvider, PageDown, PageUp,
-    ReadCommandOutcome, RichDocumentEvent, RichDocumentView, register_default_keybindings,
+    BlockBounds, BlockRenderContext, BlockRenderer, CanvasDragSource, CurrentHoverTarget,
+    CustomRenderOutput, ExtensionDiagnosticKind, ExtensionNamespace, ExtensionNodeTarget,
+    ExtensionRegistrationError, HoverTarget, ImageAssetError, Indent, InlineRenderContext,
+    InlineRenderer, LoadedAsset, MemoryAssetProvider, PageDown, PageUp, ReadCommandOutcome,
+    RichDocumentEvent, RichDocumentView, register_default_keybindings,
 };
 use gpui_rich::layout::{InlineBoxMetrics, Insets, Size};
 use gpui_rich::model::{
@@ -1597,6 +1600,180 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
     );
 }
 
+fn verify_canvas_reorder_and_native_drop(cx: &mut App) {
+    let mut document = Document::new();
+    let first = document.add_paragraph(InlineContent::plain("One"), BlockStyle::default());
+    let second = document.add_paragraph(InlineContent::plain("Two"), BlockStyle::default());
+    let (handle, view) = gpui_kit::open_window(fixed_window_options(420.0, 260.0), cx, |_, cx| {
+        cx.new(|cx| {
+            let mut view =
+                RichDocumentView::new(document, cx).with_policy(InteractionPolicy::editable());
+            view.set_hover_events_enabled(true);
+            view
+        })
+    })
+    .expect("open canvas");
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let captured = events.clone();
+    cx.subscribe(&view, move |_, event, _| {
+        captured.borrow_mut().push(event.clone());
+    })
+    .detach();
+    draw_window(handle, cx);
+    let first_bounds = view
+        .read(cx)
+        .query(BlockBounds(first))
+        .expect("first bounds");
+    let second_bounds = view
+        .read(cx)
+        .query(BlockBounds(second))
+        .expect("second bounds");
+    let start = point(first_bounds.origin.x + px(5.0), first_bounds.center().y);
+    let drop = point(
+        second_bounds.origin.x + px(5.0),
+        second_bounds.bottom() - px(1.0),
+    );
+    handle
+        .update(cx, |_, window, cx| {
+            for _ in 0..2 {
+                window.dispatch_event(
+                    MouseMoveEvent {
+                        position: start,
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            }
+            assert_eq!(
+                view.read(cx).query(CurrentHoverTarget),
+                Some(HoverTarget::Block(first))
+            );
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Right,
+                    position: start,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+
+            assert!(view.update(cx, |view, cx| {
+                view.start_canvas_drag(CanvasDragSource::Block(first), start, window, cx)
+            }));
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: drop,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: drop,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .expect("dispatch canvas input");
+    let view_state = view.read(cx);
+    assert_eq!(view_state.document.blocks[0].id, second);
+    assert!(
+        view_state.selection.is_none(),
+        "reorder must not start text selection"
+    );
+    view.update(cx, |view, cx| {
+        assert_eq!(
+            view.dispatch_command(RichCommand::Undo, cx),
+            CommandOutcome::Executed
+        );
+    });
+    draw_window(handle, cx);
+    let first_bounds = view
+        .read(cx)
+        .query(BlockBounds(first))
+        .expect("first bounds after undo");
+    let file_position = point(first_bounds.origin.x + px(5.0), first_bounds.center().y);
+
+    let path = std::path::PathBuf::from("/not-required-to-exist/gpui-rich-phase-5.txt");
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_event(
+                FileDropEvent::Entered {
+                    position: file_position,
+                    paths: ExternalPaths(std::iter::once(path.clone()).collect()),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                FileDropEvent::Submit {
+                    position: file_position,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .expect("dispatch platform file drop");
+    view.update(cx, |view, cx| {
+        view.dispatch_command(RichCommand::SetZoom(1.25), cx);
+    });
+    draw_window(handle, cx);
+    draw_window(handle, cx);
+    let events = events.borrow();
+    assert_eq!(
+        events
+            .iter()
+            .take_while(|event| !matches!(event, RichDocumentEvent::ContextMenuRequested { .. }))
+            .filter(|event| {
+                matches!(event, RichDocumentEvent::HoverChanged {
+                    target: Some(HoverTarget::Block(id))
+                } if *id == first)
+            })
+            .count(),
+        1,
+        "repeat moves must not emit a second event at the same target"
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        RichDocumentEvent::ContextMenuRequested { position, target: Some(_) } if *position == start
+    )));
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            RichDocumentEvent::FilesDropped { paths, pos }
+                if paths == std::slice::from_ref(&path) && pos.leaf_block_id() == Some(first)
+        )),
+        "expected the native drop at the first block; observed {events:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(
+                event,
+                RichDocumentEvent::ViewportChanged { zoom, .. } if *zoom == 1.25
+            ))
+            .count(),
+        1
+    );
+    let view_state = view.read(cx);
+    assert_eq!(view_state.document.blocks[0].id, first);
+    assert!(
+        !view_state.history.can_undo(),
+        "file drop must not edit the document"
+    );
+}
+
 #[test]
 fn gpui_extension_type_safety_end_to_end() {
     let app = gpui_kit::platform::headless();
@@ -1615,6 +1792,7 @@ fn gpui_extension_type_safety_end_to_end() {
             verify_mermaid_extension_commands_and_policy(cx);
             verify_source_preserving_editing(cx);
             verify_phase4_table_tab_smart_chip_and_policy_middleware(cx);
+            verify_canvas_reorder_and_native_drop(cx);
         }));
         if let Err(payload) = sync_result {
             let message = payload

@@ -3,6 +3,68 @@
 use super::*;
 
 impl RichDocumentView {
+    /// Enables deduplicated [`RichDocumentEvent::HoverChanged`] events. Hover queries work
+    /// independently of this setting.
+    pub fn set_hover_events_enabled(&mut self, enabled: bool) {
+        self.emit_hover_events = enabled;
+    }
+
+    pub(super) fn handle_context_menu(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.canvas_drag.is_some() || !self.last_viewport_bounds.contains(&event.position) {
+            return;
+        }
+        self.dismiss_overlays_where(|spec| spec.dismiss.on_outside_click, cx);
+        cx.emit(RichDocumentEvent::ContextMenuRequested {
+            position: event.position,
+            target: self.query(HitTestPoint(event.position)),
+        });
+    }
+
+    pub(super) fn update_canvas_hover(
+        &mut self,
+        position: Option<GpuiPoint<Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.canvas_hover_position = position;
+        let target = position
+            .and_then(|position| self.query(HitTestPoint(position)))
+            .map(|hit| hit.kind);
+        if target != self.hover_target {
+            if self.emit_hover_events {
+                cx.emit(RichDocumentEvent::HoverChanged {
+                    target: target.clone(),
+                });
+            }
+            self.hover_target = target;
+        }
+    }
+
+    pub(crate) fn report_canvas_viewport(&mut self, cx: &mut Context<Self>) {
+        let current = self.canvas_viewport_state();
+        if current == self.last_reported_viewport {
+            return;
+        }
+        self.last_reported_viewport = current;
+        if self.canvas_hover_position.is_some() {
+            self.update_canvas_hover(self.canvas_hover_position, cx);
+        }
+        let (scroll_x, scroll_y, zoom) = current;
+        cx.emit(RichDocumentEvent::ViewportChanged {
+            scroll_x,
+            scroll_y,
+            zoom,
+        });
+    }
+
+    pub(super) fn canvas_viewport_state(&self) -> (f32, f32, f32) {
+        (self.scroll_x, self.scroll_y, self.zoom)
+    }
+
     pub(super) fn handle_scroll_wheel(
         &mut self,
         event: &ScrollEvent,
@@ -28,6 +90,10 @@ impl RichDocumentView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.canvas_drag.is_some() {
+            cx.stop_propagation();
+            return;
+        }
         window.focus(&self.focus_handle, cx);
         self.dismiss_overlays_where(|spec| spec.dismiss.on_outside_click, cx);
         self.ime_preedit = None;
@@ -484,6 +550,26 @@ impl RichDocumentView {
             );
         }
         self.drag_moved = false;
+    }
+
+    pub(super) fn abort_canvas_selection(
+        &mut self,
+        _: &MouseUpEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dragging = false;
+        self.drag_origin = None;
+        self.drag_anchor_pos = None;
+        self.drag_moved = false;
+        self.pending_chip = None;
+        self.pending_link = None;
+        self.pending_footnote = None;
+        let resizing_image = self.image_resize_drag.take().is_some();
+        let resizing_column = self.table_column_drag.take().is_some();
+        if resizing_image || resizing_column {
+            cx.notify();
+        }
     }
 
     pub(super) fn word_bounds_at(&self, pos: &DocPos) -> Option<(usize, usize)> {

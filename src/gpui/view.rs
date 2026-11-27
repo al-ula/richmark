@@ -48,6 +48,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 mod actions;
 mod anchors;
+mod canvas_drag;
 mod clipboard;
 mod commands;
 pub(crate) mod components;
@@ -60,6 +61,7 @@ mod table;
 
 pub use crate::model::ActiveTableContext;
 pub use actions::*;
+pub use canvas_drag::CanvasDragSource;
 pub use components::{DropdownMenuRenderer, DropdownMenuSnapshot};
 pub(crate) use input::image_resize_handle_rects;
 use input::{
@@ -136,6 +138,13 @@ pub struct RichDocumentView {
     pub(crate) font_resolver: Option<Box<FontResolver>>,
     pub(crate) decoration_providers: Vec<(DecorationProviderId, Box<dyn DecorationProvider>)>,
     pub(crate) last_viewport_bounds: Bounds<Pixels>,
+    pub(crate) hover_target: Option<HoverTarget>,
+    emit_hover_events: bool,
+    canvas_hover_position: Option<GpuiPoint<Pixels>>,
+    last_reported_viewport: (f32, f32, f32),
+    canvas_drag: Option<canvas_drag::CanvasDrag>,
+    canvas_drag_scroll_pending: bool,
+    external_drag_position: Option<GpuiPoint<Pixels>>,
     pub(crate) hovered_pointer: bool,
     pub(crate) caret_visible: bool,
     pub(crate) last_ime_anchor: Option<Option<(i32, i32, i32, i32)>>,
@@ -204,6 +213,13 @@ impl RichDocumentView {
             font_resolver: None,
             decoration_providers: Vec::new(),
             last_viewport_bounds: Bounds::default(),
+            hover_target: None,
+            emit_hover_events: false,
+            canvas_hover_position: None,
+            last_reported_viewport: (0.0, 0.0, 1.0),
+            canvas_drag: None,
+            canvas_drag_scroll_pending: false,
+            external_drag_position: None,
             hovered_pointer: false,
             caret_visible: true,
             last_ime_anchor: None,
@@ -560,6 +576,9 @@ impl RichDocumentView {
         self.overlays.clear();
         self.completion.active_session = None;
         self.table_column_drag = None;
+        self.canvas_drag = None;
+        self.external_drag_position = None;
+        self.update_canvas_hover(None, cx);
         self.update_selection(None, cx);
         self.resync_layout_with_anchor(None);
         cx.notify();
@@ -908,6 +927,9 @@ impl RichDocumentView {
             return;
         }
         self.policy = policy;
+        if !self.canvas_drag_allowed() {
+            self.cancel_canvas_drag(cx);
+        }
         if !policy.editing.enabled {
             self.ime_preedit = None;
             if self
@@ -1312,6 +1334,9 @@ impl Render for RichDocumentView {
                 this.dispatch_command(RichCommand::SelectAll, cx);
             }))
             .on_action(cx.listener(|this, _: &ClearSelection, window, cx| {
+                if this.cancel_canvas_drag(cx) {
+                    return;
+                }
                 if this.route_overlay_key(OverlayKeyAction::Escape, window, cx)
                     == OverlayKeyResult::Handled
                 {
@@ -1747,8 +1772,12 @@ impl Render for RichDocumentView {
             }))
             .on_scroll(cx.listener(Self::handle_scroll_wheel))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::handle_context_menu))
             .on_mouse_move(cx.listener(Self::handle_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::abort_canvas_selection))
+            .on_drag_move(cx.listener(Self::handle_external_drag_move))
+            .on_drop(cx.listener(Self::handle_external_drop))
             .child(RichDocumentElement::new(cx.entity()))
     }
 }

@@ -79,3 +79,7 @@ pub use view::{
     ToolbarSnapshot, ToolbarState, TriggerCompletion, Undo, ViewQuery, ViewSnapshot, ViewState,
     ViewportBounds, ZoomIn, ZoomOut, ZoomReset, register_default_keybindings,
 };
+pub use view::{
+    BlockBounds, CanvasDragSource, CurrentHoverTarget, HitTarget, HitTargetKind, HitTestPoint,
+    HoverTarget, TableBoundaryKind, TableGeometry, TableViewportGeometry,
+};

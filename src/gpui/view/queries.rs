@@ -8,6 +8,7 @@ use crate::model::{
 };
 use serde::{Deserialize, Serialize};
 
+pub use crate::layout::{HitTarget, HitTargetKind, HoverTarget, TableBoundaryKind};
 /// Read-only query evaluated against [`RichDocumentView`] via [`RichDocumentView::query`].
 ///
 /// Every pure-model [`ModelQuery`] automatically implements [`ViewQuery`] and receives the view's
@@ -169,6 +170,121 @@ impl ViewQuery for SelectionBounds {
     fn execute(self, view: &RichDocumentView) -> Self::Output {
         view.selection_bounds()
     }
+}
+
+/// Returns the full window-space bounds of a laid-out block that intersects the viewport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockBounds(pub BlockId);
+
+impl ViewQuery for BlockBounds {
+    const ID: &'static str = "rich.query.block_bounds";
+    type Output = Option<Bounds<Pixels>>;
+
+    fn execute(self, view: &RichDocumentView) -> Self::Output {
+        let viewport = view.viewport_bounds()?;
+        let rect = view.flow.block_rect_cached(
+            self.0,
+            &view.document,
+            viewport.size.width.into(),
+            view.zoom,
+        )?;
+        let bounds = view.canvas_rect_to_window(rect);
+        bounds_intersects(bounds, viewport).then_some(bounds)
+    }
+}
+
+/// Window-space bounds for a table and its visual row/column spans.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableViewportGeometry {
+    /// Unclipped table bounds in window coordinates.
+    pub bounds: Bounds<Pixels>,
+    /// Indexed by visual row, including rows outside the viewport.
+    pub row_spans: Vec<std::ops::Range<Pixels>>,
+    /// Indexed by visual column, including columns outside the viewport.
+    pub column_spans: Vec<std::ops::Range<Pixels>>,
+}
+
+/// Returns the cached grid geometry of a table that intersects the viewport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableGeometry(pub BlockId);
+
+impl ViewQuery for TableGeometry {
+    const ID: &'static str = "rich.query.table_geometry";
+    type Output = Option<TableViewportGeometry>;
+
+    fn execute(self, view: &RichDocumentView) -> Self::Output {
+        let viewport = view.viewport_bounds()?;
+        let (table, origin) = view.flow.table_layout_cached(
+            self.0,
+            &view.document,
+            viewport.size.width.into(),
+            view.zoom,
+        )?;
+        let canvas = Rect::new(origin.x, origin.y, table.total_width, table.total_height);
+        let bounds = view.canvas_rect_to_window(canvas);
+        if !bounds_intersects(bounds, viewport) {
+            return None;
+        }
+        let spans = |start, lengths: &[f32]| {
+            lengths
+                .iter()
+                .scan(start, |start, length| {
+                    let end = *start + px(*length);
+                    let span = *start..end;
+                    *start = end;
+                    Some(span)
+                })
+                .collect()
+        };
+        Some(TableViewportGeometry {
+            bounds,
+            row_spans: spans(bounds.origin.y, &table.row_heights),
+            column_spans: spans(bounds.origin.x, &table.column_widths),
+        })
+    }
+}
+
+/// Hit-tests a window-space point inside the viewport without snapping across block gaps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HitTestPoint(pub GpuiPoint<Pixels>);
+
+impl ViewQuery for HitTestPoint {
+    const ID: &'static str = "rich.query.hit_test_point";
+    type Output = Option<HitTarget>;
+
+    fn execute(self, view: &RichDocumentView) -> Self::Output {
+        let viewport = view.viewport_bounds()?;
+        if !viewport.contains(&self.0) {
+            return None;
+        }
+        let point = view.window_point_to_canvas(self.0);
+        view.flow.hit_test_cached_canvas(
+            point,
+            &view.document,
+            viewport.size.width.into(),
+            view.zoom,
+        )
+    }
+}
+
+/// Returns the latest structured canvas hover target, independent of event opt-in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CurrentHoverTarget;
+
+impl ViewQuery for CurrentHoverTarget {
+    const ID: &'static str = "rich.query.current_hover_target";
+    type Output = Option<HoverTarget>;
+
+    fn execute(self, view: &RichDocumentView) -> Self::Output {
+        view.hover_target.clone()
+    }
+}
+
+fn bounds_intersects(bounds: Bounds<Pixels>, clip: Bounds<Pixels>) -> bool {
+    bounds.origin.x < clip.origin.x + clip.size.width
+        && bounds.origin.x + bounds.size.width > clip.origin.x
+        && bounds.origin.y < clip.origin.y + clip.size.height
+        && bounds.origin.y + bounds.size.height > clip.origin.y
 }
 
 /// Query returning the extension validation diagnostics recorded during the most recent prepaint pass.

@@ -377,13 +377,23 @@ impl<B: GlyphBackend> LayoutCache<B> {
         max_width: f32,
         zoom: f32,
     ) -> Option<Arc<BlockLayout<B>>> {
+        self.get_cached_ref(id, version, max_width, zoom).cloned()
+    }
+
+    pub(crate) fn get_cached_ref(
+        &self,
+        id: BlockId,
+        version: u64,
+        max_width: f32,
+        zoom: f32,
+    ) -> Option<&Arc<BlockLayout<B>>> {
         let key = CacheKey {
             id,
             version,
             width_q: (max_width * 4.0).round() as i32,
             zoom_q: (zoom * 100.0).round() as i32,
         };
-        self.entries.get(&key).cloned()
+        self.entries.get(&key)
     }
 
     /// Returns the most recently cached layout for `id`, regardless of current viewport/zoom key.

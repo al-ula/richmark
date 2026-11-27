@@ -87,16 +87,30 @@ pub enum OverlayAnchor {
         block_id: BlockId,
         object_id: InlineObjectId,
     },
+    /// Tracks a block's full structural bounds.
+    Block { block_id: BlockId },
+    /// Tracks one table row.
+    TableRow { table_id: BlockId, row: usize },
+    /// Tracks one table column.
+    TableColumn { table_id: BlockId, col: usize },
+    /// Tracks one table cell.
+    TableCell {
+        table_id: BlockId,
+        row: usize,
+        col: usize,
+    },
 }
 
-/// Preferred vertical side relative to the anchor rectangle.
+/// Preferred side relative to the anchor rectangle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlaySide {
     Below,
     Above,
+    Left,
+    Right,
 }
 
-/// Horizontal alignment relative to the anchor rectangle.
+/// Alignment on the axis parallel to the anchor edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlayAlign {
     Start,
@@ -185,6 +199,8 @@ pub struct OverlayDismissPolicy {
     pub on_scroll: bool,
     pub on_selection_change: bool,
     pub on_document_edit: bool,
+    /// Keep a passive overlay open while the pointer travels from its anchor to its surface.
+    pub hover_bridge: bool,
 }
 
 impl OverlayDismissPolicy {
@@ -196,6 +212,7 @@ impl OverlayDismissPolicy {
             on_scroll: false,
             on_selection_change: true,
             on_document_edit: true,
+            hover_bridge: false,
         }
     }
 
@@ -207,6 +224,7 @@ impl OverlayDismissPolicy {
             on_scroll: false,
             on_selection_change: false,
             on_document_edit: false,
+            hover_bridge: false,
         }
     }
 
@@ -218,7 +236,14 @@ impl OverlayDismissPolicy {
             on_scroll: false,
             on_selection_change: false,
             on_document_edit: false,
+            hover_bridge: false,
         }
+    }
+
+    /// Enables the passive hover bridge lifecycle.
+    pub const fn with_hover_bridge(mut self, enabled: bool) -> Self {
+        self.hover_bridge = enabled;
+        self
     }
 }
 
@@ -421,8 +446,8 @@ pub fn is_anchor_visible_in_viewport(anchor: Rect, viewport: Rect) -> bool {
         && anchor.y <= viewport.bottom()
 }
 
-/// Computes the clamped window-space origin for an overlay of `overlay_size` anchored to `anchor`
-/// within `clamp_bounds`, applying `placement`'s alignment, gap, and vertical auto-flip rules.
+/// Computes the clamped window-space origin for an overlay, applying axis-agnostic alignment,
+/// auto-flip, and edge padding.
 pub fn resolve_overlay_origin(
     anchor: Rect,
     overlay_size: Size,
@@ -431,43 +456,120 @@ pub fn resolve_overlay_origin(
 ) -> Point {
     let padding = placement.edge_padding_px.max(0.0);
     let gap = placement.gap_px.max(0.0);
-
-    let raw_x = match placement.align {
-        OverlayAlign::Start => anchor.x,
-        OverlayAlign::Center => anchor.x + (anchor.width - overlay_size.width) * 0.5,
-        OverlayAlign::End => anchor.right() - overlay_size.width,
+    let vertical = matches!(
+        placement.preferred_side,
+        OverlaySide::Above | OverlaySide::Below
+    );
+    let (along, across, overlay_along, overlay_across, clamp_along, clamp_across) = if vertical {
+        (
+            (anchor.x, anchor.right()),
+            (anchor.y, anchor.bottom()),
+            overlay_size.width,
+            overlay_size.height,
+            (clamp_bounds.x, clamp_bounds.right()),
+            (clamp_bounds.y, clamp_bounds.bottom()),
+        )
+    } else {
+        (
+            (anchor.y, anchor.bottom()),
+            (anchor.x, anchor.right()),
+            overlay_size.height,
+            overlay_size.width,
+            (clamp_bounds.y, clamp_bounds.bottom()),
+            (clamp_bounds.x, clamp_bounds.right()),
+        )
     };
-    let min_x = clamp_bounds.x + padding;
-    let max_x = (clamp_bounds.right() - overlay_size.width - padding).max(min_x);
-    let x = raw_x.clamp(min_x, max_x);
-
-    let below_y = anchor.bottom() + gap;
-    let above_y = anchor.y - overlay_size.height - gap;
-    let min_y = clamp_bounds.y + padding;
-    let max_y = (clamp_bounds.bottom() - overlay_size.height - padding).max(min_y);
-
-    let fits_below = below_y + overlay_size.height <= clamp_bounds.bottom() - padding;
-    let fits_above = above_y >= min_y;
-
-    let preferred_y = match placement.preferred_side {
-        OverlaySide::Below => {
-            if fits_below || !placement.auto_flip || !fits_above {
-                below_y
-            } else {
-                above_y
-            }
+    let clamp_range = |(start, end): (f32, f32), extent: f32| {
+        let room = (end - start - extent).max(0.0);
+        let inset = padding.min(room * 0.5);
+        (start + inset, (start + room - inset).max(start + inset))
+    };
+    let (along_min, along_max) = clamp_range(clamp_along, overlay_along);
+    let (across_min, across_max) = clamp_range(clamp_across, overlay_across);
+    let parallel = match placement.align {
+        OverlayAlign::Start => along.0,
+        OverlayAlign::Center => (along.0 + along.1 - overlay_along) * 0.5,
+        OverlayAlign::End => along.1 - overlay_along,
+    }
+    .clamp(along_min, along_max);
+    let before = across.0 - overlay_across - gap;
+    let after = across.1 + gap;
+    let before_fits = |value: f32| (across_min..=across_max).contains(&value);
+    let (preferred, opposite) = if matches!(
+        placement.preferred_side,
+        OverlaySide::Above | OverlaySide::Left
+    ) {
+        (before, after)
+    } else {
+        (after, before)
+    };
+    let perpendicular =
+        if placement.auto_flip && !before_fits(preferred) && before_fits(opposite) {
+            opposite
+        } else {
+            preferred
         }
-        OverlaySide::Above => {
-            if fits_above || !placement.auto_flip || !fits_below {
-                above_y
-            } else {
-                below_y
-            }
-        }
+        .clamp(across_min, across_max);
+    if vertical {
+        Point::new(parallel, perpendicular)
+    } else {
+        Point::new(perpendicular, parallel)
+    }
+}
+
+/// Returns whether the pointer lies on the anchor-to-popup hover bridge.
+///
+/// The bridge is limited to the anchor and popup rectangles plus a corridor whose
+/// cross-axis bounds interpolate between their facing edges.
+pub(super) fn is_pointer_in_hover_bridge(anchor: Rect, popup: Rect, pointer: Point) -> bool {
+    let contains = |rect: Rect| {
+        pointer.x >= rect.x
+            && pointer.x <= rect.right()
+            && pointer.y >= rect.y
+            && pointer.y <= rect.bottom()
+    };
+    if contains(anchor) || contains(popup) {
+        return true;
+    }
+
+    let horizontal_gap = if popup.x > anchor.right() {
+        Some((anchor.right(), popup.x - anchor.right(), anchor, popup))
+    } else if anchor.x > popup.right() {
+        Some((popup.right(), anchor.x - popup.right(), popup, anchor))
+    } else {
+        None
+    };
+    let vertical_gap = if popup.y > anchor.bottom() {
+        Some((anchor.bottom(), popup.y - anchor.bottom(), anchor, popup))
+    } else if anchor.y > popup.bottom() {
+        Some((popup.bottom(), anchor.y - popup.bottom(), popup, anchor))
+    } else {
+        None
     };
 
-    let y = preferred_y.clamp(min_y, max_y);
-    Point::new(x, y)
+    match (horizontal_gap, vertical_gap) {
+        (Some((start, gap, first, second)), vertical)
+            if vertical.is_none_or(|(_, v_gap, _, _)| gap <= v_gap) =>
+        {
+            let t = (pointer.x - start) / gap;
+            if !(0.0..=1.0).contains(&t) {
+                return false;
+            }
+            let top = first.y + (second.y - first.y) * t;
+            let bottom = first.bottom() + (second.bottom() - first.bottom()) * t;
+            pointer.y >= top.min(bottom) && pointer.y <= top.max(bottom)
+        }
+        (_, Some((start, gap, first, second))) => {
+            let t = (pointer.y - start) / gap;
+            if !(0.0..=1.0).contains(&t) {
+                return false;
+            }
+            let left = first.x + (second.x - first.x) * t;
+            let right = first.right() + (second.right() - first.right()) * t;
+            pointer.x >= left.min(right) && pointer.x <= left.max(right)
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -505,5 +607,66 @@ mod tests {
             resolve_overlay_origin(anchor, overlay, viewport, OverlayPlacement::below_start());
         assert_eq!(origin.x, 20.0 + 400.0 - 220.0 - 8.0);
         assert_eq!(origin.y, 80.0 + 18.0 + 6.0);
+    }
+
+    #[test]
+    fn placement_flips_to_left_and_clamps_perpendicular_axis() {
+        let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let anchor = Rect::new(360.0, 120.0, 24.0, 30.0);
+        let mut placement = OverlayPlacement::below_start();
+        placement.preferred_side = OverlaySide::Right;
+        placement.align = OverlayAlign::Center;
+        let origin = resolve_overlay_origin(anchor, Size::new(100.0, 80.0), bounds, placement);
+        assert_eq!(origin.x, 360.0 - 100.0 - placement.gap_px);
+        assert_eq!(origin.y, 95.0);
+    }
+
+    #[test]
+    fn left_side_flips_right_when_anchor_is_at_left_edge() {
+        let bounds = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let anchor = Rect::new(10.0, 80.0, 20.0, 40.0);
+        let mut placement = OverlayPlacement::below_start();
+        placement.preferred_side = OverlaySide::Left;
+        let origin = resolve_overlay_origin(anchor, Size::new(90.0, 60.0), bounds, placement);
+        assert_eq!(origin.x, 10.0 + 20.0 + placement.gap_px);
+        assert_eq!(origin.y, 80.0);
+    }
+
+    #[test]
+    fn oversized_overlay_starts_inside_one_pixel_viewport() {
+        let viewport = Rect::new(4.0, 9.0, 1.0, 1.0);
+        for preferred_side in [
+            OverlaySide::Above,
+            OverlaySide::Below,
+            OverlaySide::Left,
+            OverlaySide::Right,
+        ] {
+            let origin = resolve_overlay_origin(
+                viewport,
+                Size::new(40.0, 20.0),
+                viewport,
+                OverlayPlacement {
+                    preferred_side,
+                    ..OverlayPlacement::default()
+                },
+            );
+            assert_eq!(origin, Point::new(4.0, 9.0));
+        }
+    }
+
+    #[test]
+    fn hover_bridge_tracks_interpolated_gap_not_bounding_box() {
+        let anchor = Rect::new(0.0, 0.0, 100.0, 20.0);
+        let popup = Rect::new(120.0, 50.0, 40.0, 40.0);
+        assert!(is_pointer_in_hover_bridge(
+            anchor,
+            popup,
+            Point::new(110.0, 35.0),
+        ));
+        assert!(!is_pointer_in_hover_bridge(
+            anchor,
+            popup,
+            Point::new(110.0, 10.0),
+        ));
     }
 }

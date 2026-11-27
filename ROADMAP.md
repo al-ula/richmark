@@ -14,7 +14,7 @@ This roadmap tracks upcoming library-boundary improvements to `gpui-rich`, conti
 | Phase | Status | Theme | Primary Modules | Verification Gate |
 | :--- | :--- | :--- | :--- | :--- |
 | **Phase 4** | Completed | Command Consistency, Table Primitives & Pure-Rust Ergonomics | `src/model/{command,navigation,transaction,edit/table}.rs`, `src/gpui/view/table.rs`, `src/gpui/extension.rs` | `cargo test --no-default-features -j 4`, clippy, `docs_viewer` manual/WASM checks |
-| **Phase 5** | Planned | Spatial Queries, 4-Sided Overlays & Canvas Pointer/Drag Platform | `src/layout/flow.rs`, `src/gpui/{overlay,element}.rs`, `src/gpui/view/{queries,actions,input}.rs` | Layout/overlay unit tests, headless browser check on `examples/docs_viewer_web/` |
+| **Phase 5** | Completed | Spatial Queries, 4-Sided Overlays & Canvas Pointer/Drag Platform | `src/layout/flow.rs`, `src/gpui/{overlay,element}.rs`, `src/gpui/view/{queries,actions,canvas_drag,input}.rs` | Layout/overlay tests, GPUI pointer and native drop integration, headless `docs_viewer_web` |
 | **Phase 6** | Planned | Pluggable Input Rules, Block Decorations & Platform Polish | `src/model/decoration.rs`, `src/gpui/{completion,element}.rs`, `src/gpui/view/{structure,input}.rs` | Pure-Rust decoration & rule tests, `cargo check --all-targets --features gpui-fast -j 4`, browser check |
 | **Phase 7** | Planned | `gpui-kit` Theme & Component Consistency | `src/gpui/{theme,view,shaper,completion,emoji,mermaid,equation}.rs`, `src/gpui/view/components.rs`, `src/gpui/element/paint.rs`, `src/gpui/{mermaid,equation}/editor.rs` | `cargo test --no-default-features -j 4`, clippy, `docs_viewer` theme & component checks |
 
@@ -52,7 +52,7 @@ Establish clean command semantics, complete the pure-Rust table mutation surface
 
 ---
 
-## Phase 5: Spatial Queries, 4-Sided Overlays & Canvas Pointer/Drag Platform
+## Phase 5: Spatial Queries, 4-Sided Overlays & Canvas Pointer/Drag Platform (Completed)
 
 Give host applications zero-lag geometry, 4-sided anchoring, structured hit-testing, and canvas drag arbitration so floating chrome (table handles, block grips, margin annotations, context menus, synced outlines, and file importers) can live cleanly outside core `gpui-rich`.
 
@@ -84,6 +84,8 @@ Give host applications zero-lag geometry, 4-sided anchoring, structured hit-test
 * Overlays anchored to nested blocks and table rows/columns track scroll and zoom with zero frame lag and clamp safely on `1x1` viewports.
 * Host apps can trigger block/row/column drag sessions from Layer A overlays without triggering text selection or column divider drags.
 * Dropping external paths emits the resolved `DocPos` without `gpui-rich` reading host disk files.
+
+Native `ExternalPaths` delivery is tested through GPUI's file-drop events. The WASM backend does not expose native paths; its showcase verifies canvas interactions rather than native file forwarding.
 
 ---
 

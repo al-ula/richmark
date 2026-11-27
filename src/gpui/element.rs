@@ -8,7 +8,8 @@ use crate::gpui::extension::{
 };
 use crate::gpui::overlay::{
     OverlayAnchor, OverlayId, OverlayOffscreenBehavior, OverlayPlacement, OverlayRenderContext,
-    OverlayRenderFn, OverlayZLayer, is_anchor_visible_in_viewport, resolve_overlay_origin,
+    OverlayRenderFn, OverlayZLayer, is_anchor_visible_in_viewport, is_pointer_in_hover_bridge,
+    resolve_overlay_origin,
 };
 use crate::gpui::shaper::{GpuiGlyphBackend, GpuiShaper, rgba_to_hsla};
 use crate::gpui::theme::{RichTheme, ScrollbarVisibility};
@@ -30,9 +31,9 @@ use gpui_kit::{
     AnyElement, App, AvailableSpace, BorderStyle, Bounds, ClipboardItem, ContentMask, Corners,
     CursorStyle, Edges, Element, ElementId, ElementInputHandler, Entity, FocusHandle,
     GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, InteractiveElement,
-    IntoElement, LayoutId, Length, MouseButton, ParentElement, Pixels, Point, SharedString,
-    StatefulInteractiveElement, StrikethroughStyle, Style, Styled, TextRun, UnderlineStyle, Window,
-    div, fill, outline, point, px, quad, size,
+    IntoElement, LayoutId, Length, MouseButton, MouseMoveEvent, ParentElement, Pixels, Point,
+    SharedString, StatefulInteractiveElement, StrikethroughStyle, Style, Styled, TextRun,
+    UnderlineStyle, Window, div, fill, outline, point, px, quad, size,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -290,11 +291,47 @@ struct ColumnDividerGuide {
     dragging: bool,
 }
 
+fn table_row_rect(
+    table: &GpuiTableLayout,
+    origin: crate::layout::Point,
+    row: usize,
+) -> Option<Rect> {
+    let height = *table.row_heights.get(row)?;
+    let y = table.row_heights.iter().take(row).sum::<f32>();
+    Some(Rect::new(origin.x, origin.y + y, table.total_width, height))
+}
+
+fn table_column_rect(
+    table: &GpuiTableLayout,
+    origin: crate::layout::Point,
+    col: usize,
+) -> Option<Rect> {
+    let width = *table.column_widths.get(col)?;
+    let x = table.column_widths.iter().take(col).sum::<f32>();
+    Some(Rect::new(origin.x + x, origin.y, width, table.total_height))
+}
+
+fn table_cell_rect(
+    table: &GpuiTableLayout,
+    origin: crate::layout::Point,
+    row: usize,
+    col: usize,
+) -> Option<Rect> {
+    let cell = table.cells.iter().find(|cell| {
+        cell.row <= row
+            && row < cell.row + usize::from(cell.rowspan)
+            && cell.col <= col
+            && col < cell.col + usize::from(cell.colspan)
+    })?;
+    Some(cell.rect.translate(origin.x, origin.y))
+}
+
 struct PendingAnchoredOverlay {
     id: OverlayId,
     z_layer: OverlayZLayer,
     anchor_rect: Rect,
     placement: OverlayPlacement,
+    hover_bridge: bool,
     render: OverlayRenderFn,
 }
 
@@ -316,6 +353,8 @@ pub struct RichPrepaintState {
     image_assets: HashMap<ImageAssetId, LoadedAsset>,
     selected_image_overlay: Option<SelectedImageOverlay>,
     column_divider_guide: Option<ColumnDividerGuide>,
+    reorder_guide: Option<Rect>,
+    file_drop_caret: Option<Rect>,
     handled_custom_blocks: HashSet<BlockId>,
     handled_custom_inlines: HashSet<(BlockId, InlineObjectId)>,
     chrome_custom_nodes: HashMap<BlockId, PrepaintedCustomChrome>,
@@ -331,6 +370,7 @@ pub struct RichPrepaintState {
     zoom: f32,
     debug_overlay: bool,
     chrome_controls: BlockChromeControls,
+    hover_bridges: Vec<(OverlayId, Rect, Rect)>,
     editable: bool,
     focused: bool,
     focus_handle: FocusHandle,
@@ -387,6 +427,8 @@ impl Element for RichDocumentElement {
             image_assets,
             selected_image_overlay,
             column_divider_guide,
+            reorder_guide,
+            file_drop_caret,
             pending_chip_popover,
             smart_chip_popover_renderer,
             dropdown_menu_renderer,
@@ -808,6 +850,21 @@ impl Element for RichDocumentElement {
                         } => view
                             .flow
                             .inline_object_rect_in_visible(*block_id, *object_id, &visible),
+                        OverlayAnchor::Block { block_id } => {
+                            view.flow.block_rect_in_visible(*block_id, &visible)
+                        }
+                        OverlayAnchor::TableRow { table_id, row } => view
+                            .flow
+                            .table_rect_in_visible(*table_id, &visible)
+                            .and_then(|(table, origin)| table_row_rect(table, origin, *row)),
+                        OverlayAnchor::TableColumn { table_id, col } => view
+                            .flow
+                            .table_rect_in_visible(*table_id, &visible)
+                            .and_then(|(table, origin)| table_column_rect(table, origin, *col)),
+                        OverlayAnchor::TableCell { table_id, row, col } => view
+                            .flow
+                            .table_rect_in_visible(*table_id, &visible)
+                            .and_then(|(table, origin)| table_cell_rect(table, origin, *row, *col)),
                     };
                     match resolved_anchor {
                         Some(anchor_rect)
@@ -818,11 +875,14 @@ impl Element for RichDocumentElement {
                                 z_layer: spec.z_layer,
                                 anchor_rect,
                                 placement: spec.placement,
+                                hover_bridge: spec.dismiss.hover_bridge,
                                 render: spec.render,
                             });
                         }
                         _ => {
-                            if spec.placement.offscreen == OverlayOffscreenBehavior::Dismiss {
+                            if spec.dismiss.hover_bridge
+                                || spec.placement.offscreen == OverlayOffscreenBehavior::Dismiss
+                            {
                                 offscreen_dismiss_ids.push(spec.id);
                             }
                         }
@@ -915,6 +975,8 @@ impl Element for RichDocumentElement {
                 view.smart_chip_popover_renderer.clone();
             let dropdown_menu_renderer: Option<DropdownMenuRenderer> =
                 view.dropdown_menu_renderer.clone();
+            let (reorder_guide, file_drop_caret) = view.prepare_canvas_guides(&visible, window, cx);
+            view.report_canvas_viewport(cx);
 
             (
                 visible,
@@ -927,6 +989,8 @@ impl Element for RichDocumentElement {
                 image_assets,
                 selected_image_overlay,
                 column_divider_guide,
+                reorder_guide,
+                file_drop_caret,
                 pending_chip_popover,
                 smart_chip_popover_renderer,
                 dropdown_menu_renderer,
@@ -1132,8 +1196,8 @@ impl Element for RichDocumentElement {
         let window_clamp_rect = Rect::new(
             0.0,
             0.0,
-            f32::from(window_viewport.width).max(origin_x + viewport_width),
-            f32::from(window_viewport.height).max(origin_y + viewport_height),
+            window_viewport.width.into(),
+            window_viewport.height.into(),
         );
         let viewport_clamp_rect = Rect::new(origin_x, origin_y, viewport_width, viewport_height);
 
@@ -1229,6 +1293,8 @@ impl Element for RichDocumentElement {
             );
         }
 
+        let mut hover_bridges = Vec::new();
+        let mut expired_hover_overlays = Vec::new();
         for overlay in pending_overlays {
             let anchor_bounds = rect_to_bounds(overlay.anchor_rect);
             let anchor_window_rect = Rect::new(
@@ -1275,12 +1341,31 @@ impl Element for RichDocumentElement {
                 clamp_rect,
                 overlay.placement,
             );
+            if overlay.hover_bridge {
+                let popup = Rect::new(origin.x, origin.y, overlay_size.width, overlay_size.height);
+                let mouse = window.mouse_position();
+                let pointer = crate::layout::Point::new(mouse.x.into(), mouse.y.into());
+                if !is_pointer_in_hover_bridge(anchor_window_rect, popup, pointer)
+                    && !self.view.read(cx).canvas_drag_allowed()
+                {
+                    expired_hover_overlays.push(overlay.id);
+                    continue;
+                }
+                hover_bridges.push((overlay.id, anchor_window_rect, popup));
+            }
             window.defer_draw(
                 wrapped,
                 point(px(origin.x), px(origin.y)),
                 overlay.z_layer.deferred_priority(),
                 content_mask,
             );
+        }
+        if !expired_hover_overlays.is_empty() {
+            self.view.update(cx, |view, _| {
+                for id in &expired_hover_overlays {
+                    view.overlays.remove(id);
+                }
+            });
         }
 
         RichPrepaintState {
@@ -1294,6 +1379,8 @@ impl Element for RichDocumentElement {
             image_assets,
             selected_image_overlay,
             column_divider_guide,
+            reorder_guide,
+            file_drop_caret,
             handled_custom_blocks,
             handled_custom_inlines,
             chrome_custom_nodes,
@@ -1309,6 +1396,7 @@ impl Element for RichDocumentElement {
             zoom,
             debug_overlay,
             chrome_controls,
+            hover_bridges,
             editable,
             focused,
             focus_handle,
@@ -1352,6 +1440,31 @@ impl Element for RichDocumentElement {
                 }
             }
         }
+        if !prepaint.hover_bridges.is_empty() {
+            let bridges = std::mem::take(&mut prepaint.hover_bridges);
+            let view = self.view.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase != gpui_kit::DispatchPhase::Capture || event.dragging() {
+                    return;
+                }
+                let pointer = crate::layout::Point::new(
+                    f32::from(event.position.x),
+                    f32::from(event.position.y),
+                );
+                view.update(cx, |view, cx| {
+                    let mut changed = false;
+                    for (id, anchor, popup) in &bridges {
+                        if !is_pointer_in_hover_bridge(*anchor, *popup, pointer) {
+                            changed |= view.overlays.remove(id);
+                        }
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                });
+            });
+        }
+        RichDocumentView::register_canvas_pointer_handlers(&self.view, prepaint.hitbox.id, window);
 
         let origin_x: f32 = bounds.origin.x.into();
         let origin_y: f32 = bounds.origin.y.into();
@@ -1531,6 +1644,24 @@ impl Element for RichDocumentElement {
                 window.paint_quad(fill(
                     Bounds::new(guide_origin, size(px(guide_w), px(guide.table_height))),
                     guide_color,
+                ));
+            }
+            if let Some(guide) = prepaint.reorder_guide {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        canvas_to_window(guide.x, guide.y),
+                        size(px(guide.width), px(guide.height)),
+                    ),
+                    theme.ui.focus_ring,
+                ));
+            }
+            if let Some(caret) = prepaint.file_drop_caret {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        canvas_to_window(caret.x.round(), caret.y.round()),
+                        size(px(theme.canvas.caret_width.max(1.0)), px(caret.height)),
+                    ),
+                    theme.canvas.caret_color,
                 ));
             }
             if let Some(selected_img) = &prepaint.selected_image_overlay {

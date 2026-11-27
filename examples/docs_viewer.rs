@@ -6,12 +6,13 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px, rgb,
 };
 use gpui_rich::gpui::{
-    BlockRenderContext, BlockRenderer, CompletionAccept, CompletionAcceptKeys,
+    BlockRenderContext, BlockRenderer, CanvasDragSource, CompletionAccept, CompletionAcceptKeys,
     CompletionBlockScope, CompletionDetail, CompletionItem, CompletionProvider,
     CompletionQueryContext, CompletionQueryResult, CompletionTrigger, CustomRenderOutput,
-    InlineRenderContext, InlineRenderer, MemoryAssetProvider, OverlayAnchor, OverlayDismissPolicy,
-    OverlayId, OverlayPlacement, OverlaySpec, OverlayZLayer, RichDocumentEvent, RichDocumentView,
-    RichEditor, RichTheme, ToolbarState, ViewState, fuzzy_match_label, inline_preview_suffix,
+    HoverTarget, InlineRenderContext, InlineRenderer, MemoryAssetProvider, OverlayAlign,
+    OverlayAnchor, OverlayDismissPolicy, OverlayId, OverlayPlacement, OverlaySide, OverlaySpec,
+    OverlayZLayer, RichDocumentEvent, RichDocumentView, RichEditor, RichTheme, ToolbarState,
+    ViewState, fuzzy_match_label, inline_preview_suffix,
 };
 use gpui_rich::layout::{InlineBoxMetrics, Insets, pt_to_px};
 use gpui_rich::model::{
@@ -842,6 +843,61 @@ fn sync_selection_bubble_overlay(view: &mut RichDocumentView, cx: &mut Context<R
     view.set_overlay(spec, cx);
 }
 
+fn show_block_grip(
+    view: &mut RichDocumentView,
+    target: &Option<HoverTarget>,
+    cx: &mut Context<RichDocumentView>,
+) {
+    let Some(HoverTarget::Block(block_id)) = *target else {
+        return;
+    };
+    if !view.policy().editing.enabled || view.source_syntax_revealed().is_some() {
+        return;
+    }
+    let id = OverlayId::new("docs_viewer.block_grip");
+    let anchor = OverlayAnchor::Block { block_id };
+    view.set_overlay(
+        OverlaySpec::new(id, anchor, move |context, _, _| {
+            let document = context.view.clone();
+            let theme = &context.theme.ui;
+            let hover = theme.control_hover_background;
+            div()
+                .id("block-reorder-grip")
+                .px(px(2.0))
+                .rounded(px(theme.control_radius))
+                .bg(theme.control_background)
+                .text_color(theme.control_foreground)
+                .font_family(theme.font_family.clone())
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover))
+                .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                    document.update(cx, |view, cx| {
+                        view.start_canvas_drag(
+                            CanvasDragSource::Block(block_id),
+                            event.position,
+                            window,
+                            cx,
+                        );
+                    });
+                })
+                .child("::")
+                .into_any_element()
+        })
+        .with_placement(OverlayPlacement {
+            preferred_side: OverlaySide::Left,
+            align: OverlayAlign::Center,
+            ..OverlayPlacement::default()
+        })
+        .with_z_layer(OverlayZLayer::Interactive)
+        .with_dismiss_policy(OverlayDismissPolicy {
+            hover_bridge: true,
+            on_document_edit: true,
+            ..OverlayDismissPolicy::default()
+        }),
+        cx,
+    );
+}
+
 impl DocsViewerApp {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let assets = MemoryAssetProvider::new();
@@ -850,6 +906,7 @@ impl DocsViewerApp {
             let mut view = RichDocumentView::new(document, cx)
                 .with_asset_provider(assets)
                 .with_decoration_provider(RustSyntaxDecorationProvider);
+            view.set_hover_events_enabled(true);
             if let Err(error) = view.register_block_renderer(CalloutBlockRenderer, cx) {
                 eprintln!("docs_viewer: failed to register callout renderer: {error}");
             }
@@ -913,6 +970,22 @@ impl DocsViewerApp {
                     });
                     cx.notify();
                 }
+                RichDocumentEvent::HoverChanged { target } => {
+                    view.update(cx, |view, cx| show_block_grip(view, target, cx));
+                }
+                RichDocumentEvent::ContextMenuRequested { target, .. } => {
+                    this.status_message = if target.is_some() {
+                        "Context menu: document target".into()
+                    } else {
+                        "Context menu: canvas".into()
+                    };
+                    cx.notify();
+                }
+                RichDocumentEvent::FilesDropped { paths, .. } => {
+                    this.status_message = format!("Dropped {} file(s)", paths.len()).into();
+                    cx.notify();
+                }
+                RichDocumentEvent::ViewportChanged { .. } => cx.notify(),
                 RichDocumentEvent::CommandExecuted { .. } => {}
             },
         );
@@ -1280,6 +1353,7 @@ impl Render for DocsViewerApp {
                             view.set_policy(InteractionPolicy::viewer(), cx);
                             sync_selection_bubble_overlay(view, cx);
                         });
+                        cx.notify();
                     }),
                 ),
             )
@@ -1298,6 +1372,7 @@ impl Render for DocsViewerApp {
                             view.set_policy(InteractionPolicy::editable(), cx);
                             sync_selection_bubble_overlay(view, cx);
                         });
+                        cx.notify();
                     }),
                 ),
             )
@@ -1316,6 +1391,7 @@ impl Render for DocsViewerApp {
                             view.set_policy(InteractionPolicy::static_preview(), cx);
                             sync_selection_bubble_overlay(view, cx);
                         });
+                        cx.notify();
                     }),
                 ),
             )
