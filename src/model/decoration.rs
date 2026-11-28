@@ -1,9 +1,8 @@
 //! Ephemeral decoration contracts feeding paint Layers 2, 4, and 5 without mutating [`Document`].
 //!
-//! Consumers implement [`DecorationProvider`] and emit spans or point overlays through a checked
-//! [`DecorationWriter`] scoped to the current text-bearing leaf block. Invalid bounds, reversed
-//! ranges, and offsets that do not fall on UTF-8 character boundaries are rejected with
-//! [`DecorationError`] before paint.
+//! Consumers emit block chrome, inline spans, or point overlays through a checked
+//! [`DecorationWriter`] scoped to the current visible block. Text offsets require a text-bearing
+//! block and must be ordered, in bounds, and on UTF-8 character boundaries.
 //!
 //! Long-lived annotations should be stored as document positions or anchors and projected to
 //! current block-local byte offsets during [`DecorationProvider::collect_decorations`]. Consumers
@@ -213,23 +212,52 @@ impl OverlayDecoration {
     }
 }
 
-/// Aggregated validated transient decorations produced for one visible leaf block.
+/// Block-scoped ephemeral chrome emitted by a [`DecorationWriter`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BlockDecoration {
+    /// Layer 4 text shown when the block's text content is empty.
+    pub empty_placeholder: Option<String>,
+    /// Layer 1/2 background fill behind the whole block.
+    pub highlight: Option<RgbaColor>,
+    /// Layer 1/2 outline around the whole block.
+    pub outline: Option<RgbaColor>,
+    /// Passive left-gutter label, for example a code line number.
+    pub gutter_label: Option<String>,
+}
+
+/// Aggregated validated transient decorations produced for one visible block.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BlockDecorations {
     pub inline: Vec<InlineDecoration>,
     pub overlays: Vec<OverlayDecoration>,
+    pub block: Option<BlockDecoration>,
 }
 
 impl BlockDecorations {
-    /// Returns true when neither inline nor overlay decorations are present.
+    /// Returns true when neither inline, overlay, nor block decorations are present.
     pub fn is_empty(&self) -> bool {
-        self.inline.is_empty() && self.overlays.is_empty()
+        self.inline.is_empty() && self.overlays.is_empty() && self.block.is_none()
     }
 
     /// Appends all decorations from `other` into `self`.
     pub fn extend(&mut self, other: Self) {
         self.inline.extend(other.inline);
         self.overlays.extend(other.overlays);
+        if let Some(block) = other.block {
+            let current = self.block.get_or_insert_with(BlockDecoration::default);
+            if block.empty_placeholder.is_some() {
+                current.empty_placeholder = block.empty_placeholder;
+            }
+            if block.highlight.is_some() {
+                current.highlight = block.highlight;
+            }
+            if block.outline.is_some() {
+                current.outline = block.outline;
+            }
+            if block.gutter_label.is_some() {
+                current.gutter_label = block.gutter_label;
+            }
+        }
     }
 }
 
@@ -249,6 +277,34 @@ impl<'document> DecorationWriter<'document> {
                 .map(|content| content.text.as_str()),
             decorations: BlockDecorations::default(),
         }
+    }
+
+    /// Sets the placeholder for a text-bearing block if it is empty.
+    pub fn set_empty_placeholder(&mut self, text: impl Into<String>) {
+        if self.text == Some("") {
+            self.block_mut().empty_placeholder = Some(text.into());
+        }
+    }
+
+    /// Sets a block background highlight.
+    pub fn set_block_highlight(&mut self, color: RgbaColor) {
+        self.block_mut().highlight = Some(color);
+    }
+
+    /// Sets a block outline.
+    pub fn set_block_outline(&mut self, color: RgbaColor) {
+        self.block_mut().outline = Some(color);
+    }
+
+    /// Sets a passive gutter label.
+    pub fn set_gutter_label(&mut self, label: impl Into<String>) {
+        self.block_mut().gutter_label = Some(label.into());
+    }
+
+    fn block_mut(&mut self) -> &mut BlockDecoration {
+        self.decorations
+            .block
+            .get_or_insert_with(BlockDecoration::default)
     }
 
     fn validate_offset(&self, offset: BlockByteOffset) -> Result<usize, DecorationError> {
@@ -338,7 +394,7 @@ impl<'document> DecorationWriter<'document> {
     }
 }
 
-/// Read-only context supplied to a [`DecorationProvider`] for each visible text leaf block.
+/// Read-only context supplied to a [`DecorationProvider`] for each visible block.
 pub struct DecorationContext<'document> {
     pub document: &'document Document,
     pub block: &'document BlockNode,

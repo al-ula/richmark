@@ -244,6 +244,7 @@ pub(super) fn paint_block_chrome(
             language,
             frame_rect,
             copy_button_rect,
+            language_rect,
             ..
         } => {
             let frame_origin = to_window(block_x + frame_rect.x, block_y + frame_rect.y);
@@ -258,20 +259,49 @@ pub(super) fn paint_block_chrome(
                 theme.blocks.code_border,
                 BorderStyle::Solid,
             ));
-            if let Some(label) = language {
-                let label_origin = to_window(
-                    block_x + pt_to_px(10.0, zoom),
-                    block_y + pt_to_px(5.5, zoom),
+            let label = language
+                .as_deref()
+                .or(controls.code_language.then_some("Plain text"));
+            if let Some(label) = label
+                && language_rect.width > 0.0
+                && language_rect.height > 0.0
+            {
+                let origin = to_window(block_x + language_rect.x, block_y + language_rect.y);
+                let label_bounds = Bounds::new(
+                    origin,
+                    size(px(language_rect.width), px(language_rect.height)),
                 );
-                paint_small_label(
-                    label,
-                    label_origin,
-                    pt_to_px(8.5, zoom),
-                    theme.canvas.muted_text,
-                    &theme.ui.font_family,
-                    window,
-                    cx,
-                );
+                let foreground = if controls.code_language {
+                    let hovered = controls.hovered_code_language == Some(layout.id);
+                    let background = if hovered {
+                        theme.ui.control_hover_background
+                    } else {
+                        theme.ui.control_background
+                    };
+                    window.paint_quad(quad(
+                        label_bounds,
+                        Corners::all(px(pt_to_px(theme.ui.control_radius, zoom))),
+                        background,
+                        Edges::all(px(1.0)),
+                        theme.ui.control_border,
+                        BorderStyle::Solid,
+                    ));
+                    theme.ui.control_foreground
+                } else {
+                    theme.canvas.muted_text
+                };
+                let bounds = window.content_mask().bounds.intersect(&label_bounds);
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    paint_small_label(
+                        label,
+                        origin + point(px(pt_to_px(4.0, zoom)), px(pt_to_px(1.0, zoom))),
+                        pt_to_px(8.5, zoom),
+                        foreground,
+                        &theme.ui.font_family,
+                        window,
+                        cx,
+                    );
+                });
             }
             if !controls.code_copy {
                 return;
@@ -581,6 +611,56 @@ pub(super) fn paint_block_foreground(
         .get(&layout.id)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
+
+    if let BlockLayoutKind::CodeBlock {
+        line_number_gutter_px,
+        line_numbers,
+        content_origin,
+        paragraph,
+        ..
+    } = &layout.kind
+        && !line_numbers.is_empty()
+    {
+        let font_size = pt_to_px(9.0, zoom);
+        let origin = to_window(
+            block_x + content_origin.x - line_number_gutter_px,
+            block_y + content_origin.y,
+        );
+        let gutter = Bounds::new(
+            origin,
+            size(px(*line_number_gutter_px), px(paragraph.height)),
+        );
+        let bounds = window.content_mask().bounds.intersect(&gutter);
+        if bounds.size.width > px(0.0) && bounds.size.height > px(0.0) {
+            let min_y = f32::from(bounds.origin.y - origin.y);
+            let max_y = min_y + f32::from(bounds.size.height);
+            let start = line_numbers.partition_point(|&(index, _)| {
+                paragraph
+                    .lines
+                    .get(index)
+                    .is_some_and(|line| line.rect.bottom() < min_y)
+            });
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                for &(index, number) in &line_numbers[start..] {
+                    let Some(line) = paragraph.lines.get(index) else {
+                        break;
+                    };
+                    if line.rect.y > max_y {
+                        break;
+                    }
+                    paint_small_label(
+                        &number.to_string(),
+                        origin + point(px(0.0), px(line.rect.y)),
+                        font_size,
+                        theme.canvas.muted_text,
+                        &theme.ui.font_family,
+                        window,
+                        cx,
+                    );
+                }
+            });
+        }
+    }
 
     match &layout.kind {
         BlockLayoutKind::Paragraph(paragraph)

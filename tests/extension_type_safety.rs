@@ -1774,6 +1774,107 @@ fn verify_canvas_reorder_and_native_drop(cx: &mut App) {
     );
 }
 
+fn verify_reversible_input_rules(cx: &mut App) {
+    use gpui_rich::gpui::{InputRule, InputRuleContext, InputRuleFeature, InputRuleMatch};
+    use gpui_rich::model::{MoveDirection, MoveUnit};
+
+    struct ArrowRule;
+
+    impl InputRule for ArrowRule {
+        fn feature(&self) -> InputRuleFeature {
+            InputRuleFeature::Text
+        }
+
+        fn plan(&self, context: &InputRuleContext<'_>) -> Option<InputRuleMatch> {
+            if context.typed != ">" || !context.prefix().ends_with('-') {
+                return None;
+            }
+            let start = context.caret.offset - 1;
+            let block_id = context.block.id;
+            Some(
+                Transaction::new(vec![
+                    Step::DeleteRange {
+                        block_id,
+                        range: start..context.caret.offset,
+                    },
+                    Step::InsertText {
+                        block_id,
+                        offset: start,
+                        text: "→".into(),
+                        style: None,
+                    },
+                ])
+                .with_selections(None, Some(context.caret_at(start + "→".len())))
+                .into(),
+            )
+        }
+    }
+
+    let backspace = RichCommand::Delete {
+        direction: MoveDirection::Backward,
+        unit: MoveUnit::Grapheme,
+    };
+    for (prefix, typed, converted, literal, bold) in [
+        ("**é*", "*", "é", "**é**", true),
+        ("é-", ">", "é→", "é->", false),
+    ] {
+        let mut document = Document::new();
+        let id = document.add_paragraph(InlineContent::plain(prefix), BlockStyle::default());
+        let position = document.doc_pos_for_block(id, prefix.len()).unwrap();
+        let mut policy = InteractionPolicy::editable();
+        policy.editing.input_rules = true;
+        policy.editing.formatting.lists = false;
+        let view = cx.new(|cx| {
+            let mut view = RichDocumentView::new(document, cx).with_policy(policy);
+            view.selection = Some(DocumentSelection::caret(position, Affinity::Downstream));
+            view.register_markdown_input_rules();
+            view.register_input_rule(ArrowRule);
+            view
+        });
+        view.update(cx, |view, cx| {
+            let inline = |document: &Document| {
+                document
+                    .find_block(id)
+                    .unwrap()
+                    .kind
+                    .inline_content()
+                    .unwrap()
+                    .clone()
+            };
+            assert_eq!(
+                view.dispatch_command(RichCommand::InsertText(typed.into()), cx),
+                CommandOutcome::Executed
+            );
+            let formatted = inline(&view.document);
+            assert_eq!(formatted.text, converted);
+            if bold {
+                assert_eq!(
+                    formatted.style_at_caret("é".len()).weight,
+                    Some(gpui_rich::model::FontWeight::BOLD)
+                );
+            }
+            assert_eq!(
+                view.dispatch_command(backspace.clone(), cx),
+                CommandOutcome::Executed
+            );
+            let restored = inline(&view.document);
+            assert_eq!(restored.text, literal);
+            assert_eq!(restored.style_at_caret(literal.len()).weight, None);
+            assert_eq!(
+                view.selection,
+                view.document
+                    .doc_pos_for_block(id, literal.len())
+                    .map(|pos| DocumentSelection::caret(pos, Affinity::Downstream))
+            );
+            assert_eq!(
+                view.dispatch_command(backspace.clone(), cx),
+                CommandOutcome::Executed
+            );
+            assert_eq!(inline(&view.document).text, prefix);
+        });
+    }
+}
+
 #[test]
 fn gpui_extension_type_safety_end_to_end() {
     let app = gpui_kit::platform::headless();
@@ -1793,6 +1894,7 @@ fn gpui_extension_type_safety_end_to_end() {
             verify_source_preserving_editing(cx);
             verify_phase4_table_tab_smart_chip_and_policy_middleware(cx);
             verify_canvas_reorder_and_native_drop(cx);
+            verify_reversible_input_rules(cx);
         }));
         if let Err(payload) = sync_result {
             let message = payload

@@ -295,6 +295,8 @@ pub enum RichDocumentEvent {
     },
     /// A code block's contents were copied via its built-in Copy button or [`RichCommand::CopyCodeBlock`].
     CodeBlockCopied { block_id: BlockId },
+    /// The language label was activated. The host owns any language picker.
+    CodeBlockLanguageRequested { block_id: BlockId },
     /// The active selection or caret changed.
     SelectionChanged {
         selection: Option<Box<DocumentSelection>>,

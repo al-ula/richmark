@@ -1537,6 +1537,25 @@ fn extension_command_wire_rejection_checked_decorations_and_ambiguous_codecs() {
         writer.push_ghost_text(BlockByteOffset(99), Affinity::Downstream, "x", None),
         Err(DecorationError::OutOfBounds { offset: 99, len: 3 })
     );
+    writer.set_empty_placeholder("not for non-empty text");
+    assert!(writer.finish().block.is_none());
+    let empty = BlockNode::new(
+        BlockId(2),
+        BlockKind::paragraph(InlineContent::empty()),
+        BlockStyle::default(),
+    );
+    let mut writer = DecorationWriter::new(&empty);
+    writer.set_empty_placeholder("Write here");
+    writer.set_block_outline(RgbaColor::LINK);
+    let mut decorations = writer.finish();
+    let mut writer = DecorationWriter::new(&empty);
+    writer.set_block_highlight(RgbaColor::INLINE_CODE_BG);
+    decorations.extend(writer.finish());
+    let chrome = decorations.block.expect("empty block chrome");
+    assert_eq!(chrome.empty_placeholder.as_deref(), Some("Write here"));
+    assert_eq!(chrome.outline, Some(RgbaColor::LINK));
+    assert_eq!(chrome.highlight, Some(RgbaColor::INLINE_CODE_BG));
+    let mut writer = DecorationWriter::new(&block);
     writer
         .push_inline(
             BlockByteRange::new(BlockByteOffset(1), BlockByteOffset(3)),

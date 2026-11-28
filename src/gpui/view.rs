@@ -70,6 +70,8 @@ use input::{
     table_cell_of,
 };
 pub use queries::*;
+pub(crate) use structure::is_escaped;
+pub use structure::{InputRule, InputRuleContext, InputRuleFeature, InputRuleMatch};
 
 const CARET_BLINK_PAUSE_DELAY: Duration = Duration::from_millis(500);
 const CARET_SCROLL_MARGIN_PX: f32 = 28.0;
@@ -134,6 +136,7 @@ pub struct RichDocumentView {
     pub(crate) extension_diagnostics: Vec<ExtensionDiagnostic>,
     pub(crate) navigation: navigation::NavigationState,
     pub(crate) pending_reveal: Option<DocPos>,
+    input_rules: Vec<Box<dyn InputRule>>,
     pending_input_rule_undo: Option<structure::InputRuleUndo>,
     pub(crate) font_resolver: Option<Box<FontResolver>>,
     pub(crate) decoration_providers: Vec<(DecorationProviderId, Box<dyn DecorationProvider>)>,
@@ -143,6 +146,8 @@ pub struct RichDocumentView {
     canvas_hover_position: Option<GpuiPoint<Pixels>>,
     last_reported_viewport: (f32, f32, f32),
     canvas_drag: Option<canvas_drag::CanvasDrag>,
+    pub(crate) hovered_link: bool,
+    pub(crate) hovered_code_language: Option<BlockId>,
     canvas_drag_scroll_pending: bool,
     external_drag_position: Option<GpuiPoint<Pixels>>,
     pub(crate) hovered_pointer: bool,
@@ -209,6 +214,7 @@ impl RichDocumentView {
             extension_diagnostics: Vec::new(),
             navigation: navigation::NavigationState::default(),
             pending_reveal: None,
+            input_rules: Vec::new(),
             pending_input_rule_undo: None,
             font_resolver: None,
             decoration_providers: Vec::new(),
@@ -220,6 +226,8 @@ impl RichDocumentView {
             canvas_drag: None,
             canvas_drag_scroll_pending: false,
             external_drag_position: None,
+            hovered_link: false,
+            hovered_code_language: None,
             hovered_pointer: false,
             caret_visible: true,
             last_ime_anchor: None,
@@ -1115,11 +1123,41 @@ impl RichDocumentView {
     }
 
     fn apply_zoom(&mut self, target_zoom: f32, cx: &mut Context<Self>) -> CommandOutcome {
+        self.apply_zoom_at(target_zoom, None, cx)
+    }
+
+    fn apply_zoom_at(
+        &mut self,
+        target_zoom: f32,
+        viewport_point: Option<Point>,
+        cx: &mut Context<Self>,
+    ) -> CommandOutcome {
+        if !target_zoom.is_finite() {
+            return CommandOutcome::NoOp;
+        }
         let clamped = target_zoom.clamp(0.5, 2.0);
         if (clamped - self.zoom).abs() < 0.001 {
             return CommandOutcome::NoOp;
         }
-        let anchor = self.flow.capture_anchor(self.scroll_y);
+        let ratio = clamped / self.zoom;
+        let point = viewport_point.filter(|point| point.x.is_finite() && point.y.is_finite());
+        let anchor = self
+            .flow
+            .capture_anchor(self.scroll_y + point.map_or(0.0, |point| point.y))
+            .map(|mut anchor| {
+                if let Some(point) = point {
+                    anchor.local_y_offset = anchor.local_y_offset * ratio - point.y;
+                }
+                anchor
+            });
+        if let Some(point) = point {
+            let width = self.last_viewport_bounds.size.width.into();
+            let layout = &self.document.config;
+            let before = resolve_horizontal_metrics(width, layout, self.zoom);
+            let after = resolve_horizontal_metrics(width, layout, clamped);
+            self.scroll_x =
+                after.column_x + (self.scroll_x + point.x - before.column_x) * ratio - point.x;
+        }
         self.zoom = clamped;
         self.resync_layout_with_anchor(anchor);
         cx.notify();
@@ -1771,6 +1809,12 @@ impl Render for RichDocumentView {
                 this.handle_page_scroll_action(false, cx);
             }))
             .on_scroll(cx.listener(Self::handle_scroll_wheel))
+            .on_pinch(cx.listener(Self::handle_pinch))
+            .on_modifiers_changed(cx.listener(|this, _, _, cx| {
+                if this.hovered_link && this.policy.editing.enabled {
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::handle_context_menu))
             .on_mouse_move(cx.listener(Self::handle_mouse_move))

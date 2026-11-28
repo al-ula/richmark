@@ -25,7 +25,23 @@ use gpui_kit::{
 use std::ops::Range;
 use std::rc::Rc;
 
-const MAX_VISIBLE_ROWS: usize = 7;
+const DEFAULT_VISIBLE_ROWS: usize = 7;
+
+/// Sizing options for the built-in completion menu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CompletionMenuConfig {
+    pub visible_rows: usize,
+    pub width: f32,
+}
+
+impl Default for CompletionMenuConfig {
+    fn default() -> Self {
+        Self {
+            visible_rows: DEFAULT_VISIBLE_ROWS,
+            width: 296.0,
+        }
+    }
+}
 
 /// Identifier returned when registering a [`CompletionProvider`] on [`RichDocumentView`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -229,6 +245,8 @@ impl CompletionAccept {
 pub struct CompletionItem {
     pub id: SharedStr,
     pub label: String,
+    /// Additional searchable aliases matched alongside `label`.
+    pub keywords: Vec<String>,
     pub subtitle: Option<String>,
     pub badge: Option<String>,
     pub category: Option<String>,
@@ -255,6 +273,7 @@ impl CompletionItem {
         Self {
             id: id.into(),
             label: label.into(),
+            keywords: Vec::new(),
             subtitle: None,
             badge: None,
             category: None,
@@ -276,6 +295,16 @@ impl CompletionItem {
     /// Sets the right-aligned badge or shortcut pill.
     pub fn with_badge(mut self, badge: impl Into<String>) -> Self {
         self.badge = Some(badge.into());
+        self
+    }
+
+    /// Adds searchable aliases for standard completion matching.
+    pub fn with_keywords<I, S>(mut self, keywords: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.keywords = keywords.into_iter().map(Into::into).collect();
         self
     }
 
@@ -404,6 +433,8 @@ pub struct CompletionMenuSnapshot<'menu> {
     pub user_navigated: bool,
     pub items: &'menu [ResolvedCompletionItem],
     pub selected_index: usize,
+    pub scroll_offset: usize,
+    pub visible_rows: usize,
 }
 
 /// Optional host callback overriding the default `RichTheme` completion menu UI.
@@ -467,6 +498,23 @@ pub fn fuzzy_match_label(query: &str, label: &str) -> Option<(i32, Vec<usize>)> 
 
     let length_penalty = (label_chars.len().saturating_sub(query_chars.len())).min(40) as i32;
     Some((score - length_penalty, matched))
+}
+/// Matches a completion item against its label and aliases, returning the strongest match.
+pub fn fuzzy_match_completion_item(
+    query: &str,
+    item: &CompletionItem,
+) -> Option<(i32, Vec<usize>)> {
+    let mut best = fuzzy_match_label(query, &item.label);
+    for keyword in &item.keywords {
+        if let Some((score, _)) = fuzzy_match_label(query, keyword)
+            && best
+                .as_ref()
+                .is_none_or(|(best_score, _)| score > *best_score)
+        {
+            best = Some((score, Vec::new()));
+        }
+    }
+    best
 }
 
 /// Derives an inline ghost-text completion suffix when `completion` starts with `query`
@@ -642,6 +690,8 @@ pub(crate) struct ActiveCompletionSession {
     pub merged_items: Vec<ResolvedCompletionItem>,
     pub selected_index: usize,
     pub scroll_offset: usize,
+    pub visible_rows: usize,
+    pub menu_width: f32,
 }
 
 impl ActiveCompletionSession {
@@ -720,16 +770,16 @@ impl ActiveCompletionSession {
 
     pub(crate) fn ensure_selected_in_window(&mut self) {
         let len = self.merged_items.len();
-        if len <= MAX_VISIBLE_ROWS {
+        if len <= self.visible_rows {
             self.scroll_offset = 0;
             return;
         }
         if self.selected_index < self.scroll_offset {
             self.scroll_offset = self.selected_index;
-        } else if self.selected_index >= self.scroll_offset + MAX_VISIBLE_ROWS {
-            self.scroll_offset = self.selected_index + 1 - MAX_VISIBLE_ROWS;
+        } else if self.selected_index >= self.scroll_offset + self.visible_rows {
+            self.scroll_offset = self.selected_index + 1 - self.visible_rows;
         }
-        let max_scroll = len.saturating_sub(MAX_VISIBLE_ROWS);
+        let max_scroll = len.saturating_sub(self.visible_rows);
         self.scroll_offset = self.scroll_offset.min(max_scroll);
     }
 
@@ -771,6 +821,7 @@ pub(crate) struct CompletionManager {
     pub providers: Vec<RegisteredCompletionProvider>,
     pub active_session: Option<ActiveCompletionSession>,
     pub custom_renderer: Option<CompletionMenuRenderer>,
+    pub menu_config: CompletionMenuConfig,
     pub suppress_retrigger: bool,
     next_provider_id: u64,
     next_session_id: u64,
@@ -867,6 +918,8 @@ pub(crate) fn build_completion_overlay_spec(
                     user_navigated: session.user_navigated,
                     items: &session.merged_items,
                     selected_index: session.selected_index,
+                    scroll_offset: session.scroll_offset,
+                    visible_rows: session.visible_rows,
                 };
                 return renderer(&snapshot, context, window, cx);
             }
@@ -946,7 +999,7 @@ fn build_default_completion_menu(
     view: Entity<RichDocumentView>,
     window: &Window,
 ) -> AnyElement {
-    let menu_width = px(296.0);
+    let menu_width = px(session.menu_width).min(window.viewport_size().width.max(px(1.0)));
     let shadow = theme.ui.popover_shadow.clone();
 
     let header_status = if session.is_loading() {
@@ -998,7 +1051,8 @@ fn build_default_completion_menu(
         );
     } else {
         let start = session.scroll_offset.min(session.merged_items.len());
-        let end = (start + MAX_VISIBLE_ROWS).min(session.merged_items.len());
+        let end = (start + session.visible_rows).min(session.merged_items.len());
+        let mut previous_category: Option<&str> = None;
         for (absolute_index, entry) in session
             .merged_items
             .iter()
@@ -1006,6 +1060,21 @@ fn build_default_completion_menu(
             .take(end)
             .skip(start)
         {
+            let category = entry.item.category.as_deref();
+            if category != previous_category {
+                if let Some(category) = category {
+                    list = list.child(
+                        div()
+                            .px(px(8.0))
+                            .pt(px(5.0))
+                            .pb(px(2.0))
+                            .text_size(px(10.0))
+                            .text_color(theme.canvas.muted_text)
+                            .child(category.to_owned()),
+                    );
+                }
+                previous_category = category;
+            }
             let is_selected = absolute_index == session.selected_index;
             let row_bg = if is_selected {
                 theme.ui.item_selected_background
@@ -1201,6 +1270,36 @@ impl RichDocumentView {
         self.completion.unregister_provider_by_key(key)
     }
 
+    /// Configures sizing for the built-in completion menu.
+    pub fn set_completion_menu_config(
+        &mut self,
+        config: CompletionMenuConfig,
+        cx: &mut Context<Self>,
+    ) {
+        self.completion.menu_config = CompletionMenuConfig {
+            visible_rows: config.visible_rows.clamp(1, isize::MAX as usize),
+            width: if config.width.is_finite() {
+                config.width.max(1.0)
+            } else {
+                CompletionMenuConfig::default().width
+            },
+        };
+        if let Some(session) = self.completion.active_session.as_mut() {
+            session.visible_rows = self.completion.menu_config.visible_rows;
+            session.menu_width = self.completion.menu_config.width;
+            session.ensure_selected_in_window();
+        }
+        if let Some(session) = &self.completion.active_session
+            && let Some(anchor_pos) = self
+                .document
+                .doc_pos_for_block(session.block_id, session.trigger_start)
+        {
+            let spec =
+                build_completion_overlay_spec(anchor_pos, self.completion.custom_renderer.clone());
+            self.set_overlay(spec, cx);
+        }
+    }
+
     /// Installs or clears a custom renderer overriding the default `RichTheme` completion menu UI.
     pub fn set_completion_menu_renderer(
         &mut self,
@@ -1345,12 +1444,12 @@ impl RichDocumentView {
                 OverlayKeyResult::Handled
             }
             OverlayKeyAction::PageUp => {
-                session.move_selection(-(MAX_VISIBLE_ROWS as isize));
+                session.move_selection(-(session.visible_rows as isize));
                 cx.notify();
                 OverlayKeyResult::Handled
             }
             OverlayKeyAction::PageDown => {
-                session.move_selection(MAX_VISIBLE_ROWS as isize);
+                session.move_selection(session.visible_rows as isize);
                 cx.notify();
                 OverlayKeyResult::Handled
             }
@@ -1816,6 +1915,8 @@ impl RichDocumentView {
             merged_items: Vec::new(),
             selected_index: 0,
             scroll_offset: 0,
+            visible_rows: self.completion.menu_config.visible_rows.max(1),
+            menu_width: self.completion.menu_config.width.max(1.0),
         };
         session.rebuild_merged_preserving_selection(preserve_key);
 
@@ -1928,6 +2029,8 @@ mod tests {
             merged_items: Vec::new(),
             selected_index: 0,
             scroll_offset: 0,
+            visible_rows: DEFAULT_VISIBLE_ROWS,
+            menu_width: CompletionMenuConfig::default().width,
         };
         session.rebuild_merged_preserving_selection(None);
         assert_eq!(
@@ -2003,5 +2106,17 @@ mod tests {
         assert!(prefix.is_some());
         assert!(subseq.is_some());
         assert!(prefix.map(|(score, _)| score) > subseq.map(|(score, _)| score));
+    }
+
+    #[test]
+    fn completion_keywords_match_without_highlighting_unrelated_label_indices() {
+        let item = CompletionItem::new(
+            "diagram",
+            "Mermaid Diagram",
+            CompletionAccept::replace_text(""),
+        )
+        .with_keywords(["flowchart"]);
+        let matched = fuzzy_match_completion_item("flow", &item);
+        assert!(matched.is_some_and(|(score, indices)| score > 0 && indices.is_empty()));
     }
 }

@@ -898,6 +898,12 @@ fn show_block_grip(
     );
 }
 
+fn editable_policy() -> InteractionPolicy {
+    let mut policy = InteractionPolicy::editable();
+    policy.editing.input_rules = true;
+    policy
+}
+
 impl DocsViewerApp {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let assets = MemoryAssetProvider::new();
@@ -905,7 +911,12 @@ impl DocsViewerApp {
         let document_view = cx.new(|cx| {
             let mut view = RichDocumentView::new(document, cx)
                 .with_asset_provider(assets)
-                .with_decoration_provider(RustSyntaxDecorationProvider);
+                .with_decoration_provider(RustSyntaxDecorationProvider)
+                .with_chrome_metrics(gpui_rich::layout::BlockChromeMetrics {
+                    code_line_number_gutter_pt: 28.0,
+                    ..Default::default()
+                });
+            view.register_markdown_input_rules();
             view.set_hover_events_enabled(true);
             if let Err(error) = view.register_block_renderer(CalloutBlockRenderer, cx) {
                 eprintln!("docs_viewer: failed to register callout renderer: {error}");
@@ -953,6 +964,10 @@ impl DocsViewerApp {
                 }
                 RichDocumentEvent::CodeBlockCopied { .. } => {
                     this.status_message = SharedString::from("Code block copied");
+                    cx.notify();
+                }
+                RichDocumentEvent::CodeBlockLanguageRequested { .. } => {
+                    this.status_message = SharedString::from("Code language requested");
                     cx.notify();
                 }
                 RichDocumentEvent::DocumentMutated { change_set } => {
@@ -1155,7 +1170,7 @@ impl Render for DocsViewerApp {
                                     Some(Box::new(SourceDemoPresentation)),
                                     cx,
                                 );
-                                view.set_policy(InteractionPolicy::editable(), cx);
+                                view.set_policy(editable_policy(), cx);
                             }
                         });
                         cx.notify();
@@ -1361,7 +1376,7 @@ impl Render for DocsViewerApp {
                 Self::toolbar_button(
                     "policy-editable",
                     "Editable",
-                    policy == InteractionPolicy::editable(),
+                    policy == editable_policy(),
                     dark,
                 )
                 .on_mouse_down(
@@ -1369,7 +1384,7 @@ impl Render for DocsViewerApp {
                     cx.listener(|this, _event, _window, cx| {
                         this.status_message = SharedString::from("Editable");
                         this.document_view.update(cx, |view, cx| {
-                            view.set_policy(InteractionPolicy::editable(), cx);
+                            view.set_policy(editable_policy(), cx);
                             sync_selection_bubble_overlay(view, cx);
                         });
                         cx.notify();

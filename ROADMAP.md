@@ -15,7 +15,7 @@ This roadmap tracks upcoming library-boundary improvements to `gpui-rich`, conti
 | :--- | :--- | :--- | :--- | :--- |
 | **Phase 4** | Completed | Command Consistency, Table Primitives & Pure-Rust Ergonomics | `src/model/{command,navigation,transaction,edit/table}.rs`, `src/gpui/view/table.rs`, `src/gpui/extension.rs` | `cargo test --no-default-features -j 4`, clippy, `docs_viewer` manual/WASM checks |
 | **Phase 5** | Completed | Spatial Queries, 4-Sided Overlays & Canvas Pointer/Drag Platform | `src/layout/flow.rs`, `src/gpui/{overlay,element}.rs`, `src/gpui/view/{queries,actions,canvas_drag,input}.rs` | Layout/overlay tests, GPUI pointer and native drop integration, headless `docs_viewer_web` |
-| **Phase 6** | Planned | Pluggable Input Rules, Block Decorations & Platform Polish | `src/model/decoration.rs`, `src/gpui/{completion,element}.rs`, `src/gpui/view/{structure,input}.rs` | Pure-Rust decoration & rule tests, `cargo check --all-targets --features gpui-fast -j 4`, browser check |
+| **Phase 6** | Completed | Pluggable Input Rules, Block Decorations & Platform Polish | `src/model/decoration.rs`, `src/gpui/{completion,element}.rs`, `src/gpui/view/{structure,input}.rs` | Targeted pure-Rust and GPUI tests, clippy, `gpui-fast` check, headless `docs_viewer_web` |
 | **Phase 7** | Planned | `gpui-kit` Theme & Component Consistency | `src/gpui/{theme,view,shaper,completion,emoji,mermaid,equation}.rs`, `src/gpui/view/components.rs`, `src/gpui/element/paint.rs`, `src/gpui/{mermaid,equation}/editor.rs` | `cargo test --no-default-features -j 4`, clippy, `docs_viewer` theme & component checks |
 
 ---
@@ -89,7 +89,7 @@ Native `ExternalPaths` delivery is tested through GPUI's file-drop events. The W
 
 ---
 
-## Phase 6: Pluggable Input Rules, Block Decorations & Platform Polish
+## Phase 6: Pluggable Input Rules, Block Decorations & Platform Polish (Completed)
 
 Replace hardcoded authoring rules with composable seams, extend ephemeral decorations to block level, polish Layer B completion metadata, and add native platform input and accessibility integration.
 
@@ -123,7 +123,9 @@ Replace hardcoded authoring rules with composable seams, extend ephemeral decora
 
 * Core `structure.rs` contains zero hardcoded equation extension imports; custom host input rules support immediate Backspace revert identically to built-in list rules.
 * Block decorations and empty-block placeholders never mutate `Document` or `History`, and stay pure Rust in `src/model/decoration.rs`.
-* `cargo fmt --all -- --check`, `cargo test --no-default-features -j 4`, `cargo clippy --no-default-features --all-targets -j 4 -- -D warnings`, `cargo clippy --all-targets -j 4 -- -D warnings`, and `cargo check --all-targets --features gpui-fast -j 4` all pass.
+* Formatting checks, pure-Rust layout and model invariant tests, GPUI unit and integration tests, both clippy configurations, and the `gpui-fast` all-targets check pass.
+
+Headless Chromium exercised Markdown conversion and immediate Backspace, Ctrl-link cursor feedback, `/math` alias matching and its category header, source line numbers, and the code language-request event. Native trackpad input and OS assistive-technology delivery depend on the GPUI backend; this pass did not exercise physical gestures or a screen reader.
 
 ---
 

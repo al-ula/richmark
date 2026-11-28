@@ -110,14 +110,15 @@ impl RichDocumentView {
             return rejection;
         }
 
-        if !matches!(
-            current_command,
-            RichCommand::InsertText(_)
-                | RichCommand::Delete {
+        if source != CommandSource::User
+            || !matches!(
+                current_command,
+                RichCommand::Delete {
                     direction: MoveDirection::Backward,
                     unit: MoveUnit::Grapheme
                 }
-        ) {
+            )
+        {
             self.pending_input_rule_undo = None;
         }
         let outcome = self.execute_command(&current_command, source, cx);
@@ -181,6 +182,16 @@ impl RichDocumentView {
         history_group: Option<HistoryMergeGroup>,
         cx: &mut Context<Self>,
     ) -> ChangeSet {
+        self.apply_transaction_inner(transaction, history_group, None, cx)
+    }
+
+    pub(super) fn apply_transaction_inner(
+        &mut self,
+        transaction: Transaction,
+        history_group: Option<HistoryMergeGroup>,
+        capture_inverse: Option<&mut Transaction>,
+        cx: &mut Context<Self>,
+    ) -> ChangeSet {
         if self.source.is_some() {
             return ChangeSet::default();
         }
@@ -197,6 +208,10 @@ impl RichDocumentView {
             return applied.change_set;
         }
 
+        self.pending_input_rule_undo = None;
+        if let Some(inverse) = capture_inverse {
+            *inverse = applied.inverse.clone();
+        }
         if let Some(group) = history_group {
             self.history.push_inverse_grouped(applied.inverse, group);
         }
@@ -260,6 +275,15 @@ impl RichDocumentView {
             }
             RichCommand::SetZoom(target_zoom) => self.apply_zoom(*target_zoom, cx),
             RichCommand::AdjustZoom(delta) => self.apply_zoom(self.zoom + *delta, cx),
+            RichCommand::AdjustZoomAt {
+                delta,
+                viewport_x,
+                viewport_y,
+            } => self.apply_zoom_at(
+                self.zoom + *delta,
+                Some(Point::new(*viewport_x, *viewport_y)),
+                cx,
+            ),
             RichCommand::ResetZoom => self.apply_zoom(1.0, cx),
             RichCommand::ScrollBy { delta_x, delta_y } => {
                 let viewport_width: f32 = self.last_viewport_bounds.size.width.into();
@@ -374,6 +398,19 @@ impl RichDocumentView {
                 CommandOutcome::Executed
             }
             RichCommand::CopyCodeBlock(block_id) => self.execute_copy_code_block(*block_id, cx),
+            RichCommand::ActivateCodeBlockLanguage { block_id } => {
+                if !self
+                    .document
+                    .find_block(*block_id)
+                    .is_some_and(|block| block.kind.code_block_data().is_some())
+                {
+                    return CommandOutcome::NoOp;
+                }
+                cx.emit(RichDocumentEvent::CodeBlockLanguageRequested {
+                    block_id: *block_id,
+                });
+                CommandOutcome::Executed
+            }
             RichCommand::OpenLink(href) => {
                 if href.is_empty() {
                     return CommandOutcome::NoOp;
@@ -436,10 +473,7 @@ impl RichDocumentView {
                 CommandOutcome::Executed
             }
             RichCommand::InsertText(text) => {
-                if source == CommandSource::User
-                    && self.policy.can_apply_input_rules()
-                    && self.try_apply_input_rule(text, cx)
-                {
+                if source == CommandSource::User && self.try_apply_input_rule(text, cx) {
                     CommandOutcome::Executed
                 } else {
                     self.execute_insert_text_inner(text, cx)

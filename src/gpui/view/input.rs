@@ -84,6 +84,33 @@ impl RichDocumentView {
         self.dispatch_command(RichCommand::ScrollBy { delta_x, delta_y }, cx);
     }
 
+    pub(super) fn handle_pinch(
+        &mut self,
+        event: &gpui_kit::PinchEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.last_viewport_bounds.contains(&event.position) || event.delta == 0.0 {
+            return;
+        }
+        self.dismiss_overlays_where(|spec| spec.dismiss.on_scroll, cx);
+        let local = event.position - self.last_viewport_bounds.origin;
+        self.dispatch_command(
+            RichCommand::AdjustZoomAt {
+                delta: self.zoom * event.delta,
+                viewport_x: local.x.into(),
+                viewport_y: local.y.into(),
+            },
+            cx,
+        );
+        cx.stop_propagation();
+    }
+
+    pub(crate) fn can_follow_link(&self, modifiers: gpui_kit::Modifiers) -> bool {
+        self.policy.can_open_links()
+            && (!self.policy.editing.enabled || modifiers.platform || modifiers.control)
+    }
+
     pub(super) fn handle_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -206,6 +233,14 @@ impl RichDocumentView {
             self.dispatch_command(RichCommand::CopyCodeBlock(code_block_id), cx);
             return;
         }
+        if self.policy.can_format_blocks()
+            && let Some(block_id) = hit.code_block_language
+        {
+            self.active_chip_popover = None;
+            self.selected_image = None;
+            self.dispatch_command(RichCommand::ActivateCodeBlockLanguage { block_id }, cx);
+            return;
+        }
 
         // Inspect clicked inline atomic objects (images for resize handles, smart chips for popovers).
         let clicked_object = hit.hit.inline_object.and_then(|object_id| {
@@ -265,7 +300,7 @@ impl RichDocumentView {
             }
         }
 
-        self.pending_link = if self.policy.can_open_links() {
+        self.pending_link = if self.can_follow_link(event.modifiers) {
             hit.hit.link.map(|link| link.href)
         } else {
             None
@@ -444,16 +479,22 @@ impl RichDocumentView {
                 (self.policy.can_collapse_headings() && result.toggled_heading.is_some())
                     || (self.policy.can_toggle_checklists() && result.toggled_checklist.is_some())
                     || (self.policy.can_copy_code() && result.code_block_copy.is_some())
-                    || (self.policy.can_open_links() && result.hit.link.is_some())
+                    || (self.policy.can_format_blocks() && result.code_block_language.is_some())
             }) || hovered_chip;
+            let hovered_link = hit.as_ref().is_some_and(|result| result.hit.link.is_some());
+            let hovered_code_language = hit.as_ref().and_then(|result| result.code_block_language);
 
             let hover_changed = next_image_handle != self.hovered_image_handle
                 || next_divider != self.hovered_column_divider
-                || pointer != self.hovered_pointer;
+                || pointer != self.hovered_pointer
+                || hovered_link != self.hovered_link
+                || hovered_code_language != self.hovered_code_language;
             if hover_changed {
                 self.hovered_image_handle = next_image_handle;
                 self.hovered_column_divider = next_divider;
                 self.hovered_pointer = pointer;
+                self.hovered_link = hovered_link;
+                self.hovered_code_language = hovered_code_language;
                 cx.notify();
             }
             return;

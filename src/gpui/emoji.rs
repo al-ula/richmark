@@ -911,6 +911,7 @@ impl CompletionProvider for EmojiSlashCompletionProvider {
             CompletionAccept::command(RichCommand::extension(OpenEmojiPicker)),
         )
         .with_icon("😀")
+        .with_keywords(["smiley"])
         .with_subtitle("Browse and insert any Unicode UTF-8 emoji")
         .with_badge("emoji")
         .with_category("Insert")
@@ -1024,6 +1025,13 @@ impl CompletionProvider for EmojiColonCompletionProvider {
                         CompletionAccept::replace_text(entry.glyph.to_string()),
                     )
                     .with_icon(entry.glyph.clone())
+                    .with_keywords(
+                        entry
+                            .aliases
+                            .iter()
+                            .map(|alias| alias.to_string())
+                            .chain(std::iter::once(entry.name.to_string())),
+                    )
                     .with_subtitle(entry.name.to_string())
                     .with_badge(entry.category.label())
                     .with_match(score, match_indices),

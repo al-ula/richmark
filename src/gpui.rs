@@ -24,10 +24,11 @@ pub use asset::{
 };
 pub use completion::{
     CompletionAccept, CompletionAcceptContext, CompletionAcceptKeys, CompletionBlockScope,
-    CompletionDetail, CompletionItem, CompletionMenuRenderer, CompletionMenuSnapshot,
-    CompletionProvider, CompletionProviderId, CompletionQueryContext, CompletionQueryResult,
-    CompletionSessionId, CompletionTrigger, CompletionTriggerKind, PrefixBoundary,
-    ResolvedCompletionItem, fuzzy_match_label, inline_preview_suffix,
+    CompletionDetail, CompletionItem, CompletionMenuConfig, CompletionMenuRenderer,
+    CompletionMenuSnapshot, CompletionProvider, CompletionProviderId, CompletionQueryContext,
+    CompletionQueryResult, CompletionSessionId, CompletionTrigger, CompletionTriggerKind,
+    PrefixBoundary, ResolvedCompletionItem, fuzzy_match_completion_item, fuzzy_match_label,
+    inline_preview_suffix,
 };
 pub use element::RichDocumentElement;
 pub use emoji::{
@@ -83,3 +84,4 @@ pub use view::{
     BlockBounds, CanvasDragSource, CurrentHoverTarget, HitTarget, HitTargetKind, HitTestPoint,
     HoverTarget, TableBoundaryKind, TableGeometry, TableViewportGeometry,
 };
+pub use view::{InputRule, InputRuleContext, InputRuleFeature, InputRuleMatch};

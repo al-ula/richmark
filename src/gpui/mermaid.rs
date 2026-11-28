@@ -389,6 +389,7 @@ impl CompletionProvider for MermaidSlashCompletionProvider {
                 InsertMermaidDiagram::new(DEFAULT_DIAGRAM),
             )),
         )
+        .with_keywords(["flowchart"])
         .with_subtitle("Insert an interactive Mermaid diagram")
         .with_badge("diagram")
         .with_category("Media")

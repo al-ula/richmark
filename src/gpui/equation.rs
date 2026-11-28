@@ -8,7 +8,7 @@ mod editor;
 use self::editor::{EquationBlockSourceEditor, InlineEquationPopoverEditor};
 use crate::gpui::completion::{
     CompletionAccept, CompletionBlockScope, CompletionDetail, CompletionItem, CompletionProvider,
-    CompletionQueryContext, CompletionQueryResult, CompletionTrigger, fuzzy_match_label,
+    CompletionQueryContext, CompletionQueryResult, CompletionTrigger, fuzzy_match_completion_item,
 };
 use crate::gpui::extension::{
     BlockRenderContext, BlockRenderer, CustomRenderOutput, ExtensionPlugin,
@@ -19,7 +19,10 @@ use crate::gpui::overlay::{
     OverlayAnchor, OverlayDismissPolicy, OverlayId, OverlayPlacement, OverlaySpec, OverlayZLayer,
 };
 use crate::gpui::theme::RichTheme;
-use crate::gpui::view::{RichDocumentEvent, RichDocumentView};
+use crate::gpui::view::{
+    InputRule, InputRuleContext, InputRuleFeature, InputRuleMatch, RichDocumentEvent,
+    RichDocumentView, is_escaped,
+};
 use crate::layout::{InlineBoxMetrics, Size, pt_to_px};
 use crate::model::{
     BlockId, BlockKind, BlockNode, BlockStyle, CloseInlineEquationEditor, CommandOutcome,
@@ -27,9 +30,9 @@ use crate::model::{
     EquationBlockStatusQuery, EquationDisplayMode, EquationRenderError, EquationRenderOptions,
     EquationRenderStatus, EquationViewMode, ExtensionCommand, HistoryMergeGroup, InlineContent,
     InlineEquationData, InlineEquationSpec, InlineObject, InlineObjectId, InlineStyle,
-    InsertEquationBlock, InsertInlineEquation, InteractionPolicy, OpenInlineEquationEditor,
-    RgbaColor, RichCommand, SetEquationNumbering, SetEquationViewMode, Step,
-    ToggleEquationViewMode, Transaction, UpdateEquationBlock, UpdateInlineEquation,
+    InsertEquationBlock, InsertInlineEquation, InteractionPolicy, OBJECT_REPLACEMENT_CHAR,
+    OpenInlineEquationEditor, RgbaColor, RichCommand, SetEquationNumbering, SetEquationViewMode,
+    Step, ToggleEquationViewMode, Transaction, UpdateEquationBlock, UpdateInlineEquation,
     hash_equation_source,
 };
 use gpui_kit::{
@@ -477,6 +480,9 @@ impl ExtensionPlugin for EquationExtension {
             Some(runtime.block_status(query.block_id, &data))
         })?;
 
+        view.register_input_rule(EquationInputRule::Display);
+        view.register_input_rule(EquationInputRule::Inline);
+
         if register_slash {
             view.register_completion_provider(EquationSlashCompletionProvider::new())?;
         }
@@ -502,6 +508,99 @@ impl RichDocumentView {
         cx: &mut Context<Self>,
     ) -> Result<(), ExtensionRegistrationError> {
         self.install_extension(extension, cx)
+    }
+}
+
+enum EquationInputRule {
+    Display,
+    Inline,
+}
+
+impl InputRule for EquationInputRule {
+    fn feature(&self) -> InputRuleFeature {
+        match self {
+            Self::Display => InputRuleFeature::Blocks,
+            Self::Inline => InputRuleFeature::InlineObjects,
+        }
+    }
+
+    fn plan(&self, context: &InputRuleContext<'_>) -> Option<InputRuleMatch> {
+        let block_id = context.block.id;
+        let prefix = context.prefix();
+        match self {
+            Self::Display => {
+                if context.typed != " "
+                    || prefix != "$$"
+                    || context.caret.offset != context.inline.len()
+                    || !context.block.kind.is_paragraph()
+                    || context.document.is_editable_slot(block_id)
+                {
+                    return None;
+                }
+                Some(InputRuleMatch {
+                    transaction: Transaction::new(vec![
+                        Step::SetBlockKind {
+                            block_id,
+                            kind: BlockKind::leaf::<EquationBlockSpec>(EquationBlockData::new("")),
+                        },
+                        Step::SetBlockStyle {
+                            block_id,
+                            style: BlockStyle {
+                                space_before_pt: Some(8.0),
+                                space_after_pt: Some(10.0),
+                                ..BlockStyle::default()
+                            },
+                        },
+                    ])
+                    .with_selections(None, Some(context.caret_at(0))),
+                    after_apply: Some(RichCommand::extension(SetEquationViewMode {
+                        block_id,
+                        mode: EquationViewMode::Edit,
+                    })),
+                })
+            }
+            Self::Inline => {
+                if context.typed != "$" || context.block.kind.code_block_data().is_some() {
+                    return None;
+                }
+                let line = prefix.rsplit('\n').next()?;
+                let start = line.rfind('$')?;
+                let before = line.get(..start)?;
+                let source = line.get(start + 1..)?;
+                if before.ends_with('$')
+                    || is_escaped(before)
+                    || source.is_empty()
+                    || source.starts_with(char::is_whitespace)
+                    || source.ends_with(char::is_whitespace)
+                    || source.contains(OBJECT_REPLACEMENT_CHAR)
+                    || is_escaped(source)
+                {
+                    return None;
+                }
+                let offset = prefix.len() - line.len() + start;
+                let mut content = InlineContent::empty();
+                content.push_object(
+                    InlineObject::custom::<InlineEquationSpec>(InlineEquationData::new(source)),
+                    context.inline.style_at_caret(offset),
+                );
+                let end = offset + content.len();
+                Some(
+                    Transaction::new(vec![
+                        Step::DeleteRange {
+                            block_id,
+                            range: offset..context.caret.offset,
+                        },
+                        Step::InsertContent {
+                            block_id,
+                            offset,
+                            content,
+                        },
+                    ])
+                    .with_selections(None, Some(context.caret_at(end)))
+                    .into(),
+                )
+            }
+        }
     }
 }
 
@@ -544,66 +643,46 @@ impl CompletionProvider for EquationSlashCompletionProvider {
         const DEFAULT_INLINE: &str = r"E = mc^2";
         let mut items = Vec::new();
 
-        if let Some((score, indices)) = fuzzy_match_label(context.query, "Equation Block")
-            .or_else(|| {
-                fuzzy_match_label(context.query, "math").map(|(score, _)| (score - 5, Vec::new()))
-            })
-            .or_else(|| {
-                fuzzy_match_label(context.query, "latex").map(|(score, _)| (score - 8, Vec::new()))
-            })
-        {
-            items.push(
-                CompletionItem::new(
-                    "equation-block",
-                    "Equation Block",
-                    CompletionAccept::command(RichCommand::extension(InsertEquationBlock::new(
-                        DEFAULT_DISPLAY,
-                    ))),
-                )
-                .with_subtitle("Insert a centered LaTeX display equation")
-                .with_badge("math")
-                .with_category("Math")
-                .with_match(score, indices)
-                .with_detail(
-                    CompletionDetail::new(
-                        "Display Equation",
-                        "Inserts a centered LaTeX display block rendered with RaTeX.",
-                    )
-                    .with_preview(DEFAULT_DISPLAY),
-                ),
-            );
-        }
-
-        if let Some((score, indices)) = fuzzy_match_label(context.query, "Inline Equation")
-            .or_else(|| {
-                fuzzy_match_label(context.query, "inline math")
-                    .map(|(score, _)| (score - 5, Vec::new()))
-            })
-            .or_else(|| {
-                fuzzy_match_label(context.query, "formula")
-                    .map(|(score, _)| (score - 8, Vec::new()))
-            })
-        {
-            items.push(
-                CompletionItem::new(
-                    "inline-equation",
-                    "Inline Equation",
-                    CompletionAccept::command(RichCommand::extension(InsertInlineEquation::new(
-                        DEFAULT_INLINE,
-                    ))),
-                )
-                .with_subtitle("Insert an inline LaTeX formula aligned to prose")
-                .with_badge("inline")
-                .with_category("Math")
-                .with_match(score, indices)
-                .with_detail(
-                    CompletionDetail::new(
-                        "Inline Equation",
-                        "Inserts a baseline-aligned inline LaTeX formula. Click it to edit.",
-                    )
-                    .with_preview(DEFAULT_INLINE),
-                ),
-            );
+        let display = CompletionItem::new(
+            "equation-block",
+            "Equation Block",
+            CompletionAccept::command(RichCommand::extension(InsertEquationBlock::new(
+                DEFAULT_DISPLAY,
+            ))),
+        )
+        .with_subtitle("Insert a centered LaTeX display equation")
+        .with_badge("math")
+        .with_category("Math")
+        .with_keywords(["math", "latex"])
+        .with_detail(
+            CompletionDetail::new(
+                "Display Equation",
+                "Inserts a centered LaTeX display block rendered with RaTeX.",
+            )
+            .with_preview(DEFAULT_DISPLAY),
+        );
+        let inline = CompletionItem::new(
+            "inline-equation",
+            "Inline Equation",
+            CompletionAccept::command(RichCommand::extension(InsertInlineEquation::new(
+                DEFAULT_INLINE,
+            ))),
+        )
+        .with_subtitle("Insert an inline LaTeX formula aligned to prose")
+        .with_badge("inline")
+        .with_category("Math")
+        .with_keywords(["inline math", "formula"])
+        .with_detail(
+            CompletionDetail::new(
+                "Inline Equation",
+                "Inserts a baseline-aligned inline LaTeX formula. Click it to edit.",
+            )
+            .with_preview(DEFAULT_INLINE),
+        );
+        for item in [display, inline] {
+            if let Some((score, indices)) = fuzzy_match_completion_item(context.query, &item) {
+                items.push(item.with_match(score, indices));
+            }
         }
 
         CompletionQueryResult::Ready(items)

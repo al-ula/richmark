@@ -114,6 +114,7 @@ pub struct CanvasHitResult {
     pub toggled_heading: Option<BlockId>,
     pub toggled_checklist: Option<BlockId>,
     pub code_block_copy: Option<BlockId>,
+    pub code_block_language: Option<BlockId>,
 }
 
 /// Hit-test metadata for dragging an internal vertical column border of a table.
@@ -728,6 +729,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
                 toggled_heading: None,
                 toggled_checklist: None,
                 code_block_copy: None,
+                code_block_language: None,
             });
         }
 
@@ -1960,6 +1962,7 @@ fn hit_test_layout_recursive<B: GlyphBackend>(
             toggled_heading: None,
             toggled_checklist: None,
             code_block_copy: None,
+            code_block_language: None,
         });
     }
     if let Some(children) = layout.children() {
@@ -2095,6 +2098,7 @@ fn hit_test_block_chrome<B: GlyphBackend>(
                 toggled_heading: Some(block_id),
                 toggled_checklist: None,
                 code_block_copy: None,
+                code_block_language: None,
             })
         }
         crate::layout::block::BlockLayoutKind::ListItem {
@@ -2116,6 +2120,7 @@ fn hit_test_block_chrome<B: GlyphBackend>(
                     toggled_heading: None,
                     toggled_checklist: Some(block_id),
                     code_block_copy: None,
+                    code_block_language: None,
                 })
             } else {
                 None
@@ -2130,7 +2135,23 @@ fn hit_test_block_chrome<B: GlyphBackend>(
             toggled_heading: None,
             toggled_checklist: None,
             code_block_copy: Some(block_id),
+            code_block_language: None,
         }),
+        crate::layout::block::BlockLayoutKind::CodeBlock { language_rect, .. }
+            if language_rect.width > 0.0
+                && language_rect.height > 0.0
+                && language_rect.contains(local) =>
+        {
+            Some(CanvasHitResult {
+                pos: DocPos::top_level(block_id, 0),
+                affinity: Affinity::Downstream,
+                hit: empty_hit,
+                toggled_heading: None,
+                toggled_checklist: None,
+                code_block_copy: None,
+                code_block_language: Some(block_id),
+            })
+        }
         _ => None,
     }
 }

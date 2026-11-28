@@ -291,6 +291,12 @@ pub enum RichCommand {
     SetMargins(Edges),
     SetZoom(f32),
     AdjustZoom(f32),
+    /// Adjust zoom around a point in viewport-local pixels.
+    AdjustZoomAt {
+        delta: f32,
+        viewport_x: f32,
+        viewport_y: f32,
+    },
     ResetZoom,
     ScrollBy {
         delta_x: f32,
@@ -310,6 +316,9 @@ pub enum RichCommand {
     },
     CopySelection,
     CopyCodeBlock(BlockId),
+    ActivateCodeBlockLanguage {
+        block_id: BlockId,
+    },
     OpenLink(String),
     ActivateSmartChip {
         block_id: BlockId,
@@ -480,7 +489,7 @@ impl RichCommand {
             Self::SetHorizontalLayout(_) => "rich.view.set_horizontal_layout",
             Self::SetMargins(_) => "rich.view.set_margins",
             Self::SetZoom(_) => "rich.view.set_zoom",
-            Self::AdjustZoom(_) => "rich.view.adjust_zoom",
+            Self::AdjustZoom(_) | Self::AdjustZoomAt { .. } => "rich.view.adjust_zoom",
             Self::ResetZoom => "rich.view.reset_zoom",
             Self::ScrollBy { .. } => "rich.view.scroll_by",
             Self::ToggleDebugOverlay => "rich.view.toggle_debug_overlay",
@@ -491,6 +500,7 @@ impl RichCommand {
             Self::MoveCaret { .. } => "rich.selection.move_caret",
             Self::CopySelection => "rich.clipboard.copy",
             Self::CopyCodeBlock(_) => "rich.clipboard.copy_code_block",
+            Self::ActivateCodeBlockLanguage { .. } => "rich.view.activate_code_block_language",
             Self::OpenLink(_) => "rich.navigation.open_link",
             Self::ActivateSmartChip { .. } => "rich.navigation.activate_smart_chip",
             Self::ToggleHeadingCollapsed(_) => "rich.view.toggle_heading_collapsed",
@@ -634,7 +644,7 @@ pub struct EditingFeatures {
     pub formatting: FormattingFeatures,
     pub tables: TableEditingFeatures,
     pub history: bool,
-    /// Automatic list markers while typing. Also requires list formatting.
+    /// Allows registered authoring rules while typing, subject to each rule's editing feature.
     pub input_rules: bool,
     pub plain_paste: bool,
     pub rich_paste: bool,
@@ -681,7 +691,7 @@ impl Default for InteractionPolicy {
 }
 
 impl InteractionPolicy {
-    /// Full editor preset. Automatic list markers remain opt-in.
+    /// Full editor preset. Automatic input rules remain opt-in.
     pub const fn editable() -> Self {
         Self {
             editing: EditingFeatures {
@@ -770,7 +780,7 @@ impl InteractionPolicy {
     }
 
     pub const fn can_apply_input_rules(&self) -> bool {
-        self.editing.input_rules && self.can_format_lists()
+        self.editing.enabled && self.editing.input_rules
     }
 
     /// Returns true when a collapsed caret should be visible.
@@ -801,6 +811,7 @@ impl InteractionPolicy {
             | RichCommand::NavigateTableCell { .. } => self.can_select(),
             RichCommand::CopySelection => self.reading.enabled && self.reading.selection_copy,
             RichCommand::CopyCodeBlock(_) => self.can_copy_code(),
+            RichCommand::ActivateCodeBlockLanguage { .. } => self.can_format_blocks(),
             RichCommand::OpenLink(_) => self.can_open_links(),
             RichCommand::ActivateSmartChip { .. } => self.can_activate_smart_chips(),
             RichCommand::ToggleHeadingCollapsed(_) => self.can_collapse_headings(),

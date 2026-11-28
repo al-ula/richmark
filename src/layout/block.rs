@@ -71,6 +71,10 @@ pub enum BlockLayoutKind<B: GlyphBackend> {
         language: Option<String>,
         frame_rect: Rect,
         copy_button_rect: Rect,
+        language_rect: Rect,
+        line_number_gutter_px: f32,
+        /// Pairs of visual-line index and one-based source line number.
+        line_numbers: Vec<(usize, usize)>,
         content_origin: Point,
         paragraph: ParagraphLayout<B>,
     },
@@ -196,6 +200,10 @@ pub struct BlockChromeMetrics {
     pub code_header_height_pt: f32,
     pub code_copy_button_width_pt: f32,
     pub code_copy_button_height_pt: f32,
+    /// Width reserved inside code frames for line numbers. Zero disables them.
+    pub code_line_number_gutter_pt: f32,
+    /// Width available for passive decoration labels in the left margin of a block.
+    pub decoration_gutter_pt: f32,
     pub blockquote_min_indent_pt: f32,
     pub blockquote_rail_width_pt: f32,
     pub horizontal_rule_height_pt: f32,
@@ -214,6 +222,8 @@ impl Default for BlockChromeMetrics {
             code_header_height_pt: 20.0,
             code_copy_button_width_pt: 44.0,
             code_copy_button_height_pt: 15.0,
+            code_line_number_gutter_pt: 0.0,
+            decoration_gutter_pt: 0.0,
             blockquote_min_indent_pt: 14.0,
             blockquote_rail_width_pt: 3.0,
             horizontal_rule_height_pt: 12.0,
@@ -617,7 +627,9 @@ pub fn layout_block<S: TextShaper>(
                 let pad_x = pt_to_px(chrome_metrics.code_padding_x_pt.max(0.0), zoom);
                 let pad_y = pt_to_px(chrome_metrics.code_padding_y_pt.max(0.0), zoom);
                 let header_h = pt_to_px(chrome_metrics.code_header_height_pt.max(0.0), zoom);
-                let inner_w = (max_width - 2.0 * pad_x).max(40.0);
+                let gutter = pt_to_px(chrome_metrics.code_line_number_gutter_pt.max(0.0), zoom)
+                    .min((max_width - 2.0 * pad_x - 40.0).max(0.0));
+                let inner_w = (max_width - 2.0 * pad_x - gutter).max(40.0);
                 let para = layout_paragraph_for_block(
                     Some(block.id),
                     content,
@@ -637,6 +649,37 @@ pub fn layout_block<S: TextShaper>(
                     button_w,
                     button_h,
                 );
+                let language_left = pt_to_px(6.0, zoom);
+                let language_rect = Rect::new(
+                    language_left,
+                    copy_button_rect.y,
+                    (copy_button_rect.x - language_left - pt_to_px(4.0, zoom))
+                        .clamp(0.0, pt_to_px(120.0, zoom)),
+                    copy_button_rect
+                        .height
+                        .min((header_h - copy_button_rect.y).max(0.0)),
+                );
+                let mut line_numbers = Vec::new();
+                if gutter > 0.0 {
+                    let mut line_number = 1;
+                    let mut previous = 0;
+                    for (index, line) in para.lines.iter().enumerate() {
+                        let start = line.doc_range.start;
+                        let breaks = content
+                            .text
+                            .as_bytes()
+                            .get(previous..start)
+                            .unwrap_or_default()
+                            .iter()
+                            .filter(|&&byte| byte == b'\n')
+                            .count();
+                        line_number += breaks;
+                        if index == 0 || breaks > 0 {
+                            line_numbers.push((index, line_number));
+                        }
+                        previous = start;
+                    }
+                }
                 BlockLayout {
                     id: block.id,
                     version: block.version,
@@ -648,7 +691,10 @@ pub fn layout_block<S: TextShaper>(
                         language,
                         frame_rect: Rect::new(0.0, 0.0, max_width, total_h),
                         copy_button_rect,
-                        content_origin: Point::new(pad_x, header_h + pad_y),
+                        language_rect,
+                        line_number_gutter_px: gutter,
+                        line_numbers,
+                        content_origin: Point::new(pad_x + gutter, header_h + pad_y),
                         paragraph: para,
                     },
                 }

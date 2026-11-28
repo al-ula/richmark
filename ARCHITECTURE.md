@@ -124,11 +124,13 @@ view.set_policy(policy, cx);
    * `CommandMiddleware` intercepts commands (`before_command` -> `Continue | Cancel | Replace`) and observes committed edits (`after_transaction(&ChangeSet)`), powering read-only guards, auto-save debouncing, and CRDT sync.
 4. **Anchored Overlays (Layer A) & Completion Controller (Layer B)**:
    * `src/gpui/overlay.rs` resolves caret, selection, inline-object, block, table row, column, and cell anchors in prepaint. All four sides support flip and clamping. Hover overlays can stay open across the gap between the anchor and the popup.
-   * `src/gpui/completion.rs` builds multi-provider prefix, word-prefix, and manual completion sessions on Layer A with sync-first results, race-free async updates, optional side detail cards, inline ghost-text previews, and atomic undo acceptance.
+   * `src/gpui/completion.rs` builds multi-provider prefix, word-prefix, and manual completion sessions on Layer A with sync-first results, race-free async updates, optional detail cards and ghost text, and atomic undo acceptance. Providers can match item keywords; the default menu displays category headers, and hosts can configure sizing and read the active scroll window.
 5. **Canvas geometry and pointer capture**:
    * `BlockBounds`, `TableGeometry`, and `HitTestPoint` project the current layout into window coordinates, including nested containers and table cells. `CurrentHoverTarget` reports the last canvas pointer target.
    * A host grip can start a `CanvasDragSource` reorder on primary press. The view captures the gesture instead of starting text selection or column resizing, scrolls near viewport edges, and commits through the existing undoable sibling/grid commands.
    * Native `ExternalPaths` drops provide a preview caret and emit `FilesDropped` with the resolved `DocPos`. Opening files, inspecting formats, and inserting content belong to the host.
+   * Pinch events adjust zoom around the viewport-local gesture position. Editable links use Cmd/Ctrl for pointer feedback and activation; reader mode follows links without modifiers.
+   * The canvas projects visible semantic document nodes into GPUI's accessibility tree when the backend activates accessibility; custom extension surfaces continue to expose their own semantics.
 
 ### Built-In Extensions
 
@@ -144,7 +146,8 @@ view.set_policy(policy, cx);
 
 * `src/model` and `src/layout` remain pure Rust with zero GPUI or `gpui-kit` dependencies (`cargo test --no-default-features -j 4`).
 * The default `gpui` feature depends on `gpui-kit = { version = "0.10", default-features = false }` (keeping `gpui-component` and `gpui-kit-assets` optional for host apps) and forwards `gpui-fast` with a compile-time `gpui_kit::GPUI_FAST` assertion.
-* Code blocks (`BlockKind::Text`, kind `block_kinds::CODE_BLOCK`) stay native to `layout` and `RichDocumentElement` so documents retain unified cross-block selection, a single `Transaction`/`History` stack, and pure-Rust layout virtualization. Syntax highlighting attaches via `DecorationProvider` on Layer 4.
+* Code blocks (`BlockKind::Text`, kind `block_kinds::CODE_BLOCK`) stay native to `layout` and `RichDocumentElement` so documents retain unified cross-block selection, a single `Transaction`/`History` stack, and pure-Rust layout virtualization. `BlockChromeMetrics::code_line_number_gutter_pt` enables source line numbers without mutating the document. Activating the language label emits `CodeBlockLanguageRequested`; the host owns any language picker.
+* `DecorationProvider` attaches ephemeral block highlights and outlines to Layer 2 and empty-block placeholders and passive gutter labels to Layer 4, alongside the existing inline syntax decorations. These primitives never touch `Document` or `History`.
 
 ### Inline Image Assets
 
@@ -159,4 +162,4 @@ view.set_policy(policy, cx);
 * **Components and editable slots**: `RichCommand::Component` edits document-owned dropdown choices (per chip) and variables (shared). Captured building blocks (such as `BuildingBlock::task_tracker`) insert independent editable nodes in one transaction. `TableBlock::cell_column_mismatches` is advisory and never rejects typing or paste. `BlockKind::slotted_container` binds named native text children sharing document caret, selection, IME, and history, stacking automatically on narrow widths.
 * **Source-backed editing**: `RichDocumentView::new_source` edits an exact UTF-8 `SourceBuffer` with view-only `SourcePresentation` projections and reveal state. `SourceEdited` reports applied byte maps across edits and undo/redo while native rich JSON remains unchanged.
 * **Structure, references, codecs, and sync**: Sibling block moves preserve IDs, ordered lists support explicit restart/continuation, and `GridCommand` provides row/column moves, stable sorting, and cell subdivision. Bookmarks map through edits; pageless footnotes keep editable end-of-document bodies numbered in reading order. `CodecRegistry` provides `MarkdownCodec`, `HtmlCodec`, and `JsonCodec`. Optional CRDT sync (`CrdtSyncBridge`, fractional `OrderKey` LWW-Element-Set with tombstones) attaches over `CommandMiddleware::after_transaction`.
-* **Input rules**: Opt-in via `policy.editing.input_rules` with list formatting enabled. Typing `- ` or a positive decimal marker (such as `3. `) at the start of an empty paragraph converts it to a list; immediate Backspace restores the literal trigger.
+* **Input rules**: `policy.editing.input_rules` allows policy-gated `InputRule` implementations to plan typed conversions. List prefixes are built in, equation rules are installed by the equation extension, and `register_markdown_input_rules` opts into paired marks and links. All rules commit atomically and immediate Backspace applies the inverse with the literal trigger restored.

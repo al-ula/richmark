@@ -19,8 +19,8 @@ use crate::gpui::view::{
 };
 use crate::layout::{
     BlockLayout, BlockLayoutKind, HorizontalMetrics, InlineBoxFragment, Insets, LineFragment,
-    ParagraphLayout, Rect, TableCellLayout, TableLayout, TextFragment, VisibleBlock,
-    collect_visible_leaf_paragraphs_in_y_range, pt_to_px, resolve_horizontal_metrics,
+    ParagraphLayout, Rect, TableCellLayout, TableLayout, TextFragment, VisibleBlock, pt_to_px,
+    resolve_horizontal_metrics,
 };
 use crate::model::{
     Affinity, BlockId, BlockShapeKind, ChipKind, CustomPayload, DecorationContext,
@@ -39,6 +39,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
+mod accessibility;
 mod paint;
 
 use paint::{
@@ -198,6 +199,45 @@ impl TablePaintViewport<'_> {
         self.cells
     }
 }
+fn visit_visible_decoration_blocks(
+    layout: &BlockLayout<GpuiGlyphBackend>,
+    x: f32,
+    y: f32,
+    vertical: std::ops::Range<f32>,
+    table_cells: &TablePaintCells,
+    visit: &mut impl FnMut(&BlockLayout<GpuiGlyphBackend>, f32, f32),
+) {
+    if y + layout.height < vertical.start || y > vertical.end {
+        return;
+    }
+    visit(layout, x, y);
+    if let Some(children) = layout.children() {
+        for child in children {
+            visit_visible_decoration_blocks(
+                &child.layout,
+                x + child.x,
+                y + child.y,
+                vertical.clone(),
+                table_cells,
+                visit,
+            );
+        }
+    } else if let Some(table) = layout.table_layout() {
+        let content = layout.content_origin();
+        for cell in table_cells.iter(layout.id, table) {
+            for child in &cell.children {
+                visit_visible_decoration_blocks(
+                    &child.layout,
+                    x + content.x + cell.rect.x + child.x,
+                    y + content.y + cell.rect.y + child.y,
+                    vertical.clone(),
+                    table_cells,
+                    visit,
+                );
+            }
+        }
+    }
+}
 
 /// Custom GPUI element painting the continuous non-paginated document canvas.
 pub struct RichDocumentElement {
@@ -227,6 +267,15 @@ struct PrepaintPlaceholder {
     x: f32,
     y: f32,
     font_size_px: f32,
+}
+
+struct PrepaintBlockDecoration {
+    block_id: BlockId,
+    rect: Rect,
+    highlight: Option<RgbaColor>,
+    outline: Option<RgbaColor>,
+    placeholder: Option<PrepaintPlaceholder>,
+    gutter: Option<(Rect, String)>,
 }
 
 /// Prepaint payload for painting an ephemeral IME preedit composition overlay on Layer 5.
@@ -338,6 +387,8 @@ struct PendingAnchoredOverlay {
 struct BlockChromeControls {
     heading_chevrons: bool,
     code_copy: bool,
+    code_language: bool,
+    hovered_code_language: Option<BlockId>,
     copied_code_block: Option<BlockId>,
 }
 
@@ -345,9 +396,11 @@ struct BlockChromeControls {
 pub struct RichPrepaintState {
     visible_blocks: Vec<VisibleBlock<GpuiGlyphBackend>>,
     table_paint_cells: TablePaintCells,
+    accessibility_nodes: Vec<accessibility::SemanticNode>,
     selection_rects: Vec<Rect>,
     search_match_highlights: Vec<(Rect, bool)>,
     decoration_highlights: Vec<(Rect, RgbaColor)>,
+    block_decorations: Vec<PrepaintBlockDecoration>,
     block_inline_decorations: HashMap<BlockId, Vec<InlineDecoration>>,
     decoration_overlays: Vec<PrepaintDecorationOverlay>,
     image_assets: HashMap<ImageAssetId, LoadedAsset>,
@@ -391,6 +444,21 @@ impl Element for RichDocumentElement {
         None
     }
 
+    fn a11y_role(&self) -> Option<gpui_kit::Role> {
+        Some(gpui_kit::Role::Document)
+    }
+
+    fn a11y_synthetic_children(
+        &mut self,
+        prepaint: &mut Self::PrepaintState,
+        builder: &mut gpui_kit::A11ySubtreeBuilder<'_>,
+    ) {
+        accessibility::project_visible_nodes(
+            builder,
+            std::mem::take(&mut prepaint.accessibility_nodes),
+        );
+    }
+
     fn request_layout(
         &mut self,
         _id: Option<&GlobalElementId>,
@@ -419,9 +487,11 @@ impl Element for RichDocumentElement {
         let (
             visible_blocks,
             table_paint_cells,
+            accessibility_nodes,
             selection_rects,
             search_match_highlights,
             decoration_highlights,
+            block_decorations,
             block_inline_decorations,
             decoration_overlays,
             image_assets,
@@ -517,9 +587,49 @@ impl Element for RichDocumentElement {
                 .as_ref()
                 .map(|selection| view.flow.selection_rects_for_visible(selection, &visible))
                 .unwrap_or_default();
+            let mut pending_custom_blocks = Vec::new();
+            let mut pending_custom_inlines = Vec::new();
+            let mut visible_image_ids: HashSet<ImageAssetId> = HashSet::new();
+            let mut table_viewport = TablePaintViewport {
+                cache: &mut view.table_paint_cache,
+                cells: TablePaintCells::default(),
+                min_y: view.scroll_y - OVERSCAN_PX,
+                max_y: view.scroll_y + viewport_height + OVERSCAN_PX,
+                zoom: view.zoom,
+            };
+            for entry in &visible {
+                collect_pending_custom_nodes(
+                    &entry.layout,
+                    entry.x,
+                    entry.y,
+                    &view.extensions,
+                    &mut pending_custom_blocks,
+                    &mut pending_custom_inlines,
+                    &mut visible_image_ids,
+                    &mut table_viewport,
+                );
+            }
+            let table_paint_cells = table_viewport.finish();
+            let accessibility_nodes = if window.is_a11y_active() {
+                let clipped = bounds.intersect(&window.content_mask().bounds);
+                accessibility::collect_visible_nodes(
+                    &view.document,
+                    &visible,
+                    &table_paint_cells,
+                    clipped,
+                    crate::layout::Point::new(
+                        view.scroll_x + f32::from(clipped.origin.x - bounds.origin.x),
+                        view.scroll_y + f32::from(clipped.origin.y - bounds.origin.y),
+                    ),
+                    window.scale_factor(),
+                )
+            } else {
+                Vec::new()
+            };
 
             let mut search_match_highlights = Vec::new();
             let mut decoration_highlights = Vec::new();
+            let mut block_decorations = Vec::new();
             let mut block_inline_decorations: HashMap<BlockId, Vec<InlineDecoration>> =
                 HashMap::new();
             let mut decoration_overlays = Vec::new();
@@ -527,21 +637,29 @@ impl Element for RichDocumentElement {
             if !view.decoration_providers.is_empty() || !view.navigation.search.matches.is_empty() {
                 let min_y = view.scroll_y - OVERSCAN_PX;
                 let max_y = view.scroll_y + viewport_height + OVERSCAN_PX;
-                let leaf_paragraphs =
-                    collect_visible_leaf_paragraphs_in_y_range(&visible, min_y, max_y);
-                for leaf in leaf_paragraphs {
-                    for (match_range, is_active) in view.navigation.matches_in_block(leaf.block_id)
-                    {
-                        for rect in leaf.paragraph.selection_rects(match_range, false) {
-                            search_match_highlights
-                                .push((rect.translate(leaf.origin_x, leaf.origin_y), is_active));
+                let stylesheet = view.effective_stylesheet();
+                let gutter_width = pt_to_px(
+                    view.chrome_metrics().decoration_gutter_pt.max(0.0),
+                    view.zoom,
+                );
+                let mut collect = |layout: &BlockLayout<GpuiGlyphBackend>, x: f32, y: f32| {
+                    let block_id = layout.id;
+                    let paragraph = layout.paragraph();
+                    let content = layout.content_origin();
+                    let (text_x, text_y) = (x + content.x, y + content.y);
+                    if let Some(paragraph) = paragraph {
+                        for (match_range, is_active) in view.navigation.matches_in_block(block_id) {
+                            for rect in paragraph.selection_rects(match_range, false) {
+                                search_match_highlights
+                                    .push((rect.translate(text_x, text_y), is_active));
+                            }
                         }
                     }
                     if view.decoration_providers.is_empty() {
-                        continue;
+                        return;
                     }
-                    let Some(block) = view.document.find_block(leaf.block_id) else {
-                        continue;
+                    let Some(block) = view.document.find_block(block_id) else {
+                        return;
                     };
                     let mut writer = DecorationWriter::new(block);
                     let context = DecorationContext {
@@ -554,8 +672,55 @@ impl Element for RichDocumentElement {
                     }
                     let mut aggregated = writer.finish();
                     if aggregated.is_empty() {
-                        continue;
+                        return;
                     }
+
+                    let block_font_pt = block
+                        .style
+                        .resolved_base_text(&stylesheet, &view.document.config.default_style)
+                        .font_size_pt;
+                    let font_size_px = pt_to_px(block_font_pt, view.zoom).max(10.0);
+                    if let Some(chrome) = aggregated.block.take() {
+                        let first_line = paragraph.and_then(|paragraph| paragraph.lines.first());
+                        let label_y = text_y + first_line.map_or(0.0, |line| line.rect.y);
+                        let placeholder = chrome
+                            .empty_placeholder
+                            .filter(|_| {
+                                !view
+                                    .ime_preedit
+                                    .as_ref()
+                                    .is_some_and(|preedit| preedit.block_id == block_id)
+                            })
+                            .map(|text| PrepaintPlaceholder {
+                                text: text.into(),
+                                x: text_x + first_line.map_or(0.0, |line| line.rect.x),
+                                y: label_y,
+                                font_size_px,
+                            });
+                        block_decorations.push(PrepaintBlockDecoration {
+                            block_id,
+                            rect: Rect::new(x, y, layout.width, layout.height),
+                            highlight: chrome.highlight,
+                            outline: chrome.outline,
+                            placeholder,
+                            gutter: chrome.gutter_label.filter(|_| gutter_width > 0.0).map(
+                                |label| {
+                                    (
+                                        Rect::new(
+                                            x - gutter_width,
+                                            label_y,
+                                            gutter_width,
+                                            font_size_px * 1.25,
+                                        ),
+                                        label,
+                                    )
+                                },
+                            ),
+                        });
+                    }
+                    let Some(paragraph) = paragraph else {
+                        return;
+                    };
 
                     aggregated
                         .inline
@@ -563,14 +728,10 @@ impl Element for RichDocumentElement {
 
                     for inline_decoration in &aggregated.inline {
                         if let Some(background) = inline_decoration.background {
-                            for rect in leaf
-                                .paragraph
-                                .selection_rects(inline_decoration.range(), false)
+                            for rect in paragraph.selection_rects(inline_decoration.range(), false)
                             {
-                                decoration_highlights.push((
-                                    rect.translate(leaf.origin_x, leaf.origin_y),
-                                    background,
-                                ));
+                                decoration_highlights
+                                    .push((rect.translate(text_x, text_y), background));
                             }
                         }
                     }
@@ -585,27 +746,17 @@ impl Element for RichDocumentElement {
                         })
                         .collect();
                     if !foreground_or_line.is_empty() {
-                        block_inline_decorations.insert(leaf.block_id, foreground_or_line);
+                        block_inline_decorations.insert(block_id, foreground_or_line);
                     }
-
-                    let block_font_pt = block
-                        .style
-                        .resolved_base_text(
-                            &view.effective_stylesheet(),
-                            &view.document.config.default_style,
-                        )
-                        .font_size_pt;
-                    let font_size_px = pt_to_px(block_font_pt, view.zoom).max(10.0);
 
                     for overlay in aggregated.overlays {
                         let offset = overlay.offset().get();
                         let affinity = overlay.affinity();
                         match overlay.kind() {
                             OverlayDecorationKind::GhostText { text, color } => {
-                                let anchor_rect = leaf
-                                    .paragraph
+                                let anchor_rect = paragraph
                                     .caret_rect(offset, affinity)
-                                    .translate(leaf.origin_x, leaf.origin_y);
+                                    .translate(text_x, text_y);
                                 decoration_overlays.push(PrepaintDecorationOverlay::GhostText {
                                     anchor_rect,
                                     font_size_px,
@@ -614,10 +765,9 @@ impl Element for RichDocumentElement {
                                 });
                             }
                             OverlayDecorationKind::RemoteCaret { color, label } => {
-                                let caret_rect = leaf
-                                    .paragraph
+                                let caret_rect = paragraph
                                     .caret_rect(offset, affinity)
-                                    .translate(leaf.origin_x, leaf.origin_y);
+                                    .translate(text_x, text_y);
                                 decoration_overlays.push(PrepaintDecorationOverlay::RemoteCaret {
                                     caret_rect,
                                     color: *color,
@@ -626,6 +776,16 @@ impl Element for RichDocumentElement {
                             }
                         }
                     }
+                };
+                for block in &visible {
+                    visit_visible_decoration_blocks(
+                        &block.layout,
+                        block.x,
+                        block.y,
+                        min_y..max_y,
+                        &table_paint_cells,
+                        &mut collect,
+                    );
                 }
             }
 
@@ -658,30 +818,6 @@ impl Element for RichDocumentElement {
                     color: None,
                 });
             }
-
-            let mut pending_custom_blocks = Vec::new();
-            let mut pending_custom_inlines = Vec::new();
-            let mut visible_image_ids: HashSet<ImageAssetId> = HashSet::new();
-            let mut table_viewport = TablePaintViewport {
-                cache: &mut view.table_paint_cache,
-                cells: TablePaintCells::default(),
-                min_y: view.scroll_y - OVERSCAN_PX,
-                max_y: view.scroll_y + viewport_height + OVERSCAN_PX,
-                zoom: view.zoom,
-            };
-            for entry in &visible {
-                collect_pending_custom_nodes(
-                    &entry.layout,
-                    entry.x,
-                    entry.y,
-                    &view.extensions,
-                    &mut pending_custom_blocks,
-                    &mut pending_custom_inlines,
-                    &mut visible_image_ids,
-                    &mut table_viewport,
-                );
-            }
-            let table_paint_cells = table_viewport.finish();
 
             let mut image_assets = HashMap::new();
             for asset_id in visible_image_ids {
@@ -924,7 +1060,9 @@ impl Element for RichDocumentElement {
                 }
             } else if view.table_column_drag.is_some() || view.hovered_column_divider.is_some() {
                 CursorStyle::ResizeColumn
-            } else if view.hovered_pointer {
+            } else if view.hovered_pointer
+                || (view.hovered_link && view.can_follow_link(window.modifiers()))
+            {
                 CursorStyle::PointingHand
             } else if policy.can_select() || policy.editing.enabled {
                 CursorStyle::IBeam
@@ -944,7 +1082,9 @@ impl Element for RichDocumentElement {
                     .is_some_and(|content| content.text.is_empty())
                 && let Some(first_visible) = visible.first()
                 && first_visible.id == first_block.id
-            {
+                && !block_decorations.iter().any(|decoration| {
+                    decoration.block_id == first_block.id && decoration.placeholder.is_some()
+                }) {
                 let first_line = first_visible
                     .layout
                     .paragraph()
@@ -981,9 +1121,11 @@ impl Element for RichDocumentElement {
             (
                 visible,
                 table_paint_cells,
+                accessibility_nodes,
                 selection_rects,
                 search_match_highlights,
                 decoration_highlights,
+                block_decorations,
                 block_inline_decorations,
                 decoration_overlays,
                 image_assets,
@@ -1009,6 +1151,8 @@ impl Element for RichDocumentElement {
                 BlockChromeControls {
                     heading_chevrons: policy.can_collapse_headings(),
                     code_copy: policy.can_copy_code(),
+                    code_language: policy.can_format_blocks(),
+                    hovered_code_language: view.hovered_code_language,
                     copied_code_block: view.copied_code_block,
                 },
                 policy.editing.enabled,
@@ -1371,9 +1515,11 @@ impl Element for RichDocumentElement {
         RichPrepaintState {
             visible_blocks,
             table_paint_cells,
+            accessibility_nodes,
             selection_rects,
             search_match_highlights,
             decoration_highlights,
+            block_decorations,
             block_inline_decorations,
             decoration_overlays,
             image_assets,
@@ -1534,6 +1680,19 @@ impl Element for RichDocumentElement {
             }
 
             // Layer 2: Ephemeral decoration highlights (find/comments) and active selection highlights.
+            for decoration in &prepaint.block_decorations {
+                let rect = decoration.rect;
+                let bounds = Bounds::new(
+                    canvas_to_window(rect.x, rect.y),
+                    size(px(rect.width), px(rect.height)),
+                );
+                if let Some(color) = decoration.highlight {
+                    window.paint_quad(fill(bounds, theme.resolve_inline_background(color, false)));
+                }
+                if let Some(color) = decoration.outline {
+                    window.paint_quad(outline(bounds, rgba_to_hsla(color), BorderStyle::Solid));
+                }
+            }
             for (rect, is_active) in &prepaint.search_match_highlights {
                 let top_left = canvas_to_window(rect.x, rect.y);
                 let highlight_color = if *is_active {
@@ -1607,6 +1766,37 @@ impl Element for RichDocumentElement {
                         element.paint(window, cx);
                     },
                 );
+            }
+            for decoration in &prepaint.block_decorations {
+                if let Some(placeholder) = &decoration.placeholder {
+                    paint_small_label(
+                        &placeholder.text,
+                        canvas_to_window(placeholder.x, placeholder.y),
+                        placeholder.font_size_px,
+                        theme.canvas.muted_text,
+                        &theme.ui.font_family,
+                        window,
+                        cx,
+                    );
+                }
+                if let Some((rect, label)) = &decoration.gutter {
+                    let origin = canvas_to_window(rect.x, rect.y);
+                    let bounds = window
+                        .content_mask()
+                        .bounds
+                        .intersect(&Bounds::new(origin, size(px(rect.width), px(rect.height))));
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        paint_small_label(
+                            label,
+                            origin,
+                            rect.height / 1.25,
+                            theme.canvas.muted_text,
+                            &theme.ui.font_family,
+                            window,
+                            cx,
+                        );
+                    });
+                }
             }
             if let Some(placeholder) = &prepaint.placeholder {
                 let origin = canvas_to_window(placeholder.x, placeholder.y);

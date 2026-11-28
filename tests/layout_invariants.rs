@@ -743,7 +743,10 @@ fn interactive_checklist_code_copy_and_table_divider_hit_tests() {
         Some(false),
         InlineContent::plain("Check item"),
     );
-    let code_id = doc.add_code_block(Some("rust".into()), InlineContent::plain("fn hi() {}"));
+    let code_id = doc.add_code_block(
+        Some("rust".into()),
+        InlineContent::plain(format!("{}\nsecond", "word ".repeat(120))),
+    );
     let table_id = doc.alloc_block_id();
     let c1 = doc.alloc_block_id();
     let c2 = doc.alloc_block_id();
@@ -781,6 +784,10 @@ fn interactive_checklist_code_copy_and_table_divider_hit_tests() {
     ));
 
     let mut flow = FlowLayout::<MockBackend>::default();
+    flow.set_chrome_metrics(BlockChromeMetrics {
+        code_line_number_gutter_pt: 28.0,
+        ..Default::default()
+    });
     let mut shaper = MockShaper;
     let visible = flow.layout_visible_blocks(&doc, 0.0, 900.0, 800.0, 100.0, 1.0, &mut shaper);
 
@@ -802,16 +809,26 @@ fn interactive_checklist_code_copy_and_table_divider_hit_tests() {
     // Code block copy button hit test.
     let code_vis = visible.iter().find(|v| v.id == code_id).unwrap();
     let BlockLayoutKind::CodeBlock {
-        copy_button_rect, ..
+        copy_button_rect,
+        language_rect,
+        line_numbers,
+        ..
     } = &code_vis.layout.kind
     else {
         panic!("expected code block");
     };
+    assert!(matches!(line_numbers.as_slice(), [(0, 1), (row, 2)] if *row > 1));
     let copy_center = copy_button_rect.translate(code_vis.x, code_vis.y).center();
     let copy_hit = flow
         .hit_test_canvas(copy_center, &doc, 900.0, 1.0, &mut shaper)
         .unwrap();
     assert_eq!(copy_hit.code_block_copy, Some(code_id));
+    let language_center = language_rect.translate(code_vis.x, code_vis.y).center();
+    let language_hit = flow
+        .hit_test_canvas(language_center, &doc, 900.0, 1.0, &mut shaper)
+        .unwrap();
+    assert_eq!(language_hit.code_block_language, Some(code_id));
+    assert_eq!(language_hit.code_block_copy, None);
 
     // Table column divider hit test.
     let table_vis = visible.iter().find(|v| v.id == table_id).unwrap();
