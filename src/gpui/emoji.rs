@@ -28,8 +28,8 @@ use crate::gpui::view::RichDocumentView;
 use crate::model::{ExtensionCommand, ReadOnly, RichCommand, SharedStr};
 use gpui_kit::{
     AnyElement, App, Context, Corners, Entity, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, RenderImage, SharedString, StatefulInteractiveElement, Styled,
-    TextRun, WeakEntity, Window, canvas, div, px,
+    ParentElement, RenderImage, SharedString, StatefulInteractiveElement, Styled, TextRun,
+    WeakEntity, Window, canvas, div, px,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -367,13 +367,18 @@ pub(crate) fn rasterize_colrv1_glyph_id(glyph_id: u32, size_px: u32) -> Option<A
 
 /// Renders an emoji string inside GPUI overlay UI (picker tiles and completion rows), using the
 /// Linux COLRv1 rasterizer when active and falling back to native text shaping everywhere else.
-pub(crate) fn render_emoji_element(emoji: &str, size_px: f32, window: &Window) -> AnyElement {
+pub(crate) fn render_emoji_element(
+    emoji: &str,
+    size_px: f32,
+    font_family: &SharedString,
+    window: &Window,
+) -> AnyElement {
     if colrv1::is_available() {
         let target_px = (size_px * window.scale_factor()).round().max(12.0) as u32;
         let glyph_id = colrv1::lookup_single_codepoint_glyph_id(emoji).or_else(|| {
             let run = TextRun {
                 len: emoji.len(),
-                font: gpui_kit::font(".SystemUIFont"),
+                font: gpui_kit::font(font_family.clone()),
                 color: gpui_kit::black(),
                 background_color: None,
                 underline: None,
@@ -670,9 +675,13 @@ fn build_emoji_picker_element(
 
     let shadow = theme.ui.popover_shadow.clone();
     let item_hover_bg = theme.ui.item_hover_background;
+    let selected_bg = theme.ui.item_selected_background;
+    let selected_fg = theme.ui.item_selected_foreground;
+    let pad_xs = theme.ui.spacing_xs;
+    let pad_sm = theme.ui.spacing_sm;
+    let text_xs = theme.ui.text_xs;
 
     // Category tabs
-    let mut tabs = div().flex().flex_wrap().items_center().gap(px(3.0));
     let tab_options: [(Option<EmojiCategory>, &'static str); 10] = [
         (None, "All"),
         (Some(EmojiCategory::Smileys), "Smileys"),
@@ -685,55 +694,56 @@ fn build_emoji_picker_element(
         (Some(EmojiCategory::Symbols), "Symbols"),
         (Some(EmojiCategory::Flags), "Flags"),
     ];
+    let total_tabs = tab_options.len();
+    let mut tabs = gpui_kit::base::Tabs::new("rich-emoji-tabs")
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px((pad_xs * 0.75).max(2.0)));
     for (tab_index, (category, label)) in tab_options.into_iter().enumerate() {
         let is_active = active_category == category;
         let state_for_tab = Rc::clone(state);
         let view_for_tab = view.clone();
-        let tab = div()
-            .id(("rich-emoji-tab", tab_index))
-            .px(px(6.0))
-            .py(px(2.5))
+        let tab = gpui_kit::base::Tab::new(("rich-emoji-tab", tab_index))
+            .selected(is_active)
+            .set_position(tab_index + 1, total_tabs)
+            .px(px((pad_xs * 1.5).max(4.0)))
+            .py(px((pad_xs * 0.75).max(2.0)))
             .rounded(px(theme.ui.control_radius))
             .cursor_pointer()
-            .bg(if is_active {
-                theme.ui.item_selected_background
-            } else {
-                gpui_kit::transparent_black()
-            })
-            .text_size(px(10.5))
+            .text_size(px(text_xs))
             .font_weight(if is_active {
                 FontWeight::SEMIBOLD
             } else {
                 FontWeight::NORMAL
             })
-            .text_color(if is_active {
-                theme.ui.item_selected_foreground
-            } else {
-                theme.canvas.muted_text
-            });
-        let tab = if is_active {
-            tab
-        } else {
-            tab.hover(move |style| style.bg(item_hover_bg))
-        };
-        tabs = tabs.child(
-            tab.on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                cx.stop_propagation();
+            .text_color(theme.canvas.muted_text)
+            .styles(move |styles| {
+                styles.selected(move |style| style.bg(selected_bg).text_color(selected_fg))
+            })
+            .hover(move |style| {
+                if is_active {
+                    style
+                } else {
+                    style.bg(item_hover_bg)
+                }
+            })
+            .on_click(move |_, _window, cx| {
                 state_for_tab.borrow_mut().picker.set_category(category);
                 view_for_tab.update(cx, |_, cx| cx.notify());
             })
-            .child(label),
-        );
+            .child(label);
+        tabs = tabs.child(tab);
     }
 
     // 8-column emoji grid window
     let start_index = scroll_row * PICKER_COLUMNS;
     let end_index =
         (start_index + PICKER_COLUMNS * PICKER_VISIBLE_ROWS).min(filtered_entries.len());
-    let mut grid = div().flex().flex_col().gap(px(2.0));
+    let mut grid = div().flex().flex_col().gap(px((pad_xs * 0.5).max(2.0)));
     for row_start in (start_index..end_index).step_by(PICKER_COLUMNS) {
         let row_end = (row_start + PICKER_COLUMNS).min(end_index);
-        let mut row = div().flex().items_center().gap(px(2.0));
+        let mut row = div().flex().items_center().gap(px((pad_xs * 0.5).max(2.0)));
         for (absolute_index, entry) in filtered_entries
             .iter()
             .enumerate()
@@ -748,20 +758,22 @@ fn build_emoji_picker_element(
             let entry_for_click = entry.clone();
 
             row = row.child(
-                div()
-                    .id(("rich-emoji-cell", absolute_index))
+                gpui_kit::base::Button::new(("rich-emoji-cell", absolute_index))
+                    .focusable(false)
+                    .selected(is_selected)
+                    .accessibility_label(entry.name.as_ref().to_owned())
                     .w(px(34.0))
                     .h(px(32.0))
                     .rounded(px(theme.ui.control_radius))
-                    .bg(if is_selected {
-                        theme.ui.item_selected_background
-                    } else {
-                        gpui_kit::transparent_black()
-                    })
                     .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                    .styles(move |styles| styles.selected(move |style| style.bg(selected_bg)))
+                    .hover(move |style| {
+                        if is_selected {
+                            style
+                        } else {
+                            style.bg(item_hover_bg)
+                        }
+                    })
                     .on_hover(move |hovered, _window, cx| {
                         if *hovered {
                             let changed = {
@@ -778,8 +790,7 @@ fn build_emoji_picker_element(
                             }
                         }
                     })
-                    .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                        cx.stop_propagation();
+                    .on_click(move |_, _window, cx| {
                         let entry_copy = entry_for_click.clone();
                         let state_copy = Rc::clone(&state_for_click);
                         view_for_click.update(cx, |this, cx| {
@@ -787,7 +798,12 @@ fn build_emoji_picker_element(
                             insert_emoji_via_command(&state_copy, &entry_copy, this, cx);
                         });
                     })
-                    .child(render_emoji_element(entry.glyph.as_ref(), 20.0, window)),
+                    .child(render_emoji_element(
+                        entry.glyph.as_ref(),
+                        20.0,
+                        &theme.ui.font_family,
+                        window,
+                    )),
             );
         }
         grid = grid.child(row);
@@ -797,18 +813,23 @@ fn build_emoji_picker_element(
         div()
             .flex()
             .items_center()
-            .gap(px(6.0))
-            .child(render_emoji_element(entry.glyph.as_ref(), 16.0, window))
+            .gap(px((pad_xs * 1.5).max(4.0)))
+            .child(render_emoji_element(
+                entry.glyph.as_ref(),
+                16.0,
+                &theme.ui.font_family,
+                window,
+            ))
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(px(text_xs))
                     .text_color(theme.canvas.muted_text)
                     .child(format!(":{}:  {}", entry.shortcode, entry.name)),
             )
             .into_any_element()
     } else {
         div()
-            .text_size(px(11.0))
+            .text_size(px(text_xs))
             .text_color(theme.canvas.muted_text)
             .child("No emojis")
             .into_any_element()
@@ -816,7 +837,7 @@ fn build_emoji_picker_element(
 
     div()
         .w(px(306.0))
-        .p(px(8.0))
+        .p(px(pad_sm))
         .font_family(theme.ui.font_family.clone())
         .rounded(px(theme.ui.popover_radius))
         .bg(theme.ui.popover_background)
@@ -825,20 +846,20 @@ fn build_emoji_picker_element(
         .shadow(shadow)
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(px((pad_xs * 1.5).max(4.0)))
         .child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
                 .px(px(2.0))
-                .text_size(px(11.0))
+                .text_size(px(text_xs))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.canvas.text)
                 .child(format!("Insert Emoji ({})", filtered_entries.len()))
                 .child(
                     div()
-                        .text_size(px(10.0))
+                        .text_size(px((text_xs - 0.5).max(9.0)))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(theme.canvas.muted_text)
                         .child("↑↓←→ · Tab/Enter · Esc"),

@@ -13,11 +13,10 @@ use crate::model::{
 };
 use gpui_kit::{
     AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription,
-    WeakEntity, Window, div, px,
+    MouseButton, ParentElement, Render, Styled, Subscription, WeakEntity, Window, div, px,
 };
 
-fn build_source_document(source: &str, single_line: bool) -> Document {
+fn build_source_document(source: &str, single_line: bool, mono_font_family: &str) -> Document {
     let mut document = Document::new();
     document.config.horizontal_layout = HorizontalLayout::Fill;
     document.config.fill_margins_pt = if single_line {
@@ -25,7 +24,7 @@ fn build_source_document(source: &str, single_line: bool) -> Document {
     } else {
         Edges::new(6.0, 10.0, 8.0, 10.0)
     };
-    document.config.default_style.font_family = "monospace".into();
+    document.config.default_style.font_family = mono_font_family.into();
     document.config.default_style.font_size_pt = 10.0;
     document.stylesheet.styles.insert(
         StyleId::NORMAL,
@@ -33,7 +32,7 @@ fn build_source_document(source: &str, single_line: bool) -> Document {
             id: StyleId::NORMAL,
             name: "LaTeX".into(),
             text: InlineStyle::default()
-                .with_font_family("monospace")
+                .with_font_family(mono_font_family)
                 .with_font_size(10.0),
             space_before_pt: 0.0,
             space_after_pt: 0.0,
@@ -118,7 +117,7 @@ impl EquationBlockSourceEditor {
         parent_view: WeakEntity<RichDocumentView>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let document = build_source_document(source, false);
+        let document = build_source_document(source, false, theme.ui.mono_font_family.as_ref());
         let policy = plain_text_editor_policy(editable);
         let editor_theme = source_editor_theme(theme);
         let editor_view = cx.new(|cx| {
@@ -162,6 +161,7 @@ impl EquationBlockSourceEditor {
     ) {
         let source_changed = self.last_synced_source != source;
         let theme_changed = self.theme != *theme;
+        let mono_font_changed = self.theme.ui.mono_font_family != theme.ui.mono_font_family;
         let editable_changed = self.editable != editable;
         let zoom_changed = (self.zoom - zoom).abs() > 0.001;
         if !source_changed && !theme_changed && !editable_changed && !zoom_changed {
@@ -175,7 +175,8 @@ impl EquationBlockSourceEditor {
         if source_changed {
             self.syncing_from_parent = true;
             self.last_synced_source = source.to_owned();
-            let replacement = build_source_document(source, false);
+            let replacement =
+                build_source_document(source, false, theme.ui.mono_font_family.as_ref());
             self.editor_view.update(cx, |view, cx| {
                 view.replace_document(replacement, cx);
             });
@@ -183,7 +184,16 @@ impl EquationBlockSourceEditor {
         }
 
         if theme_changed || editable_changed || zoom_changed {
+            let next_mono_font = mono_font_changed.then(|| theme.ui.mono_font_family.clone());
             self.editor_view.update(cx, |view, cx| {
+                if let Some(mono_font) = next_mono_font {
+                    view.document.config.default_style.font_family = mono_font.as_ref().into();
+                    if let Some(normal) = view.document.stylesheet.styles.get_mut(&StyleId::NORMAL)
+                    {
+                        normal.text.font_family = Some(mono_font.as_ref().into());
+                    }
+                    view.flow.invalidate_all();
+                }
                 if theme_changed {
                     view.set_theme(next_theme, cx);
                 }
@@ -287,7 +297,7 @@ impl InlineEquationPopoverEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let document = build_source_document(source, true);
+        let document = build_source_document(source, true, theme.ui.mono_font_family.as_ref());
         let policy = plain_text_editor_policy(true);
         let editor_theme = source_editor_theme(theme);
         let editor_view = cx.new(|cx| {
@@ -337,6 +347,7 @@ impl InlineEquationPopoverEditor {
         let source_changed = self.last_synced_source != source;
         let error_changed = self.error_message != error_message;
         let theme_changed = self.theme != *theme;
+        let mono_font_changed = self.theme.ui.mono_font_family != theme.ui.mono_font_family;
         let zoom_changed = (self.zoom - zoom).abs() > 0.001;
         if !source_changed && !error_changed && !theme_changed && !zoom_changed {
             return;
@@ -348,7 +359,8 @@ impl InlineEquationPopoverEditor {
         if source_changed {
             self.syncing_from_parent = true;
             self.last_synced_source = source.to_owned();
-            let replacement = build_source_document(source, true);
+            let replacement =
+                build_source_document(source, true, theme.ui.mono_font_family.as_ref());
             self.editor_view.update(cx, |view, cx| {
                 view.replace_document(replacement, cx);
             });
@@ -357,7 +369,16 @@ impl InlineEquationPopoverEditor {
 
         if theme_changed || zoom_changed {
             let next_theme = source_editor_theme(theme);
+            let next_mono_font = mono_font_changed.then(|| theme.ui.mono_font_family.clone());
             self.editor_view.update(cx, |view, cx| {
+                if let Some(mono_font) = next_mono_font {
+                    view.document.config.default_style.font_family = mono_font.as_ref().into();
+                    if let Some(normal) = view.document.stylesheet.styles.get_mut(&StyleId::NORMAL)
+                    {
+                        normal.text.font_family = Some(mono_font.as_ref().into());
+                    }
+                    view.flow.invalidate_all();
+                }
                 if theme_changed {
                     view.set_theme(next_theme, cx);
                 }
@@ -442,11 +463,14 @@ impl Render for InlineEquationPopoverEditor {
         let input_h = pt_to_px(26.0, self.zoom).max(26.0);
         let cancel_hover_bg = theme.ui.control_hover_background;
         let primary_hover_bg = theme.ui.primary_hover_background;
+        let pad_xs = theme.ui.spacing_xs;
+        let pad_sm = theme.ui.spacing_sm;
+        let text_xs = theme.ui.text_xs;
 
         let mut container = div()
             .id(("inline-equation-popover", self.object_id.0))
             .w(px(width_px))
-            .p(px(8.0))
+            .p(px(pad_sm))
             .font_family(theme.ui.font_family.clone())
             .rounded(px(theme.ui.popover_radius))
             .bg(theme.ui.popover_background)
@@ -455,7 +479,7 @@ impl Render for InlineEquationPopoverEditor {
             .shadow(theme.ui.popover_shadow.clone())
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(px((pad_xs * 1.5).max(4.0)))
             .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
                 cx.stop_propagation();
             })
@@ -475,7 +499,7 @@ impl Render for InlineEquationPopoverEditor {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(px(text_xs))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.canvas.muted_text)
                             .child("LaTeX Equation"),
@@ -484,14 +508,14 @@ impl Render for InlineEquationPopoverEditor {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(4.0))
+                            .gap(px(pad_xs))
                             .child(
-                                div()
-                                    .id(("inline-eq-cancel", self.object_id.0))
-                                    .px(px(6.0))
-                                    .py(px(1.5))
+                                gpui_kit::base::Button::new(("inline-eq-cancel", self.object_id.0))
+                                    .focusable(false)
+                                    .px(px((pad_xs * 1.5).max(4.0)))
+                                    .py(px((pad_xs * 0.5).max(2.0)))
                                     .rounded(px(theme.ui.control_radius))
-                                    .text_size(px(10.0))
+                                    .text_size(px((text_xs - 0.5).max(9.0)))
                                     .text_color(theme.ui.control_foreground)
                                     .cursor_pointer()
                                     .hover(move |style| style.bg(cancel_hover_bg))
@@ -501,13 +525,13 @@ impl Render for InlineEquationPopoverEditor {
                                     .child("Cancel"),
                             )
                             .child(
-                                div()
-                                    .id(("inline-eq-done", self.object_id.0))
-                                    .px(px(7.0))
-                                    .py(px(1.5))
+                                gpui_kit::base::Button::new(("inline-eq-done", self.object_id.0))
+                                    .focusable(false)
+                                    .px(px((pad_xs * 1.75).max(6.0)))
+                                    .py(px((pad_xs * 0.5).max(2.0)))
                                     .rounded(px(theme.ui.control_radius))
                                     .bg(theme.ui.primary_background)
-                                    .text_size(px(10.0))
+                                    .text_size(px((text_xs - 0.5).max(9.0)))
                                     .text_color(theme.ui.primary_foreground)
                                     .cursor_pointer()
                                     .hover(move |style| style.bg(primary_hover_bg))
@@ -533,13 +557,13 @@ impl Render for InlineEquationPopoverEditor {
         if let Some(error) = &self.error_message {
             container = container.child(
                 div()
-                    .px(px(6.0))
-                    .py(px(3.0))
+                    .px(px((pad_xs * 1.5).max(4.0)))
+                    .py(px((pad_xs * 0.75).max(2.0)))
                     .rounded(px(theme.ui.control_radius))
                     .bg(theme.ui.danger_background)
                     .border_1()
                     .border_color(theme.ui.danger_border)
-                    .text_size(px(10.0))
+                    .text_size(px((text_xs - 0.5).max(9.0)))
                     .text_color(theme.ui.danger_foreground)
                     .child(error.clone()),
             );

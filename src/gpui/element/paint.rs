@@ -1396,7 +1396,7 @@ pub(super) fn paint_selected_image_handles(
     if selected.preview_rect.is_some() {
         window.paint_quad(quad(
             bounds,
-            Corners::all(px(3.0)),
+            Corners::all(px(theme.ui.control_radius)),
             theme.ui.handle_border.alpha(0.08),
             Edges::all(px(1.5)),
             theme.ui.handle_border,
@@ -1405,7 +1405,7 @@ pub(super) fn paint_selected_image_handles(
     } else {
         window.paint_quad(quad(
             bounds,
-            Corners::all(px(3.0)),
+            Corners::all(px(theme.ui.control_radius)),
             gpui_kit::transparent_black(),
             Edges::all(px(1.5)),
             theme.ui.handle_border,
@@ -1478,12 +1478,16 @@ pub(super) fn build_smart_chip_popover_element(
         .map(rgba_to_hsla)
         .unwrap_or(chip_colors.border);
     let hover_bg = theme.ui.control_hover_background;
+    let pad_sm = theme.ui.spacing_sm;
+    let pad_xs = theme.ui.spacing_xs;
+    let text_xs = theme.ui.text_xs;
+    let text_sm = theme.ui.text_sm;
 
     div()
         .id("rich-smart-chip-popover")
         .w(px(width_px))
         .h(px(height_px))
-        .p(px(10.0))
+        .p(px((pad_sm * 1.25).max(8.0)))
         .font_family(theme.ui.font_family.clone())
         .rounded(px(theme.ui.popover_radius))
         .bg(theme.ui.popover_background)
@@ -1501,39 +1505,40 @@ pub(super) fn build_smart_chip_popover_element(
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(6.0))
+                .gap(px((pad_xs * 1.5).max(4.0)))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(px((pad_xs * 1.5).max(4.0)))
                         .child(
                             div()
-                                .px(px(6.0))
+                                .px(px((pad_xs * 1.5).max(4.0)))
                                 .py(px(1.5))
-                                .rounded(px(99.0))
+                                .rounded(px(theme.ui.pill_radius))
                                 .bg(chip_colors.background)
                                 .border_1()
                                 .border_color(accent_border)
-                                .text_size(px(10.0))
+                                .text_size(px((text_xs - 0.5).max(9.0)))
                                 .text_color(chip_colors.text)
                                 .child(badge_label),
                         )
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(px(text_sm))
                                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                                 .text_color(theme.canvas.text)
                                 .child(popover.label.clone()),
                         ),
                 )
                 .child(
-                    div()
-                        .id("rich-chip-popover-close")
-                        .px(px(5.0))
-                        .py(px(1.0))
+                    gpui_kit::base::Button::new("rich-chip-popover-close")
+                        .focusable(false)
+                        .accessibility_label("Close")
+                        .px(px((pad_xs * 1.25).max(4.0)))
+                        .py(px(2.0))
                         .rounded(px(theme.ui.control_radius))
-                        .text_size(px(11.0))
+                        .text_size(px(text_xs))
                         .text_color(theme.ui.control_foreground)
                         .cursor_pointer()
                         .hover(move |style| style.bg(hover_bg))
@@ -1552,20 +1557,20 @@ pub(super) fn build_smart_chip_popover_element(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(px(text_xs))
                         .text_color(theme.canvas.muted_text)
                         .child(subtitle),
                 )
                 .child(
-                    div()
-                        .id("rich-chip-popover-copy")
-                        .px(px(8.0))
-                        .py(px(2.0))
+                    gpui_kit::base::Button::new("rich-chip-popover-copy")
+                        .focusable(false)
+                        .px(px(pad_sm))
+                        .py(px((pad_xs * 0.75).max(2.0)))
                         .rounded(px(theme.ui.control_radius))
                         .bg(theme.ui.control_background)
                         .border_1()
                         .border_color(theme.ui.control_border)
-                        .text_size(px(10.5))
+                        .text_size(px(text_xs))
                         .text_color(theme.canvas.text)
                         .cursor_pointer()
                         .hover(move |style| style.bg(hover_bg))
@@ -1653,7 +1658,7 @@ pub(super) fn paint_decoration_overlay(
                 );
                 window.paint_quad(quad(
                     Bounds::new(badge_origin, size(px(badge_width), px(badge_height))),
-                    Corners::all(px(3.0)),
+                    Corners::all(px(theme.ui.control_radius)),
                     caret_hsla,
                     Edges::all(px(0.0)),
                     gpui_kit::transparent_black(),

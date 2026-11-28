@@ -32,8 +32,8 @@ use gpui_kit::{
     CursorStyle, Edges, Element, ElementId, ElementInputHandler, Entity, FocusHandle,
     GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, InteractiveElement,
     IntoElement, LayoutId, Length, MouseButton, MouseMoveEvent, ParentElement, Pixels, Point,
-    SharedString, StatefulInteractiveElement, StrikethroughStyle, Style, Styled, TextRun,
-    UnderlineStyle, Window, div, fill, outline, point, px, quad, size,
+    SharedString, StrikethroughStyle, Style, Styled, TextRun, UnderlineStyle, Window, div, fill,
+    outline, point, px, quad, size,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -538,9 +538,15 @@ impl Element for RichDocumentElement {
             } else {
                 None
             };
+            let theme = view.active_theme(cx);
+            if view.last_ui_font_family != theme.ui.font_family {
+                view.last_ui_font_family = theme.ui.font_family.clone();
+                view.flow.invalidate_all();
+            }
             let mut shaper = GpuiShaper::with_extensions(window, &view.extensions)
                 .with_components(&view.document.components)
-                .with_optional_font_resolver(view.font_resolver.as_deref());
+                .with_optional_font_resolver(view.font_resolver.as_deref())
+                .with_ui_font_family(theme.ui.font_family.clone());
             if let Some(pos) = pending_reveal {
                 if viewport_width <= 1.0 || viewport_height <= 1.0 {
                     view.pending_reveal = Some(pos);
@@ -1109,7 +1115,6 @@ impl Element for RichDocumentElement {
                 None
             };
 
-            let theme = view.active_theme(cx);
             let focus_handle = view.focus_handle.clone();
             let smart_chip_popover_renderer: Option<SmartChipPopoverRenderer> =
                 view.smart_chip_popover_renderer.clone();

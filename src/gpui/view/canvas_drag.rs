@@ -255,7 +255,8 @@ impl RichDocumentView {
             _ => {
                 let mut shaper = GpuiShaper::with_extensions(window, &self.extensions)
                     .with_components(&self.document.components)
-                    .with_optional_font_resolver(self.font_resolver.as_deref());
+                    .with_optional_font_resolver(self.font_resolver.as_deref())
+                    .with_ui_font_family(self.last_ui_font_family.clone());
                 let visible = self.flow.layout_visible_blocks(
                     &self.document,
                     self.scroll_y,
@@ -467,7 +468,8 @@ impl RichDocumentView {
         let point = self.window_point_to_canvas(position);
         let mut shaper = GpuiShaper::with_extensions(window, &self.extensions)
             .with_components(&self.document.components)
-            .with_optional_font_resolver(self.font_resolver.as_deref());
+            .with_optional_font_resolver(self.font_resolver.as_deref())
+            .with_ui_font_family(self.last_ui_font_family.clone());
         let hit = self.flow.hit_test_canvas(
             point,
             &self.document,

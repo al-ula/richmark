@@ -19,8 +19,8 @@ use crate::model::{
     SharedStr,
 };
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
+    AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
 };
 use std::ops::Range;
 use std::rc::Rc;
@@ -1001,6 +1001,12 @@ fn build_default_completion_menu(
 ) -> AnyElement {
     let menu_width = px(session.menu_width).min(window.viewport_size().width.max(px(1.0)));
     let shadow = theme.ui.popover_shadow.clone();
+    let pad_xs = theme.ui.spacing_xs;
+    let pad_sm = theme.ui.spacing_sm;
+    let text_xs = theme.ui.text_xs;
+    let text_sm = theme.ui.text_sm;
+    let selected_bg = theme.ui.item_selected_background;
+    let hover_bg = theme.ui.item_hover_background;
 
     let header_status = if session.is_loading() {
         "Syncing…".to_owned()
@@ -1012,7 +1018,7 @@ fn build_default_completion_menu(
 
     let mut list = div()
         .w(menu_width)
-        .p(px(5.0))
+        .p(px((pad_xs * 1.25).max(4.0)))
         .font_family(theme.ui.font_family.clone())
         .rounded(px(theme.ui.popover_radius))
         .bg(theme.ui.popover_background)
@@ -1021,15 +1027,15 @@ fn build_default_completion_menu(
         .shadow(shadow.clone())
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(px((pad_xs * 0.5).max(2.0)))
         .child(
             div()
-                .px(px(8.0))
-                .py(px(3.0))
+                .px(px(pad_sm))
+                .py(px((pad_xs * 0.75).max(2.0)))
                 .flex()
                 .items_center()
                 .justify_between()
-                .text_size(px(10.5))
+                .text_size(px(text_xs))
                 .text_color(theme.canvas.muted_text)
                 .child(session.header_title.clone())
                 .child(header_status),
@@ -1043,9 +1049,9 @@ fn build_default_completion_menu(
         };
         list = list.child(
             div()
-                .px(px(10.0))
-                .py(px(12.0))
-                .text_size(px(12.0))
+                .px(px((pad_sm * 1.25).max(8.0)))
+                .py(px(theme.ui.spacing_md))
+                .text_size(px(text_sm))
                 .text_color(theme.canvas.muted_text)
                 .child(empty_text),
         );
@@ -1065,10 +1071,10 @@ fn build_default_completion_menu(
                 if let Some(category) = category {
                     list = list.child(
                         div()
-                            .px(px(8.0))
-                            .pt(px(5.0))
-                            .pb(px(2.0))
-                            .text_size(px(10.0))
+                            .px(px(pad_sm))
+                            .pt(px((pad_xs * 1.25).max(4.0)))
+                            .pb(px((pad_xs * 0.5).max(2.0)))
+                            .text_size(px((text_xs - 0.5).max(9.0)))
                             .text_color(theme.canvas.muted_text)
                             .child(category.to_owned()),
                     );
@@ -1076,11 +1082,6 @@ fn build_default_completion_menu(
                 previous_category = category;
             }
             let is_selected = absolute_index == session.selected_index;
-            let row_bg = if is_selected {
-                theme.ui.item_selected_background
-            } else {
-                gpui_kit::transparent_black()
-            };
             let view_for_click = view.clone();
             let view_for_hover = view.clone();
 
@@ -1096,7 +1097,7 @@ fn build_default_completion_menu(
             if let Some(subtitle) = &entry.item.subtitle {
                 main_col = main_col.child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(px(text_xs))
                         .text_color(theme.canvas.muted_text)
                         .child(subtitle.clone()),
                 );
@@ -1106,10 +1107,11 @@ fn build_default_completion_menu(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(pad_sm))
                     .child(crate::gpui::emoji::render_emoji_element(
                         icon.as_ref(),
                         16.0,
+                        &theme.ui.font_family,
                         window,
                     ))
                     .child(main_col)
@@ -1118,17 +1120,24 @@ fn build_default_completion_menu(
                 main_col.into_any_element()
             };
 
-            let mut row = div()
-                .id(("rich-completion-row", absolute_index))
-                .px(px(8.0))
-                .py(px(5.0))
+            let mut row = gpui_kit::base::Button::new(("rich-completion-row", absolute_index))
+                .focusable(false)
+                .selected(is_selected)
+                .w_full()
+                .px(px(pad_sm))
+                .py(px((pad_xs * 1.25).max(4.0)))
                 .rounded(px(theme.ui.control_radius))
-                .bg(row_bg)
                 .cursor_pointer()
-                .flex()
-                .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(px(pad_sm))
+                .styles(move |styles| styles.selected(move |style| style.bg(selected_bg)))
+                .hover(move |style| {
+                    if is_selected {
+                        style
+                    } else {
+                        style.bg(hover_bg)
+                    }
+                })
                 .on_hover(move |hovered, _window, cx| {
                     if *hovered {
                         view_for_hover.update(cx, |this, cx| {
@@ -1136,8 +1145,7 @@ fn build_default_completion_menu(
                         });
                     }
                 })
-                .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
-                    cx.stop_propagation();
+                .on_click(move |_, _window, cx| {
                     view_for_click.update(cx, |this, cx| {
                         this.accept_completion_at(absolute_index, cx);
                     });
@@ -1147,13 +1155,13 @@ fn build_default_completion_menu(
             if let Some(badge) = &entry.item.badge {
                 row = row.child(
                     div()
-                        .px(px(6.0))
+                        .px(px((pad_xs * 1.5).max(4.0)))
                         .py(px(1.5))
                         .rounded(px(theme.ui.control_radius))
                         .bg(theme.ui.control_background)
                         .border_1()
                         .border_color(theme.ui.control_border)
-                        .text_size(px(10.0))
+                        .text_size(px((text_xs - 0.5).max(9.0)))
                         .text_color(theme.ui.control_foreground)
                         .child(badge.clone()),
                 );
@@ -1177,15 +1185,15 @@ fn build_default_completion_menu(
 
     list = list.child(
         div()
-            .mt(px(2.0))
-            .pt(px(4.0))
-            .px(px(8.0))
+            .mt(px((pad_xs * 0.5).max(2.0)))
+            .pt(px(pad_xs))
+            .px(px(pad_sm))
             .border_t_1()
             .border_color(theme.ui.separator)
             .flex()
             .items_center()
             .justify_between()
-            .text_size(px(10.0))
+            .text_size(px((text_xs - 0.5).max(9.0)))
             .text_color(theme.canvas.muted_text)
             .child(accept_hint)
             .child("Esc dismiss"),
@@ -1198,7 +1206,7 @@ fn build_default_completion_menu(
     if let Some(detail) = side_detail {
         let mut detail_card = div()
             .w(px(220.0))
-            .p(px(10.0))
+            .p(px((pad_sm * 1.25).max(8.0)))
             .font_family(theme.ui.font_family.clone())
             .rounded(px(theme.ui.popover_radius))
             .bg(theme.ui.popover_background)
@@ -1207,17 +1215,17 @@ fn build_default_completion_menu(
             .shadow(shadow)
             .flex()
             .flex_col()
-            .gap(px(5.0))
+            .gap(px((pad_xs * 1.25).max(4.0)))
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(px(text_sm))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.canvas.text)
                     .child(detail.title.clone()),
             )
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(px(text_xs))
                     .text_color(theme.canvas.muted_text)
                     .child(detail.description.clone()),
             );
@@ -1225,12 +1233,12 @@ fn build_default_completion_menu(
         if let Some(preview) = &detail.preview {
             detail_card = detail_card.child(
                 div()
-                    .p(px(7.0))
+                    .p(px((pad_sm * 0.875).max(6.0)))
                     .rounded(px(theme.ui.card_radius))
                     .bg(theme.ui.card_background)
                     .border_1()
                     .border_color(theme.ui.card_border)
-                    .text_size(px(11.0))
+                    .text_size(px(text_xs))
                     .text_color(theme.canvas.text)
                     .child(preview.clone()),
             );
@@ -1239,7 +1247,7 @@ fn build_default_completion_menu(
         return div()
             .flex()
             .items_start()
-            .gap(px(8.0))
+            .gap(px(pad_sm))
             .child(list)
             .child(detail_card)
             .into_any_element();

@@ -193,7 +193,8 @@ impl RichDocumentView {
 
         let mut shaper = GpuiShaper::with_extensions(window, &self.extensions)
             .with_components(&self.document.components)
-            .with_optional_font_resolver(self.font_resolver.as_deref());
+            .with_optional_font_resolver(self.font_resolver.as_deref())
+            .with_ui_font_family(self.last_ui_font_family.clone());
         let Some(hit) = self.flow.hit_test_canvas(
             canvas_point,
             &self.document,
@@ -405,7 +406,8 @@ impl RichDocumentView {
 
         let mut shaper = GpuiShaper::with_extensions(window, &self.extensions)
             .with_components(&self.document.components)
-            .with_optional_font_resolver(self.font_resolver.as_deref());
+            .with_optional_font_resolver(self.font_resolver.as_deref())
+            .with_ui_font_family(self.last_ui_font_family.clone());
         let hit = self.flow.hit_test_canvas(
             canvas_point,
             &self.document,
@@ -972,7 +974,8 @@ impl EntityInputHandler for RichDocumentView {
         let viewport_width: f32 = bounds.size.width.into();
         let mut shaper = GpuiShaper::with_extensions(window, &self.extensions)
             .with_components(&self.document.components)
-            .with_optional_font_resolver(self.font_resolver.as_deref());
+            .with_optional_font_resolver(self.font_resolver.as_deref())
+            .with_ui_font_family(self.last_ui_font_family.clone());
         let canvas_rect = self.flow.range_bounds_in_block(
             block_id,
             committed_range,
@@ -1006,7 +1009,8 @@ impl EntityInputHandler for RichDocumentView {
         let viewport_width: f32 = self.last_viewport_bounds.size.width.into();
         let mut shaper = GpuiShaper::with_extensions(window, &self.extensions)
             .with_components(&self.document.components)
-            .with_optional_font_resolver(self.font_resolver.as_deref());
+            .with_optional_font_resolver(self.font_resolver.as_deref())
+            .with_ui_font_family(self.last_ui_font_family.clone());
         let hit = self.flow.hit_test_canvas(
             canvas_point,
             &self.document,

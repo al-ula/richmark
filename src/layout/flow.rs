@@ -385,6 +385,14 @@ impl<B: GlyphBackend> FlowLayout<B> {
         self.visibility.get(block_idx).copied().unwrap_or(false)
     }
 
+    /// Invalidates all cached block layouts without modifying [`Document`].
+    pub fn invalidate_all(&mut self) {
+        self.cache.clear();
+        for metric in &mut self.metrics {
+            metric.measured = false;
+        }
+    }
+
     /// Invalidates cached layout for `block_id` (and any enclosing top-level block) without
     /// modifying [`Document`] or bumping block versions.
     pub fn invalidate_block(&mut self, doc: &Document, block_id: BlockId) {

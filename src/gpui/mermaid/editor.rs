@@ -16,11 +16,11 @@ use gpui_kit::{
     ParentElement, Render, Styled, Subscription, WeakEntity, Window, div, px,
 };
 
-fn build_source_document(source: &str) -> Document {
+fn build_source_document(source: &str, mono_font_family: &str) -> Document {
     let mut document = Document::new();
     document.config.horizontal_layout = HorizontalLayout::Fill;
     document.config.fill_margins_pt = Edges::new(8.0, 12.0, 10.0, 12.0);
-    document.config.default_style.font_family = "monospace".into();
+    document.config.default_style.font_family = mono_font_family.into();
     document.config.default_style.font_size_pt = 10.0;
     document.stylesheet.styles.insert(
         StyleId::NORMAL,
@@ -28,7 +28,7 @@ fn build_source_document(source: &str) -> Document {
             id: StyleId::NORMAL,
             name: "Code".into(),
             text: InlineStyle::default()
-                .with_font_family("monospace")
+                .with_font_family(mono_font_family)
                 .with_font_size(10.0),
             space_before_pt: 0.0,
             space_after_pt: 0.0,
@@ -126,7 +126,7 @@ impl MermaidSourceEditor {
         parent_view: WeakEntity<RichDocumentView>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let document = build_source_document(source);
+        let document = build_source_document(source, theme.ui.mono_font_family.as_ref());
         let policy = plain_text_editor_policy(editable);
         let editor_theme = source_editor_theme(theme);
         let editor_view = cx.new(|cx| {
@@ -170,6 +170,7 @@ impl MermaidSourceEditor {
     ) {
         let source_changed = self.last_synced_source != source;
         let theme_changed = self.theme != *theme;
+        let mono_font_changed = self.theme.ui.mono_font_family != theme.ui.mono_font_family;
         let editable_changed = self.editable != editable;
         let zoom_changed = (self.zoom - zoom).abs() > 0.001;
         if !source_changed && !theme_changed && !editable_changed && !zoom_changed {
@@ -185,7 +186,7 @@ impl MermaidSourceEditor {
             // another UpdateMermaidSource command back to the parent document.
             self.syncing_from_parent = true;
             self.last_synced_source = source.to_owned();
-            let replacement = build_source_document(source);
+            let replacement = build_source_document(source, theme.ui.mono_font_family.as_ref());
             self.editor_view.update(cx, |view, cx| {
                 view.replace_document(replacement, cx);
             });
@@ -193,7 +194,16 @@ impl MermaidSourceEditor {
         }
 
         if theme_changed || editable_changed || zoom_changed {
+            let next_mono_font = mono_font_changed.then(|| theme.ui.mono_font_family.clone());
             self.editor_view.update(cx, |view, cx| {
+                if let Some(mono_font) = next_mono_font {
+                    view.document.config.default_style.font_family = mono_font.as_ref().into();
+                    if let Some(normal) = view.document.stylesheet.styles.get_mut(&StyleId::NORMAL)
+                    {
+                        normal.text.font_family = Some(mono_font.as_ref().into());
+                    }
+                    view.flow.invalidate_all();
+                }
                 if theme_changed {
                     view.set_theme(next_theme, cx);
                 }

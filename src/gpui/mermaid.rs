@@ -14,6 +14,7 @@ use crate::gpui::extension::{
     BlockRenderContext, BlockRenderer, CustomRenderOutput, ExtensionPlugin,
     ExtensionRegistrationError, ReadCommandOutcome,
 };
+use crate::gpui::shaper::hsla_to_rgba;
 use crate::gpui::theme::RichTheme;
 use crate::gpui::view::RichDocumentView;
 use crate::layout::{Size, pt_to_px};
@@ -21,9 +22,9 @@ use crate::model::{
     BlockId, BlockKind, BlockNode, BlockStyle, DocumentSelection, HistoryMergeGroup,
     InsertMermaidDiagram, InteractionPolicy, MermaidBackend, MermaidBlockStatus,
     MermaidBlockStatusQuery, MermaidData, MermaidRenderError, MermaidRenderStatus, MermaidSpec,
-    MermaidSvgLabel, MermaidThemePalette, MermaidViewMode, RgbaColor, SetMermaidCaption,
-    SetMermaidViewMode, Step, SvgViewBox, ToggleMermaidViewMode, Transaction, UpdateMermaidSource,
-    extract_svg_labels, find_editable_mermaid_label, hash_mermaid_source,
+    MermaidSvgLabel, MermaidThemePalette, MermaidViewMode, SetMermaidCaption, SetMermaidViewMode,
+    Step, SvgViewBox, ToggleMermaidViewMode, Transaction, UpdateMermaidSource, extract_svg_labels,
+    find_editable_mermaid_label, hash_mermaid_source,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -1615,7 +1616,8 @@ fn run_background_compile_and_raster(
     }
 }
 
-fn style_code_pill(
+#[allow(clippy::too_many_arguments)]
+fn style_header_button(
     id: (&'static str, u64),
     zoom: f32,
     radius_pt: f32,
@@ -1623,14 +1625,13 @@ fn style_code_pill(
     hover_background: Hsla,
     border: Hsla,
     foreground: Hsla,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    div()
-        .id(id)
+    selected: bool,
+) -> gpui_kit::base::Button {
+    gpui_kit::base::Button::new(id)
+        .focusable(false)
+        .selected(selected)
         .h(px(pt_to_px(15.0, zoom)))
         .px(px(pt_to_px(6.5, zoom)))
-        .flex()
-        .items_center()
-        .justify_center()
         .rounded(px(pt_to_px(radius_pt, zoom)))
         .border_1()
         .border_color(border)
@@ -1661,50 +1662,51 @@ fn build_header_bar(
     let copy_parent = parent_view.clone();
     let copy_editor = editor_entity;
 
-    let mode_pill = |id_prefix: &'static str,
-                     label: &'static str,
-                     target_mode: MermaidViewMode,
-                     active: bool| {
-        let (bg, hover_bg, border, fg) = if active {
-            (
-                theme.ui.control_active_background,
-                theme.ui.control_active_background,
-                theme.ui.control_active_border,
-                theme.ui.control_active_foreground,
-            )
-        } else {
-            (
-                theme.ui.control_background,
-                theme.ui.control_hover_background,
-                theme.ui.control_border,
-                theme.ui.control_foreground,
-            )
-        };
+    let mode_tab = |id_prefix: &'static str,
+                    label: &'static str,
+                    target_mode: MermaidViewMode,
+                    active: bool,
+                    position: usize| {
+        let active_bg = theme.ui.control_active_background;
+        let active_border = theme.ui.control_active_border;
+        let active_fg = theme.ui.control_active_foreground;
+        let hover_bg = theme.ui.control_hover_background;
         let parent_for_mode = parent_view.clone();
-        style_code_pill(
-            (id_prefix, block_id.0),
-            zoom,
-            theme.ui.control_radius,
-            bg,
-            hover_bg,
-            border,
-            fg,
-        )
-        .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
-            if let Some(view) = parent_for_mode.upgrade() {
-                view.update(cx, |view, cx| {
-                    view.dispatch_extension_command(
-                        SetMermaidViewMode {
-                            block_id,
-                            mode: target_mode,
-                        },
-                        cx,
-                    );
-                });
-            }
-            cx.stop_propagation();
-        })
-        .child(label)
+        gpui_kit::base::Tab::new((id_prefix, block_id.0))
+            .selected(active)
+            .set_position(position, 3)
+            .h(px(pt_to_px(15.0, zoom)))
+            .px(px(pt_to_px(6.5, zoom)))
+            .rounded(px(pt_to_px(theme.ui.control_radius, zoom)))
+            .border_1()
+            .border_color(theme.ui.control_border)
+            .bg(theme.ui.control_background)
+            .text_size(px(pt_to_px(8.0, zoom)))
+            .text_color(theme.ui.control_foreground)
+            .cursor_pointer()
+            .styles(move |styles| {
+                styles.selected(move |style| {
+                    style
+                        .bg(active_bg)
+                        .border_color(active_border)
+                        .text_color(active_fg)
+                })
+            })
+            .hover(move |style| if active { style } else { style.bg(hover_bg) })
+            .on_click(move |_event, _window, cx| {
+                if let Some(view) = parent_for_mode.upgrade() {
+                    view.update(cx, |view, cx| {
+                        view.dispatch_extension_command(
+                            SetMermaidViewMode {
+                                block_id,
+                                mode: target_mode,
+                            },
+                            cx,
+                        );
+                    });
+                }
+            })
+            .child(label)
     };
 
     let show_divider = mode != MermaidViewMode::Diagram;
@@ -1733,24 +1735,33 @@ fn build_header_bar(
                 .items_center()
                 .gap(px(pt_to_px(4.0, zoom)))
                 .when(show_modes, |row| {
-                    row.child(mode_pill(
-                        "mermaid-mode-diagram",
-                        "Diagram",
-                        MermaidViewMode::Diagram,
-                        mode == MermaidViewMode::Diagram,
-                    ))
-                    .child(mode_pill(
-                        "mermaid-mode-split",
-                        "Split",
-                        MermaidViewMode::Split,
-                        mode == MermaidViewMode::Split,
-                    ))
-                    .child(mode_pill(
-                        "mermaid-mode-source",
-                        "Source",
-                        MermaidViewMode::Source,
-                        mode == MermaidViewMode::Source,
-                    ))
+                    row.child(
+                        gpui_kit::base::Tabs::new(("mermaid-mode-tabs", block_id.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(pt_to_px(4.0, zoom)))
+                            .child(mode_tab(
+                                "mermaid-mode-diagram",
+                                "Diagram",
+                                MermaidViewMode::Diagram,
+                                mode == MermaidViewMode::Diagram,
+                                1,
+                            ))
+                            .child(mode_tab(
+                                "mermaid-mode-split",
+                                "Split",
+                                MermaidViewMode::Split,
+                                mode == MermaidViewMode::Split,
+                                2,
+                            ))
+                            .child(mode_tab(
+                                "mermaid-mode-source",
+                                "Source",
+                                MermaidViewMode::Source,
+                                mode == MermaidViewMode::Source,
+                                3,
+                            )),
+                    )
                 })
                 .when(show_copy, |row| {
                     let (bg, hover_bg, border, fg, label) = if copied {
@@ -1771,7 +1782,7 @@ fn build_header_bar(
                         )
                     };
                     row.child(
-                        style_code_pill(
+                        style_header_button(
                             ("mermaid-copy", block_id.0),
                             zoom,
                             theme.ui.control_radius,
@@ -1779,9 +1790,10 @@ fn build_header_bar(
                             hover_bg,
                             border,
                             fg,
+                            copied,
                         )
                         .min_w(px(pt_to_px(42.0, zoom)))
-                        .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
+                        .on_click(move |_event, _window, cx| {
                             let text = copy_editor
                                 .as_ref()
                                 .map(|editor| editor.read(cx).current_source(cx))
@@ -1815,7 +1827,6 @@ fn build_header_bar(
                             if let Some(view) = copy_parent.upgrade() {
                                 view.update(cx, |_, cx| cx.notify());
                             }
-                            cx.stop_propagation();
                         })
                         .child(label),
                     )
@@ -2065,7 +2076,7 @@ fn build_diagram_body(
                         )
                         .when(policy.editing.enabled, |row| {
                             row.child(
-                                style_code_pill(
+                                style_header_button(
                                     ("mermaid-error-split", block_id.0),
                                     zoom,
                                     theme.ui.control_radius,
@@ -2073,8 +2084,9 @@ fn build_diagram_body(
                                     theme.ui.control_hover_background,
                                     theme.ui.control_border,
                                     theme.ui.control_foreground,
+                                    false,
                                 )
-                                .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
+                                .on_click(move |_event, _window, cx| {
                                     if let Some(view) = split_parent.upgrade() {
                                         view.update(cx, |view, cx| {
                                             view.dispatch_extension_command(
@@ -2086,7 +2098,6 @@ fn build_diagram_body(
                                             );
                                         });
                                     }
-                                    cx.stop_propagation();
                                 })
                                 .child("Open Split Editor"),
                             )
@@ -2172,12 +2183,6 @@ fn quantize_device_px(raw: f32) -> u32 {
 
 fn palette_from_rich_theme(theme: &RichTheme) -> MermaidThemePalette {
     MermaidTheme::resolve(theme).palette
-}
-
-fn hsla_to_rgba(color: Hsla) -> RgbaColor {
-    let rgba = color.to_rgb();
-    let to_u8 = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() as u8;
-    RgbaColor::rgba(to_u8(rgba.r), to_u8(rgba.g), to_u8(rgba.b), to_u8(rgba.a))
 }
 
 fn escape_html(raw: &str) -> String {

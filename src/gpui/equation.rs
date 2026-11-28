@@ -18,6 +18,7 @@ use crate::gpui::extension::{
 use crate::gpui::overlay::{
     OverlayAnchor, OverlayDismissPolicy, OverlayId, OverlayPlacement, OverlaySpec, OverlayZLayer,
 };
+use crate::gpui::shaper::hsla_to_rgba;
 use crate::gpui::theme::RichTheme;
 use crate::gpui::view::{
     InputRule, InputRuleContext, InputRuleFeature, InputRuleMatch, RichDocumentEvent,
@@ -38,8 +39,8 @@ use crate::model::{
 use gpui_kit::{
     AnyElement, App, AppContext, AssetSource, AsyncApp, ClipboardItem, Context, Corners,
     DevicePixels, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, ParsedSvg, RenderImage, Rgba, Size as GpuiSize, Styled, SvgRenderer, SvgSize,
-    Task, WeakEntity, Window, canvas, div, px,
+    ParentElement, ParsedSvg, RenderImage, Size as GpuiSize, Styled, SvgRenderer, SvgSize, Task,
+    WeakEntity, Window, canvas, div, px,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -993,16 +994,6 @@ enum EquationVisual {
     },
     Loading,
     Error(EquationRenderError),
-}
-
-fn hsla_to_rgba(color: Hsla) -> RgbaColor {
-    let rgba: Rgba = color.into();
-    RgbaColor::rgba(
-        (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8,
-        (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8,
-        (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8,
-        (rgba.a.clamp(0.0, 1.0) * 255.0).round() as u8,
-    )
 }
 
 fn quantize_device_px(value: f32) -> u32 {
@@ -2293,6 +2284,7 @@ fn build_equation_preview_element(
     row.into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn style_header_pill(
     id: (&'static str, u64),
     zoom: f32,
@@ -2301,14 +2293,13 @@ fn style_header_pill(
     hover_background: Hsla,
     border: Hsla,
     foreground: Hsla,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    div()
-        .id(id)
+    selected: bool,
+) -> gpui_kit::base::Button {
+    gpui_kit::base::Button::new(id)
+        .focusable(false)
+        .selected(selected)
         .h(px(pt_to_px(15.0, zoom)))
         .px(px(pt_to_px(6.5, zoom)))
-        .flex()
-        .items_center()
-        .justify_center()
         .rounded(px(pt_to_px(radius_pt, zoom)))
         .border_1()
         .border_color(border)
@@ -2359,8 +2350,9 @@ fn build_block_edit_header(
         copy_hover_bg,
         copy_border,
         copy_fg,
+        copied,
     )
-    .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
+    .on_click(move |_event, _window, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(copy_source.clone()));
         let state_weak = Rc::downgrade(&copy_state);
         let parent_weak = copy_parent.clone();
@@ -2390,7 +2382,6 @@ fn build_block_edit_header(
         if let Some(view) = copy_parent.upgrade() {
             view.update(cx, |_view, cx| cx.notify());
         }
-        cx.stop_propagation();
     })
     .child(copy_label);
 
@@ -2403,8 +2394,9 @@ fn build_block_edit_header(
         theme.ui.primary_hover_background,
         theme.ui.primary_background,
         theme.ui.primary_foreground,
+        false,
     )
-    .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+    .on_click(move |_event, window, cx| {
         if let Some(view) = done_parent.upgrade() {
             view.update(cx, |view, cx| {
                 view.dispatch_extension_command(
@@ -2417,7 +2409,6 @@ fn build_block_edit_header(
                 window.focus(&view.focus_handle, cx);
             });
         }
-        cx.stop_propagation();
     })
     .child("Done");
 

@@ -289,6 +289,17 @@ pub fn rgba_to_hsla(color: RgbaColor) -> Hsla {
     .into()
 }
 
+/// Converts a GPUI `Hsla` color into a model [`RgbaColor`].
+pub fn hsla_to_rgba(color: Hsla) -> RgbaColor {
+    let rgba: Rgba = color.into();
+    RgbaColor::rgba(
+        (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgba.a.clamp(0.0, 1.0) * 255.0).round() as u8,
+    )
+}
+
 /// Builds a GPUI [`Font`] from a `ShaperRunSpec`, resolving generic aliases and missing cross-OS
 /// families to installed faces with bold and italic support.
 pub fn to_gpui_font(run: &ShaperRunSpec, window: &Window) -> Font {
@@ -319,6 +330,7 @@ pub struct GpuiShaper<'window, 'registry> {
     font_resolver: Option<&'registry FontResolver>,
     components: Option<&'registry ComponentStore>,
     footnote_numbers: Option<Arc<HashMap<AnchorId, u32>>>,
+    ui_font_family: SharedString,
 }
 
 impl<'window> GpuiShaper<'window, 'window> {
@@ -330,6 +342,7 @@ impl<'window> GpuiShaper<'window, 'window> {
             font_resolver: None,
             components: None,
             footnote_numbers: None,
+            ui_font_family: SharedString::from(".SystemUIFont"),
         }
     }
 }
@@ -346,7 +359,19 @@ impl<'window, 'registry> GpuiShaper<'window, 'registry> {
             font_resolver: None,
             components: None,
             footnote_numbers: None,
+            ui_font_family: SharedString::from(".SystemUIFont"),
         }
+    }
+
+    /// Configures the UI chrome font family used when measuring built-in inline objects such as
+    /// smart chips, footnote references, and fallback custom badges.
+    pub fn with_ui_font_family(mut self, font_family: impl Into<SharedString>) -> Self {
+        self.ui_font_family = font_family.into();
+        self
+    }
+
+    fn ui_font(&self) -> Font {
+        gpui_kit::font(self.ui_font_family.clone())
     }
 
     fn measure_inline_object_inner(
@@ -372,7 +397,7 @@ impl<'window, 'registry> GpuiShaper<'window, 'registry> {
                 let font_size = px(pt_to_px(10.0, zoom));
                 let run = TextRun {
                     len: label.len(),
-                    font: gpui_kit::font(".SystemUIFont"),
+                    font: self.ui_font(),
                     color: rgba_to_hsla(RgbaColor::BLACK),
                     background_color: None,
                     underline: None,
@@ -396,7 +421,7 @@ impl<'window, 'registry> GpuiShaper<'window, 'registry> {
                 let font_size = px(pt_to_px(8.5, zoom));
                 let run = TextRun {
                     len: text.len(),
-                    font: gpui_kit::font(".SystemUIFont"),
+                    font: self.ui_font(),
                     color: rgba_to_hsla(RgbaColor::LINK),
                     background_color: None,
                     underline: None,
@@ -445,7 +470,7 @@ impl<'window, 'registry> GpuiShaper<'window, 'registry> {
                 let font_size = px(pt_to_px(10.0, zoom));
                 let run = TextRun {
                     len: label.len(),
-                    font: gpui_kit::font(".SystemUIFont"),
+                    font: self.ui_font(),
                     color: rgba_to_hsla(RgbaColor::BLACK),
                     background_color: None,
                     underline: None,
@@ -520,7 +545,7 @@ impl TextShaper for GpuiShaper<'_, '_> {
             color_ranges.push((0..text.len(), RgbaColor::BLACK));
             gpui_runs.push(TextRun {
                 len: text.len(),
-                font: gpui_kit::font(".SystemUIFont"),
+                font: self.ui_font(),
                 color: rgba_to_hsla(RgbaColor::BLACK),
                 background_color: None,
                 underline: None,

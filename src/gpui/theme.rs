@@ -331,6 +331,20 @@ impl BlockTheme {
 pub struct UiTheme {
     /// UI chrome font family used for labels, badges, popovers, and buttons.
     pub font_family: SharedString,
+    /// Monospace UI font family used for embedded source editors (such as Mermaid and LaTeX).
+    pub mono_font_family: SharedString,
+    /// Extra-small UI text size in pixels (captions, hints, badges, and compact control labels).
+    pub text_xs: f32,
+    /// Small UI text size in pixels (menu items, popover headings, and dialog labels).
+    pub text_sm: f32,
+    /// Extra-small UI spacing step in pixels (tight control gaps and compact padding).
+    pub spacing_xs: f32,
+    /// Small UI spacing step in pixels (default popover padding and item gaps).
+    pub spacing_sm: f32,
+    /// Medium UI spacing step in pixels (section padding and card separation).
+    pub spacing_md: f32,
+    /// Full pill corner radius in pixels for rounded badges and chips.
+    pub pill_radius: f32,
     /// Background fill for floating popovers and menus.
     pub popover_background: Hsla,
     /// Border stroke color for floating popovers and menus.
@@ -401,6 +415,13 @@ impl UiTheme {
         let link = rgba_to_hsla(RgbaColor::LINK);
         Self {
             font_family: SharedString::from(".SystemUIFont"),
+            mono_font_family: SharedString::from("monospace"),
+            text_xs: 10.5,
+            text_sm: 12.0,
+            spacing_xs: 4.0,
+            spacing_sm: 8.0,
+            spacing_md: 12.0,
+            pill_radius: 9999.0,
             popover_background: rgba_to_hsla(RgbaColor::WHITE),
             popover_border: rgba_to_hsla(RgbaColor::rgb(0xd0, 0xd7, 0xde)),
             popover_radius: 8.0,
@@ -446,6 +467,13 @@ impl UiTheme {
         let accent = rgba_to_hsla(RgbaColor::rgb(0x58, 0xa6, 0xff));
         Self {
             font_family: SharedString::from(".SystemUIFont"),
+            mono_font_family: SharedString::from("monospace"),
+            text_xs: 10.5,
+            text_sm: 12.0,
+            spacing_xs: 4.0,
+            spacing_sm: 8.0,
+            spacing_md: 12.0,
+            pill_radius: 9999.0,
             popover_background: rgba_to_hsla(RgbaColor::rgb(0x1c, 0x21, 0x28)),
             popover_border: rgba_to_hsla(RgbaColor::rgb(0x37, 0x3e, 0x47)),
             popover_radius: 8.0,
@@ -667,6 +695,7 @@ impl RichTheme {
         let mut resolved = if is_dark { Self::dark() } else { Self::light() };
         let colors = &theme.tokens.colors;
         let radius = &theme.tokens.radius;
+        let spacing = &theme.tokens.spacing;
         let typography = &theme.tokens.typography;
         let shadow = &theme.tokens.shadow;
 
@@ -715,6 +744,15 @@ impl RichTheme {
         if !typography.sans.is_empty() {
             resolved.ui.font_family = typography.sans.clone();
         }
+        if !typography.mono.is_empty() {
+            resolved.ui.mono_font_family = typography.mono.clone();
+        }
+        resolved.ui.text_xs = f32::from(typography.xs.size).max(8.0);
+        resolved.ui.text_sm = f32::from(typography.sm.size).max(9.0);
+        resolved.ui.spacing_xs = f32::from(spacing.xs).max(2.0);
+        resolved.ui.spacing_sm = f32::from(spacing.sm).max(4.0);
+        resolved.ui.spacing_md = f32::from(spacing.md).max(6.0);
+        resolved.ui.pill_radius = f32::from(radius.full).max(0.0);
         resolved.ui.popover_background = colors.surface;
         resolved.ui.popover_border = colors.border;
         resolved.ui.popover_radius = f32::from(radius.lg);
@@ -892,17 +930,31 @@ mod tests {
     fn paper_and_ui_tokens_are_decoupled_and_gpui_theme_syncs_all_domains() {
         let mut base = GpuiBaseTheme::default();
         base.tokens.typography.sans = SharedString::from("Inter");
+        base.tokens.typography.mono = SharedString::from("JetBrains Mono");
+        base.tokens.typography.xs.size = px(11.0);
+        base.tokens.typography.sm.size = px(13.0);
+        base.tokens.spacing.xs = px(5.0);
+        base.tokens.spacing.sm = px(9.0);
+        base.tokens.spacing.md = px(14.0);
         base.tokens.radius.sm = px(2.0);
         base.tokens.radius.md = px(7.0);
         base.tokens.radius.lg = px(11.0);
+        base.tokens.radius.full = px(512.0);
         base.tokens.colors.destructive = rgba_to_hsla(RgbaColor::rgb(0xde, 0x22, 0x33));
         base.tokens.colors.ring = rgba_to_hsla(RgbaColor::rgb(0x11, 0x66, 0xee));
 
         let mut theme = RichTheme::from_gpui_theme(&base);
         assert_eq!(theme.ui.font_family.as_ref(), "Inter");
+        assert_eq!(theme.ui.mono_font_family.as_ref(), "JetBrains Mono");
+        assert_eq!(theme.ui.text_xs, 11.0);
+        assert_eq!(theme.ui.text_sm, 13.0);
+        assert_eq!(theme.ui.spacing_xs, 5.0);
+        assert_eq!(theme.ui.spacing_sm, 9.0);
+        assert_eq!(theme.ui.spacing_md, 14.0);
         assert_eq!(theme.paper.radius, 2.0);
         assert_eq!(theme.ui.card_radius, 7.0);
         assert_eq!(theme.ui.popover_radius, 11.0);
+        assert_eq!(theme.ui.pill_radius, 512.0);
         assert_eq!(theme.ui.danger_foreground, base.tokens.colors.destructive);
         assert_eq!(theme.ui.focus_ring, base.tokens.colors.ring);
 

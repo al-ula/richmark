@@ -7,6 +7,7 @@ use crate::model::{
         VARIABLE_KIND,
     },
 };
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{AnyElement, App, Entity, StatefulInteractiveElement, Window};
 use std::rc::Rc;
 
@@ -456,10 +457,15 @@ pub(crate) fn build_dropdown_options(
         return Some((renderer(&snapshot, window, cx), option_count, true));
     }
     let hover_bg = theme.ui.item_hover_background;
+    let selected_bg = theme.ui.item_selected_background;
+    let selected_fg = theme.ui.item_selected_foreground;
+    let pad_sm = theme.ui.spacing_sm;
+    let pad_xs = theme.ui.spacing_xs;
     let mut menu = gpui_kit::div()
         .id("rich-dropdown-options")
-        .p(gpui_kit::px(6.0))
+        .p(gpui_kit::px((pad_sm * 0.75).max(4.0)))
         .font_family(theme.ui.font_family.clone())
+        .text_size(gpui_kit::px(theme.ui.text_sm))
         .rounded(gpui_kit::px(theme.ui.popover_radius))
         .bg(theme.ui.popover_background)
         .border_1()
@@ -469,37 +475,36 @@ pub(crate) fn build_dropdown_options(
         .max_h(gpui_kit::px(240.0))
         .overflow_y_scroll()
         .flex_col()
-        .gap(gpui_kit::px(2.0));
+        .gap(gpui_kit::px((pad_xs * 0.5).max(2.0)));
     for option in options {
         let selected = option.id == selected_id;
-        let row_bg = if selected {
-            theme.ui.item_selected_background
-        } else {
-            gpui_kit::transparent_black()
-        };
-        let row = gpui_kit::div()
-            .id(format!("rich-dropdown-option-{}", option.id))
-            .px(gpui_kit::px(8.0))
-            .py(gpui_kit::px(5.0))
+        let view_for_option = view.clone();
+        let block_id = popover.block_id;
+        let object_id = popover.object_id;
+        let option_id = option.id.clone();
+        let row = gpui_kit::base::Button::new(format!("rich-dropdown-option-{}", option.id))
+            .focusable(false)
+            .selected(selected)
+            .disabled(!can_choose)
+            .w_full()
+            .justify_start()
+            .px(gpui_kit::px(pad_sm))
+            .py(gpui_kit::px((pad_xs * 1.25).max(4.0)))
             .rounded(gpui_kit::px(theme.ui.control_radius))
-            .bg(row_bg)
-            .text_color(if selected {
-                theme.ui.item_selected_foreground
-            } else {
-                theme.canvas.text
+            .text_size(gpui_kit::px(theme.ui.text_sm))
+            .text_color(theme.canvas.text)
+            .styles(move |styles| {
+                styles
+                    .selected(move |style| style.bg(selected_bg).text_color(selected_fg))
+                    .disabled(|style| style.opacity(0.65))
             })
-            .child(option.label);
-        menu = if can_choose {
-            let view_for_option = view.clone();
-            let block_id = popover.block_id;
-            let object_id = popover.object_id;
-            let option_id = option.id;
-            let interactive_row = if selected {
-                row.cursor_pointer()
-            } else {
-                row.cursor_pointer().hover(move |style| style.bg(hover_bg))
-            };
-            menu.child(interactive_row.on_click(move |_, _, cx| {
+            .hover(
+                move |style| {
+                    if selected { style } else { style.bg(hover_bg) }
+                },
+            )
+            .when(can_choose, |button| button.cursor_pointer())
+            .on_click(move |_, _, cx| {
                 view_for_option.update(cx, |this, cx| {
                     this.dispatch_command(
                         RichCommand::Component(ComponentCommand::SelectDropdownOption {
@@ -511,10 +516,9 @@ pub(crate) fn build_dropdown_options(
                     );
                     this.dismiss_chip_popover(cx);
                 });
-            }))
-        } else {
-            menu.child(row)
-        };
+            })
+            .child(option.label);
+        menu = menu.child(row);
     }
     Some((menu.into_any_element(), option_count, false))
 }

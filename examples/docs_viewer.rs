@@ -1889,7 +1889,11 @@ impl Render for DocsViewerApp {
             root = root.child(format_bar);
         }
 
-        let mut root = root.child(RichEditor::new(&self.document_view).flex_1().size_full());
+        let mut root = root.child(
+            gpui_kit::base::FocusableExt::focus_ring(RichEditor::new(&self.document_view), false)
+                .flex_1()
+                .size_full(),
+        );
 
         if self.font_menu_open && policy.editing.enabled {
             let menu_bg = if dark { rgb(0x161b22) } else { rgb(0xffffff) };
