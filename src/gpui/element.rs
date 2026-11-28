@@ -1637,8 +1637,7 @@ impl Element for RichDocumentElement {
                     window.paint_quad(fill(bounds, theme.canvas.desk_background));
                 }
 
-                let sheet_height = (prepaint.total_height - sheet.top_y - sheet.desk_margin)
-                    .max(viewport_height - sheet.top_y + prepaint.scroll_y);
+                let sheet_height = sheet.resolve_height(prepaint.total_height, viewport_height);
                 let sheet_origin = canvas_to_window(sheet.x, sheet.top_y);
                 let sheet_bounds =
                     Bounds::new(sheet_origin, size(px(sheet.width), px(sheet_height)));

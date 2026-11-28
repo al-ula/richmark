@@ -7,7 +7,8 @@ use crate::layout::line::{HitResult, LineFragment, ParagraphLayout};
 use crate::layout::shaper::{GlyphBackend, TextShaper};
 use crate::model::{
     Affinity, BlockId, BlockKind, BlockNode, BlockWidth, DocPos, Document, DocumentLayoutConfig,
-    DocumentSelection, Edges, HorizontalLayout, InlineObjectId, ListId, PathSegment, StyleSheet,
+    DocumentSelection, Edges, HorizontalLayout, InlineObjectId, ListId, PaperMinHeight,
+    PathSegment, StyleSheet,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -135,6 +136,17 @@ pub struct TableColumnDividerHit {
     pub total_width_px: f32,
 }
 
+/// Resolved minimum-height strategy for [`PaperSheetGeometry`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ResolvedPaperMinHeight {
+    /// Fits document content and page margins with no viewport-based minimum.
+    Content,
+    /// Starts smaller than the viewport by insetting top and bottom desk margins equally.
+    Viewport,
+    /// Enforces a fixed minimum sheet height in logical pixels.
+    FixedPx(f32),
+}
+
 /// Canvas-space horizontal bounds of the continuous infinite-length paper sheet.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PaperSheetGeometry {
@@ -146,6 +158,24 @@ pub struct PaperSheetGeometry {
     pub margin_top: f32,
     pub margin_bottom: f32,
     pub desk_margin: f32,
+    pub min_height: ResolvedPaperMinHeight,
+}
+
+impl PaperSheetGeometry {
+    /// Resolves the painted paper sheet height in logical pixels for the given canvas height
+    /// and viewport height.
+    pub fn resolve_height(&self, total_height: f32, viewport_height: f32) -> f32 {
+        let content_sheet_height = (total_height - self.top_y - self.desk_margin).max(0.0);
+        match self.min_height {
+            ResolvedPaperMinHeight::Content => content_sheet_height,
+            ResolvedPaperMinHeight::Viewport => {
+                let viewport_sheet_height =
+                    (viewport_height - self.top_y - self.desk_margin).max(0.0);
+                content_sheet_height.max(viewport_sheet_height)
+            }
+            ResolvedPaperMinHeight::FixedPx(min_px) => content_sheet_height.max(min_px.max(0.0)),
+        }
+    }
 }
 
 /// Resolved horizontal metrics separating viewport-filling reflow from infinite-length paper layout.
@@ -183,12 +213,19 @@ pub fn resolve_horizontal_metrics(
             }
         }
         HorizontalLayout::Paper(spec) => {
-            let desk_margin = pt_to_px(spec.desk_margin_pt, zoom);
+            let desk_margin = pt_to_px(spec.desk_margin_pt.max(0.0), zoom);
             let paper_width = pt_to_px(spec.width_pt, zoom).max(200.0);
             let mut margin_left = pt_to_px(spec.margins_pt.left.max(0.0), zoom);
             let mut margin_right = pt_to_px(spec.margins_pt.right.max(0.0), zoom);
             let margin_top = pt_to_px(spec.margins_pt.top.max(0.0), zoom);
             let margin_bottom = pt_to_px(spec.margins_pt.bottom.max(0.0), zoom);
+            let min_height = match spec.min_height {
+                PaperMinHeight::Content => ResolvedPaperMinHeight::Content,
+                PaperMinHeight::Viewport => ResolvedPaperMinHeight::Viewport,
+                PaperMinHeight::FixedPt(height_pt) => {
+                    ResolvedPaperMinHeight::FixedPx(pt_to_px(height_pt.max(0.0), zoom))
+                }
+            };
             let max_horizontal = (paper_width - 120.0).max(0.0);
             let total_horizontal = margin_left + margin_right;
             if total_horizontal > max_horizontal && total_horizontal > 0.0 {
@@ -210,6 +247,7 @@ pub fn resolve_horizontal_metrics(
                     margin_top,
                     margin_bottom,
                     desk_margin,
+                    min_height,
                 }),
                 column_x: sheet_x + margin_left,
                 column_width,
@@ -299,6 +337,7 @@ pub struct FlowLayout<B: GlyphBackend> {
     leaf_order: HashMap<BlockId, usize>,
     top_padding_px: f32,
     bottom_padding_px: f32,
+    min_total_height_px: f32,
     last_column_width: f32,
     last_zoom: f32,
     last_horizontal_layout: HorizontalLayout,
@@ -320,6 +359,7 @@ impl<B: GlyphBackend> Default for FlowLayout<B> {
             leaf_order: HashMap::new(),
             top_padding_px: 0.0,
             bottom_padding_px: 0.0,
+            min_total_height_px: 0.0,
             last_column_width: 0.0,
             last_zoom: 1.0,
             last_horizontal_layout: HorizontalLayout::default(),
@@ -369,7 +409,8 @@ impl<B: GlyphBackend> FlowLayout<B> {
         true
     }
     pub fn total_height(&self) -> f32 {
-        self.top_padding_px + self.height_index.total_height() + self.bottom_padding_px
+        (self.top_padding_px + self.height_index.total_height() + self.bottom_padding_px)
+            .max(self.min_total_height_px)
     }
 
     pub fn block_y(&self, block_idx: usize) -> f32 {
@@ -433,9 +474,16 @@ impl<B: GlyphBackend> FlowLayout<B> {
         if let Some(sheet) = horizontal.paper_sheet {
             self.top_padding_px = sheet.top_y + sheet.margin_top;
             self.bottom_padding_px = sheet.margin_bottom + sheet.desk_margin;
+            self.min_total_height_px = match sheet.min_height {
+                ResolvedPaperMinHeight::FixedPx(height_px) => {
+                    sheet.top_y + height_px + sheet.desk_margin
+                }
+                ResolvedPaperMinHeight::Content | ResolvedPaperMinHeight::Viewport => 0.0,
+            };
         } else {
             self.top_padding_px = pt_to_px(doc.config.fill_margins_pt.top.max(0.0), zoom);
             self.bottom_padding_px = pt_to_px(doc.config.fill_margins_pt.bottom.max(0.0), zoom);
+            self.min_total_height_px = 0.0;
         }
 
         let active_margins_pt = doc.config.active_margins_pt();

@@ -676,12 +676,28 @@ impl BlockStyle {
     }
 }
 
+/// Minimum height strategy for the continuous paper sheet in [`HorizontalLayout::Paper`] mode.
+#[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub enum PaperMinHeight {
+    /// Fits document content and page margins with no viewport-based minimum.
+    Content,
+    /// Starts smaller than the viewport by insetting top and bottom desk margins equally,
+    /// growing as document content expands.
+    #[default]
+    Viewport,
+    /// Enforces a fixed minimum sheet height in typographic points (scaled by zoom),
+    /// growing as document content expands.
+    FixedPt(f32),
+}
+
 /// Physical geometry of a continuous, infinite-length paper sheet in typographic points.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PaperSpec {
     pub width_pt: f32,
     pub margins_pt: Edges,
     pub desk_margin_pt: f32,
+    #[serde(default)]
+    pub min_height: PaperMinHeight,
 }
 
 impl PaperSpec {
@@ -690,6 +706,7 @@ impl PaperSpec {
         width_pt: 612.0,
         margins_pt: Edges::MARGINS_NORMAL,
         desk_margin_pt: 24.0,
+        min_height: PaperMinHeight::Viewport,
     };
 
     /// Compact reading sheet (520pt) with 0.5 in (36pt) margins.
@@ -697,6 +714,7 @@ impl PaperSpec {
         width_pt: 520.0,
         margins_pt: Edges::MARGINS_NARROW,
         desk_margin_pt: 24.0,
+        min_height: PaperMinHeight::Viewport,
     };
 
     /// Wide sheet (760pt) with 0.75 in (54pt) margins.
@@ -704,11 +722,24 @@ impl PaperSpec {
         width_pt: 760.0,
         margins_pt: Edges::MARGINS_MODERATE,
         desk_margin_pt: 24.0,
+        min_height: PaperMinHeight::Viewport,
     };
 
     /// Returns a copy of this paper specification with updated page `margins_pt`.
     pub const fn with_margins(mut self, margins_pt: Edges) -> Self {
         self.margins_pt = margins_pt;
+        self
+    }
+
+    /// Returns a copy of this paper specification with updated desk spacing in typographic points.
+    pub const fn with_desk_margin(mut self, desk_margin_pt: f32) -> Self {
+        self.desk_margin_pt = desk_margin_pt;
+        self
+    }
+
+    /// Returns a copy of this paper specification with an updated minimum sheet height strategy.
+    pub const fn with_min_height(mut self, min_height: PaperMinHeight) -> Self {
+        self.min_height = min_height;
         self
     }
 }

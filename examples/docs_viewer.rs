@@ -1219,7 +1219,10 @@ impl Render for DocsViewerApp {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _event, _window, cx| {
-                            let next_spec = PaperSpec::NARROW.with_margins(current_paper_margins);
+                            let next_spec = PaperSpec::NARROW
+                                .with_margins(current_paper_margins)
+                                .with_desk_margin(paper_spec.desk_margin_pt)
+                                .with_min_height(paper_spec.min_height);
                             this.last_paper_spec = next_spec;
                             this.document_view.update(cx, |view, cx| {
                                 view.dispatch_command(
@@ -1242,7 +1245,10 @@ impl Render for DocsViewerApp {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _event, _window, cx| {
-                            let next_spec = PaperSpec::LETTER.with_margins(current_paper_margins);
+                            let next_spec = PaperSpec::LETTER
+                                .with_margins(current_paper_margins)
+                                .with_desk_margin(paper_spec.desk_margin_pt)
+                                .with_min_height(paper_spec.min_height);
                             this.last_paper_spec = next_spec;
                             this.document_view.update(cx, |view, cx| {
                                 view.dispatch_command(
@@ -1265,7 +1271,10 @@ impl Render for DocsViewerApp {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _event, _window, cx| {
-                            let next_spec = PaperSpec::WIDE.with_margins(current_paper_margins);
+                            let next_spec = PaperSpec::WIDE
+                                .with_margins(current_paper_margins)
+                                .with_desk_margin(paper_spec.desk_margin_pt)
+                                .with_min_height(paper_spec.min_height);
                             this.last_paper_spec = next_spec;
                             this.document_view.update(cx, |view, cx| {
                                 view.dispatch_command(

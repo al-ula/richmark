@@ -668,6 +668,88 @@ fn asymmetric_document_margins_control_paper_and_fill_geometry() {
 }
 
 #[test]
+fn paper_min_height_modes_and_symmetric_desk_spacing() {
+    let mut document = Document::new();
+    document.add_paragraph(
+        InlineContent::plain("Short document."),
+        BlockStyle::default(),
+    );
+    let mut flow = FlowLayout::<MockBackend>::default();
+    let mut shaper = MockShaper;
+    let viewport_width = 1200.0;
+    let viewport_height = 800.0;
+
+    // Default `PaperMinHeight::Viewport` insets both top and bottom by `desk_margin`.
+    document.config.horizontal_layout = HorizontalLayout::Paper(PaperSpec::LETTER);
+    flow.layout_visible_blocks(
+        &document,
+        0.0,
+        viewport_width,
+        viewport_height,
+        100.0,
+        1.0,
+        &mut shaper,
+    );
+    let sheet = resolve_horizontal_metrics(viewport_width, &document.config, 1.0)
+        .paper_sheet
+        .expect("paper sheet present");
+    let resolved_viewport = sheet.resolve_height(flow.total_height(), viewport_height);
+    assert!((resolved_viewport - (viewport_height - 2.0 * sheet.desk_margin)).abs() < 0.1);
+    assert!(resolved_viewport < viewport_height);
+    // Tiny viewports clamp cleanly without negative height.
+    assert!(sheet.resolve_height(flow.total_height(), 1.0) >= 0.0);
+
+    // `PaperMinHeight::Content` shrink-wraps to content + page margins.
+    document.config.horizontal_layout =
+        HorizontalLayout::Paper(PaperSpec::LETTER.with_min_height(PaperMinHeight::Content));
+    flow.layout_visible_blocks(
+        &document,
+        0.0,
+        viewport_width,
+        viewport_height,
+        100.0,
+        1.0,
+        &mut shaper,
+    );
+    let content_sheet = resolve_horizontal_metrics(viewport_width, &document.config, 1.0)
+        .paper_sheet
+        .expect("paper sheet present");
+    let resolved_content = content_sheet.resolve_height(flow.total_height(), viewport_height);
+    let expected_content = flow.total_height() - content_sheet.top_y - content_sheet.desk_margin;
+    assert!((resolved_content - expected_content).abs() < 0.1);
+    assert!(resolved_content < resolved_viewport);
+
+    // `PaperMinHeight::FixedPt` enforces a fixed minimum sheet height and updates `total_height`.
+    let fixed_pt = 900.0;
+    document.config.horizontal_layout = HorizontalLayout::Paper(
+        PaperSpec::LETTER
+            .with_desk_margin(36.0)
+            .with_min_height(PaperMinHeight::FixedPt(fixed_pt)),
+    );
+    flow.layout_visible_blocks(
+        &document,
+        0.0,
+        viewport_width,
+        viewport_height,
+        100.0,
+        1.0,
+        &mut shaper,
+    );
+    let fixed_sheet = resolve_horizontal_metrics(viewport_width, &document.config, 1.0)
+        .paper_sheet
+        .expect("paper sheet present");
+    let expected_fixed_px = pt_to_px(fixed_pt, 1.0);
+    let expected_desk_px = pt_to_px(36.0, 1.0);
+    assert!((fixed_sheet.desk_margin - expected_desk_px).abs() < 0.1);
+    assert!((flow.total_height() - (expected_fixed_px + 2.0 * expected_desk_px)).abs() < 0.1);
+    assert!(
+        (fixed_sheet.resolve_height(flow.total_height(), viewport_height) - expected_fixed_px)
+            .abs()
+            < 0.1
+    );
+}
+
+#[test]
 fn bidi_run_splitting_visual_reordering_and_rtl_hit_test_roundtrip() {
     let mut shaper = MockShaper;
     let sheet = StyleSheet::default();
