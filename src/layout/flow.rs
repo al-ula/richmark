@@ -331,6 +331,7 @@ pub struct FlowLayout<B: GlyphBackend> {
     height_index: HeightIndex,
     metrics: Vec<BlockMetrics>,
     visibility: Vec<bool>,
+    source_hidden_blocks: Vec<std::ops::Range<usize>>,
     list_markers: Vec<Option<String>>,
     block_ids: Vec<BlockId>,
     id_to_index: HashMap<BlockId, usize>,
@@ -353,6 +354,7 @@ impl<B: GlyphBackend> Default for FlowLayout<B> {
             height_index: HeightIndex::default(),
             metrics: Vec::new(),
             visibility: Vec::new(),
+            source_hidden_blocks: Vec::new(),
             list_markers: Vec::new(),
             block_ids: Vec::new(),
             id_to_index: HashMap::new(),
@@ -428,7 +430,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
 
     /// Invalidates all cached block layouts without modifying [`Document`].
     pub fn invalidate_all(&mut self) {
-        self.cache.clear();
+        self.cache.invalidate_all_layouts();
         for metric in &mut self.metrics {
             metric.measured = false;
         }
@@ -466,6 +468,11 @@ impl<B: GlyphBackend> FlowLayout<B> {
         if self.cache.set_source_hidden_ranges(block_id, ranges) {
             self.invalidate_block(doc, block_id);
         }
+    }
+
+    #[cfg(feature = "gpui")]
+    pub(crate) fn set_source_hidden_blocks(&mut self, ranges: Vec<std::ops::Range<usize>>) {
+        self.source_hidden_blocks = ranges;
     }
 
     /// Synchronizes structural metadata and height estimates with `doc`.
@@ -508,6 +515,11 @@ impl<B: GlyphBackend> FlowLayout<B> {
             .collect();
 
         self.visibility = compute_visibility_mask(doc);
+        for range in &self.source_hidden_blocks {
+            if let Some(covered) = self.visibility.get_mut(range.clone()) {
+                covered.fill(false);
+            }
+        }
         self.cache.sync_ordered_markers(doc);
         self.list_markers = compute_list_markers(doc);
         self.block_ids = doc.blocks.iter().map(|b| b.id).collect();
@@ -743,17 +755,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
         zoom: f32,
         shaper: &mut S,
     ) -> Option<CanvasHitResult> {
-        if doc.blocks.is_empty() {
-            return None;
-        }
-        let content_y = (canvas_point.y - self.top_padding_px).max(0.0);
-        let mut idx = self.height_index.index_at_y(content_y);
-        while idx < doc.blocks.len() && !self.is_visible(idx) {
-            idx += 1;
-        }
-        if idx >= doc.blocks.len() {
-            idx = (0..doc.blocks.len()).rev().find(|&i| self.is_visible(i))?;
-        }
+        let idx = self.canvas_block_index(canvas_point.y, doc.blocks.len())?;
 
         let block = &doc.blocks[idx];
         let (bx, max_w) =
@@ -791,6 +793,22 @@ impl<B: GlyphBackend> FlowLayout<B> {
 
         let mut path_prefix = smallvec::SmallVec::new();
         hit_test_layout_recursive(&layout, local, &mut path_prefix)
+    }
+
+    pub(crate) fn canvas_block_index(&self, canvas_y: f32, block_count: usize) -> Option<usize> {
+        if block_count == 0 {
+            return None;
+        }
+        let content_y = (canvas_y - self.top_padding_px).max(0.0);
+        let mut index = self.height_index.index_at_y(content_y);
+        while index < block_count && !self.is_visible(index) {
+            index += 1;
+        }
+        if index < block_count {
+            Some(index)
+        } else {
+            (0..block_count).rev().find(|&index| self.is_visible(index))
+        }
     }
 
     /// Hit-tests internal vertical column dividers of cached top-level tables within `tolerance_px`.

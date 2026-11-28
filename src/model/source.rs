@@ -1,6 +1,6 @@
 //! Source-backed editing, independent of the native rich document format.
 
-use crate::model::{BlockStyle, RichCommand};
+use crate::model::{BlockNode, BlockStyle, RichCommand, StyleSpan};
 use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -255,6 +255,30 @@ pub struct SourceLinePresentation {
     pub hidden: Vec<Range<usize>>,
 }
 
+/// Rich source-derived presentation. All ranges refer to the unmodified source.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SourceRichPresentation {
+    pub lines: Vec<SourceLinePresentation>,
+    pub inline_styles: Vec<SourceInlinePresentation>,
+    pub blocks: Vec<SourceBlockPresentation>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SourceInlinePresentation {
+    pub line: usize,
+    /// Sorted, non-overlapping byte slices of the original source line.
+    /// Plain gaps need not be included.
+    pub spans: Vec<StyleSpan>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SourceBlockPresentation {
+    /// Half-open physical line range replaced by the preview when it is not selected.
+    pub lines: Range<usize>,
+    /// The derived block. The editor assigns its own block identities.
+    pub block: BlockNode,
+}
+
 /// A language-independent presentation extension. Results belong to the supplied revision.
 /// Returning no presentation for a line leaves it as ordinary source text.
 pub trait SourcePresentation {
@@ -263,6 +287,18 @@ pub trait SourcePresentation {
         source: &SourceBuffer,
         change: Option<&SourceChangeSet>,
     ) -> Vec<SourceLinePresentation>;
+
+    /// Projects inline marks and native block previews. The default adapts line-only providers.
+    fn project_rich(
+        &mut self,
+        source: &SourceBuffer,
+        change: Option<&SourceChangeSet>,
+    ) -> SourceRichPresentation {
+        SourceRichPresentation {
+            lines: self.project(source, change),
+            ..Default::default()
+        }
+    }
 
     /// Translates a rich edit intent into a source patch, if the dialect supports it.
     /// Returning `None` leaves unsupported structural edits disabled in source mode.
@@ -273,6 +309,33 @@ pub trait SourcePresentation {
         _command: &RichCommand,
     ) -> Option<Vec<SourceEdit>> {
         None
+    }
+}
+
+/// Built-in Markdown presentation for use with a source-backed document.
+///
+/// Styles ATX headings and inline marks and previews fenced blocks and tables. Rendering
+/// Mermaid diagrams requires installing a Mermaid renderer in the document view.
+#[derive(Clone, Debug, Default)]
+pub struct MarkdownSourcePresentation {
+    pub config: crate::model::MarkdownCodecConfig,
+}
+
+impl SourcePresentation for MarkdownSourcePresentation {
+    fn project(
+        &mut self,
+        source: &SourceBuffer,
+        change: Option<&SourceChangeSet>,
+    ) -> Vec<SourceLinePresentation> {
+        self.project_rich(source, change).lines
+    }
+
+    fn project_rich(
+        &mut self,
+        source: &SourceBuffer,
+        _change: Option<&SourceChangeSet>,
+    ) -> SourceRichPresentation {
+        crate::model::codec::project_markdown_source(source, self.config)
     }
 }
 

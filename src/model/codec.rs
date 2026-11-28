@@ -37,15 +37,21 @@ use crate::model::equation::{
 };
 use crate::model::inline::{
     ChipKind, ImageAssetId, InlineContent, InlineObject, InlineVAlign, OBJECT_REPLACEMENT_CHAR,
+    StyleSpan,
 };
 use crate::model::mermaid::{MERMAID_KIND, MermaidData, MermaidSpec};
 use crate::model::payload::CustomPayload;
+use crate::model::source::{
+    SourceBlockPresentation, SourceBuffer, SourceInlinePresentation, SourceLinePresentation,
+    SourceRichPresentation,
+};
 use crate::model::style::{
     BaselineShift, BlockStyle, FontWeight, InlineStyle, StyleId, TextAlign, UnderlineKind,
 };
 use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
+use std::ops::Range;
 
 /// Format marker for [`JsonCodec`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1186,55 +1192,10 @@ fn parse_markdown_blocks(
         }
 
         // Fenced code blocks (``` or ~~~).
-        if let Some((fence_char, fence_len, language)) = parse_code_fence_open(trimmed) {
+        if let Some((block, end)) = parse_markdown_fence(&lines[index..], config, document) {
             active_list_id = None;
-            index += 1;
-            let mut code_lines = Vec::new();
-            while index < lines.len() {
-                if is_code_fence_close(lines[index].trim(), fence_char, fence_len) {
-                    index += 1;
-                    break;
-                }
-                code_lines.push(lines[index]);
-                index += 1;
-            }
-            let id = document.alloc_block_id();
-            let code_body = code_lines.join("\n");
-            if config.mermaid_fences
-                && language
-                    .as_deref()
-                    .is_some_and(|lang| lang.eq_ignore_ascii_case("mermaid"))
-            {
-                blocks.push(BlockNode::new(
-                    id,
-                    BlockKind::leaf::<MermaidSpec>(MermaidData::new(code_body)),
-                    BlockStyle {
-                        space_before_pt: Some(6.0),
-                        space_after_pt: Some(10.0),
-                        ..BlockStyle::default()
-                    },
-                ));
-            } else if config.math_expressions
-                && language
-                    .as_deref()
-                    .is_some_and(|lang| lang.eq_ignore_ascii_case("math"))
-            {
-                blocks.push(BlockNode::new(
-                    id,
-                    BlockKind::leaf::<EquationBlockSpec>(EquationBlockData::new(code_body)),
-                    BlockStyle {
-                        space_before_pt: Some(8.0),
-                        space_after_pt: Some(10.0),
-                        ..BlockStyle::default()
-                    },
-                ));
-            } else {
-                blocks.push(BlockNode::new(
-                    id,
-                    BlockKind::code_block(language, InlineContent::plain(code_body)),
-                    BlockStyle::named(StyleId::CODE_BLOCK),
-                ));
-            }
+            blocks.push(block);
+            index += end;
             continue;
         }
 
@@ -1306,50 +1267,10 @@ fn parse_markdown_blocks(
         }
 
         // GFM Table: header line + alignment separator line.
-        if index + 1 < lines.len()
-            && looks_like_table_row(trimmed)
-            && let Some(alignments) = parse_table_separator(lines[index + 1].trim())
-        {
+        if let Some((block, end)) = parse_markdown_table(&lines[index..], config, document) {
             active_list_id = None;
-            let header_cells = split_table_row(trimmed);
-            let mut table_rows = Vec::new();
-            let col_count = header_cells.len().max(alignments.len()).max(1);
-            table_rows.push(build_markdown_table_row(
-                &header_cells,
-                &alignments,
-                col_count,
-                true,
-                config,
-                document,
-            ));
-            index += 2;
-            while index < lines.len() {
-                let row_trimmed = lines[index].trim();
-                if row_trimmed.is_empty() || !looks_like_table_row(row_trimmed) {
-                    break;
-                }
-                let row_cells = split_table_row(row_trimmed);
-                table_rows.push(build_markdown_table_row(
-                    &row_cells,
-                    &alignments,
-                    col_count,
-                    false,
-                    config,
-                    document,
-                ));
-                index += 1;
-            }
-            let id = document.alloc_block_id();
-            blocks.push(BlockNode::new(
-                id,
-                BlockKind::table(TableBlock {
-                    columns: vec![ColumnSpec::Auto; col_count],
-                    rows: table_rows,
-                    column_kinds: Default::default(),
-                    border_style: TableBorderStyle::default(),
-                }),
-                BlockStyle::default(),
-            ));
+            blocks.push(block);
+            index += end;
             continue;
         }
 
@@ -1427,6 +1348,169 @@ fn parse_markdown_blocks(
     blocks
 }
 
+pub(crate) fn project_markdown_source(
+    source: &SourceBuffer,
+    config: MarkdownCodecConfig,
+) -> SourceRichPresentation {
+    let lines: Vec<_> = source
+        .lines()
+        .iter()
+        .map(|range| &source.text()[range.clone()])
+        .collect();
+    let mut projection = SourceRichPresentation::default();
+    let mut document = Document::new();
+    let mut line = 0;
+    while let Some(&text) = lines.get(line) {
+        let trimmed = text.trim();
+        let heading = parse_atx_heading(trimmed);
+        if let Some((block, len)) = parse_markdown_fence(&lines[line..], config, &mut document)
+            .or_else(|| {
+                (heading.is_none() && !trimmed.starts_with('>'))
+                    .then(|| parse_markdown_table(&lines[line..], config, &mut document))
+                    .flatten()
+            })
+        {
+            projection.blocks.push(SourceBlockPresentation {
+                lines: line..line + len,
+                block,
+            });
+            line += len;
+            continue;
+        }
+        let mut entry = SourceLinePresentation {
+            line,
+            ..Default::default()
+        };
+        let mut inline = SourceInlinePresentation {
+            line,
+            spans: Vec::new(),
+        };
+        let (body, start, end) = if let Some((level, body)) = heading {
+            entry.style = BlockStyle::named(StyleId::heading(level));
+            let start = if body.is_empty() {
+                text.len()
+            } else {
+                body.as_ptr() as usize - text.as_ptr() as usize
+            };
+            let end = start + body.len();
+            if start > 0 {
+                entry.hidden.push(0..start);
+            }
+            (body, start, end)
+        } else {
+            (text, 0, text.len())
+        };
+        parse_markdown_inline_into(
+            body,
+            start,
+            &InlineStyle::default(),
+            config,
+            &mut SourceMarkdownInline {
+                hidden: &mut entry.hidden,
+                spans: &mut inline.spans,
+            },
+        );
+        if end < text.len() {
+            entry.hidden.push(end..text.len());
+        }
+        if !entry.hidden.is_empty() || heading.is_some() {
+            projection.lines.push(entry);
+        }
+        if !inline.spans.is_empty() {
+            projection.inline_styles.push(inline);
+        }
+        line += 1;
+    }
+    projection
+}
+
+fn parse_markdown_fence(
+    lines: &[&str],
+    config: MarkdownCodecConfig,
+    document: &mut Document,
+) -> Option<(BlockNode, usize)> {
+    let (fence_char, fence_len, language) = parse_code_fence_open(lines.first()?.trim())?;
+    let body = &lines[1..];
+    let close = body
+        .iter()
+        .position(|line| is_code_fence_close(line.trim(), fence_char, fence_len));
+    let text = body[..close.unwrap_or(body.len())].join("\n");
+    let (kind, style) = match language.as_deref() {
+        Some(language) if config.mermaid_fences && language.eq_ignore_ascii_case("mermaid") => (
+            BlockKind::leaf::<MermaidSpec>(MermaidData::new(text)),
+            BlockStyle {
+                space_before_pt: Some(6.0),
+                space_after_pt: Some(10.0),
+                ..BlockStyle::default()
+            },
+        ),
+        Some(language) if config.math_expressions && language.eq_ignore_ascii_case("math") => (
+            BlockKind::leaf::<EquationBlockSpec>(EquationBlockData::new(text)),
+            BlockStyle {
+                space_before_pt: Some(8.0),
+                space_after_pt: Some(10.0),
+                ..BlockStyle::default()
+            },
+        ),
+        _ => (
+            BlockKind::code_block(language, InlineContent::plain(text)),
+            BlockStyle::named(StyleId::CODE_BLOCK),
+        ),
+    };
+    Some((
+        BlockNode::new(document.alloc_block_id(), kind, style),
+        close.map_or(lines.len(), |end| end + 2),
+    ))
+}
+
+fn parse_markdown_table(
+    lines: &[&str],
+    config: MarkdownCodecConfig,
+    document: &mut Document,
+) -> Option<(BlockNode, usize)> {
+    let header = lines.first()?.trim();
+    if !looks_like_table_row(header) {
+        return None;
+    }
+    let alignments = parse_table_separator(lines.get(1)?.trim())?;
+    let header_cells = split_table_row(header);
+    let col_count = header_cells.len().max(alignments.len()).max(1);
+    let mut rows = vec![build_markdown_table_row(
+        &header_cells,
+        &alignments,
+        col_count,
+        true,
+        config,
+        document,
+    )];
+    for row in lines[2..]
+        .iter()
+        .map(|line| line.trim())
+        .take_while(|line| looks_like_table_row(line))
+    {
+        rows.push(build_markdown_table_row(
+            &split_table_row(row),
+            &alignments,
+            col_count,
+            false,
+            config,
+            document,
+        ));
+    }
+    let len = rows.len() + 1;
+    let block = BlockNode::new(
+        document.alloc_block_id(),
+        BlockKind::table(TableBlock {
+            columns: vec![ColumnSpec::Auto; col_count],
+            rows,
+            column_kinds: Default::default(),
+            border_style: TableBorderStyle::default(),
+        }),
+        BlockStyle::default(),
+    );
+    Some((block, len))
+}
+
 fn parse_code_fence_open(trimmed: &str) -> Option<(char, usize, Option<String>)> {
     let first = trimmed.chars().next()?;
     if first != '`' && first != '~' {
@@ -1485,7 +1569,13 @@ fn parse_atx_heading(trimmed: &str) -> Option<(u8, &str)> {
     if !rest.is_empty() && !rest.starts_with(' ') && !rest.starts_with('\t') {
         return None;
     }
-    let content = rest.trim().trim_end_matches('#').trim_end();
+    let content = rest.trim();
+    let before_closing = content.trim_end_matches('#');
+    let content = if before_closing.is_empty() || before_closing.ends_with([' ', '\t']) {
+        before_closing.trim_end()
+    } else {
+        content
+    };
     Some((hashes as u8, content))
 }
 
@@ -1630,7 +1720,7 @@ fn build_markdown_table_row(
 
 fn parse_markdown_inline(input: &str, config: MarkdownCodecConfig) -> InlineContent {
     let mut output = InlineContent::empty();
-    parse_markdown_inline_into(input, &InlineStyle::default(), config, &mut output);
+    parse_markdown_inline_into(input, 0, &InlineStyle::default(), config, &mut output);
     output
 }
 
@@ -1679,158 +1769,170 @@ fn parse_markdown_inline_math(rest: &str) -> Option<(&str, usize)> {
     None
 }
 
-fn parse_markdown_inline_into(
-    input: &str,
-    active_style: &InlineStyle,
-    config: MarkdownCodecConfig,
-    output: &mut InlineContent,
-) {
-    let bytes = input.as_bytes();
-    let mut cursor = 0usize;
-    let mut plain_buffer = String::new();
+trait MarkdownInlineOutput {
+    fn text(&mut self, text: &str, range: Range<usize>, style: &InlineStyle);
 
-    let flush_plain = |buffer: &mut String, out: &mut InlineContent| {
-        if !buffer.is_empty() {
-            out.push_text(buffer, active_style.clone());
-            buffer.clear();
-        }
-    };
+    fn syntax(&mut self, _range: Range<usize>) {}
 
-    while cursor < input.len() {
-        let Some(rest) = input.get(cursor..) else {
-            break;
-        };
+    fn object(&mut self, _style: &InlineStyle, _object: impl FnOnce() -> InlineObject) {}
+}
 
-        // Backslash escape.
-        if bytes[cursor] == b'\\'
-            && let Some(next_char) = rest.chars().nth(1)
-        {
-            plain_buffer.push(next_char);
-            cursor += 1 + next_char.len_utf8();
-            continue;
-        }
+impl MarkdownInlineOutput for InlineContent {
+    fn text(&mut self, text: &str, _range: Range<usize>, style: &InlineStyle) {
+        self.push_text(text, style.clone());
+    }
 
-        // Inline code span: `code`.
-        if bytes[cursor] == b'`'
-            && let Some(close_rel) = rest.get(1..).and_then(|after| after.find('`'))
-        {
-            flush_plain(&mut plain_buffer, output);
-            let code_text = &rest[1..(1 + close_rel)];
-            let code_style = active_style.merge(&InlineStyle::code());
-            output.push_text(code_text, code_style);
-            cursor += close_rel + 2;
-            continue;
-        }
+    fn object(&mut self, style: &InlineStyle, object: impl FnOnce() -> InlineObject) {
+        self.push_object(object(), style.clone());
+    }
+}
 
-        // Inline LaTeX math span: `$...$`.
-        if config.math_expressions
-            && bytes[cursor] == b'$'
-            && let Some((math_source, consumed)) = parse_markdown_inline_math(rest)
-        {
-            flush_plain(&mut plain_buffer, output);
-            output.push_object(
-                InlineObject::custom::<InlineEquationSpec>(InlineEquationData::new(math_source)),
-                active_style.clone(),
-            );
-            cursor += consumed;
-            continue;
-        }
+struct SourceMarkdownInline<'a> {
+    hidden: &'a mut Vec<Range<usize>>,
+    spans: &'a mut Vec<StyleSpan>,
+}
 
-        // Image: ![alt](path-or-uri).
-        if rest.starts_with("![")
-            && let Some((alt, src, consumed)) = parse_md_link_or_image(rest, 2)
-            && let Ok(asset_id) = ImageAssetId::new(src)
-        {
-            flush_plain(&mut plain_buffer, output);
-            output.push_object(
-                InlineObject::Image {
-                    asset_id,
-                    alt: alt.to_string(),
-                    width_pt: 240.0,
-                    height_pt: 150.0,
-                    valign: InlineVAlign::Baseline,
-                },
-                active_style.clone(),
-            );
-            cursor += consumed;
-            continue;
-        }
-
-        // Footnote reference: [^1].
-        if rest.starts_with("[^")
-            && let Some(close_rel) = rest.get(2..).and_then(|after| after.find(']'))
-            && let Ok(index) = rest[2..(2 + close_rel)].parse::<u32>()
-        {
-            flush_plain(&mut plain_buffer, output);
-            output.push_object(InlineObject::FootnoteRef { index }, active_style.clone());
-            cursor += close_rel + 3;
-            continue;
-        }
-
-        // Link: [label](href).
-        if bytes[cursor] == b'['
-            && let Some((label, href, consumed)) = parse_md_link_or_image(rest, 1)
-        {
-            flush_plain(&mut plain_buffer, output);
-            let link_style = active_style.merge(&InlineStyle::default().with_link(href));
-            parse_markdown_inline_into(label, &link_style, config, output);
-            cursor += consumed;
-            continue;
-        }
-
-        // Inline HTML tags for underline, superscript, subscript, smart chip fallback.
-        if let Some((tag_inner, consumed, overlay)) = parse_inline_html_tag(rest) {
-            flush_plain(&mut plain_buffer, output);
-            let next_style = active_style.merge(&overlay);
-            parse_markdown_inline_into(tag_inner, &next_style, config, output);
-            cursor += consumed;
-            continue;
-        }
-
-        // Bold (`**...**` or `__...__`).
-        if (rest.starts_with("**") || rest.starts_with("__"))
-            && let Some((inner, consumed)) = parse_delimited(rest, &rest[..2])
-        {
-            flush_plain(&mut plain_buffer, output);
-            let next_style = active_style.merge(&InlineStyle::bold());
-            parse_markdown_inline_into(inner, &next_style, config, output);
-            cursor += consumed;
-            continue;
-        }
-
-        // Strikethrough (`~~...~~`).
-        if rest.starts_with("~~")
-            && let Some((inner, consumed)) = parse_delimited(rest, "~~")
-        {
-            flush_plain(&mut plain_buffer, output);
-            let next_style = active_style.merge(&InlineStyle::default().with_strikethrough(true));
-            parse_markdown_inline_into(inner, &next_style, config, output);
-            cursor += consumed;
-            continue;
-        }
-
-        // Italic (`*...*` or `_..._`).
-        if (bytes[cursor] == b'*' || bytes[cursor] == b'_')
-            && !rest.starts_with("**")
-            && !rest.starts_with("__")
-            && let Some((inner, consumed)) = parse_delimited(rest, &rest[..1])
-        {
-            flush_plain(&mut plain_buffer, output);
-            let next_style = active_style.merge(&InlineStyle::italic());
-            parse_markdown_inline_into(inner, &next_style, config, output);
-            cursor += consumed;
-            continue;
-        }
-
-        if let Some(ch) = rest.chars().next() {
-            plain_buffer.push(ch);
-            cursor += ch.len_utf8();
-        } else {
-            break;
+impl MarkdownInlineOutput for SourceMarkdownInline<'_> {
+    fn text(&mut self, _text: &str, range: Range<usize>, style: &InlineStyle) {
+        if !range.is_empty() && *style != InlineStyle::default() {
+            if let Some(last) = self.spans.last_mut()
+                && last.range.end == range.start
+                && last.style == *style
+            {
+                last.range.end = range.end;
+            } else {
+                self.spans.push(StyleSpan {
+                    range,
+                    style: style.clone(),
+                });
+            }
         }
     }
 
-    flush_plain(&mut plain_buffer, output);
+    fn syntax(&mut self, range: Range<usize>) {
+        if !range.is_empty() {
+            self.hidden.push(range);
+        }
+    }
+}
+
+fn parse_markdown_inline_into(
+    input: &str,
+    base: usize,
+    active_style: &InlineStyle,
+    config: MarkdownCodecConfig,
+    output: &mut impl MarkdownInlineOutput,
+) {
+    let mut cursor = 0;
+    let mut literal_start = 0;
+    while let Some(rest) = input.get(cursor..).filter(|rest| !rest.is_empty()) {
+        let flush_literal = |output: &mut _, start: usize, end: usize| {
+            MarkdownInlineOutput::text(
+                output,
+                &input[start..end],
+                base + start..base + end,
+                active_style,
+            );
+        };
+        let offset = base + cursor;
+        let consumed = if rest.starts_with('\\')
+            && let Some(ch) = rest.chars().nth(1)
+        {
+            flush_literal(output, literal_start, cursor);
+            output.syntax(offset..offset + 1);
+            let end = 1 + ch.len_utf8();
+            output.text(&rest[1..end], offset + 1..offset + end, active_style);
+            end
+        } else if config.math_expressions
+            && let Some((math_source, consumed)) = parse_markdown_inline_math(rest)
+        {
+            flush_literal(output, literal_start, cursor);
+            output.object(active_style, || {
+                InlineObject::custom::<InlineEquationSpec>(InlineEquationData::new(math_source))
+            });
+            consumed
+        } else if rest.starts_with("![")
+            && let Some((alt, src, consumed)) = parse_md_link_or_image(rest, 2)
+            && let Ok(asset_id) = ImageAssetId::new(src)
+        {
+            flush_literal(output, literal_start, cursor);
+            output.object(active_style, || InlineObject::Image {
+                asset_id,
+                alt: alt.to_owned(),
+                width_pt: 240.0,
+                height_pt: 150.0,
+                valign: InlineVAlign::Baseline,
+            });
+            consumed
+        } else if let Some(footnote) = rest.strip_prefix("[^")
+            && let Some(close) = footnote.find(']')
+            && let Ok(index) = footnote[..close].parse::<u32>()
+        {
+            flush_literal(output, literal_start, cursor);
+            output.object(active_style, || InlineObject::FootnoteRef { index });
+            close + 3
+        } else if let Some((inner, consumed, overlay, literal)) = markdown_style_span(rest) {
+            flush_literal(output, literal_start, cursor);
+            let start = offset + (inner.as_ptr() as usize - rest.as_ptr() as usize);
+            let end = start + inner.len();
+            output.syntax(offset..start);
+            let style = active_style.merge(&overlay);
+            if literal {
+                output.text(inner, start..end, &style);
+            } else {
+                parse_markdown_inline_into(inner, start, &style, config, output);
+            }
+            output.syntax(end..offset + consumed);
+            consumed
+        } else {
+            let Some(character) = rest.chars().next() else {
+                break;
+            };
+            cursor += character.len_utf8();
+            continue;
+        };
+        cursor += consumed;
+        literal_start = cursor;
+    }
+    output.text(
+        &input[literal_start..],
+        base + literal_start..base + input.len(),
+        active_style,
+    );
+}
+
+fn markdown_style_span(rest: &str) -> Option<(&str, usize, InlineStyle, bool)> {
+    if let Some(tail) = rest.strip_prefix('`')
+        && let Some(close) = tail.find('`')
+    {
+        return Some((&tail[..close], close + 2, InlineStyle::code(), true));
+    }
+    if rest.starts_with('[')
+        && let Some((label, href, consumed)) = parse_md_link_or_image(rest, 1)
+    {
+        return Some((
+            label,
+            consumed,
+            InlineStyle::default().with_link(href),
+            false,
+        ));
+    }
+    if rest.starts_with('<')
+        && let Some((inner, consumed, overlay)) = parse_inline_html_tag(rest)
+    {
+        return Some((inner, consumed, overlay, false));
+    }
+    let (marker, overlay) = if rest.starts_with("**") || rest.starts_with("__") {
+        (&rest[..2], InlineStyle::bold())
+    } else if rest.starts_with("~~") {
+        ("~~", InlineStyle::default().with_strikethrough(true))
+    } else if rest.starts_with(['*', '_']) {
+        (&rest[..1], InlineStyle::italic())
+    } else {
+        return None;
+    };
+    let (inner, consumed) = parse_delimited(rest, marker)?;
+    Some((inner, consumed, overlay, false))
 }
 
 fn parse_delimited<'a>(input: &'a str, marker: &str) -> Option<(&'a str, usize)> {

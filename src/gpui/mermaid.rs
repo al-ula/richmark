@@ -891,7 +891,14 @@ impl BlockRenderer for MermaidBlockRenderer {
             let parent = runtime.parent_view.clone();
             let policy = parent
                 .upgrade()
-                .map(|view| view.read(cx).policy())
+                .map(|view| {
+                    let view = view.read(cx);
+                    let mut policy = view.policy();
+                    if view.source_buffer().is_some() {
+                        policy.editing.enabled = false;
+                    }
+                    policy
+                })
                 .unwrap_or_else(InteractionPolicy::viewer);
             let mode = runtime.view_mode(block_id);
             let copied = runtime.copied_block == Some(block_id);

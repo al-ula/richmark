@@ -166,7 +166,8 @@ impl RichDocumentView {
         }
 
         // 2. Check interactive table column divider dragging.
-        if self.policy.can_resize_table_columns()
+        if self.source.is_none()
+            && self.policy.can_resize_table_columns()
             && let Some(divider) = self.flow.hit_test_table_column_border(
                 canvas_point,
                 &self.document,
@@ -195,13 +196,14 @@ impl RichDocumentView {
             .with_components(&self.document.components)
             .with_optional_font_resolver(self.font_resolver.as_deref())
             .with_ui_font_family(self.last_ui_font_family.clone());
-        let Some(hit) = self.flow.hit_test_canvas(
+        let hit = self.flow.hit_test_canvas(
             canvas_point,
             &self.document,
             viewport_width,
             self.zoom,
             &mut shaper,
-        ) else {
+        );
+        let Some(hit) = self.map_source_canvas_hit(canvas_point.y, hit) else {
             self.selected_image = None;
             self.active_chip_popover = None;
             cx.notify();
@@ -415,6 +417,7 @@ impl RichDocumentView {
             self.zoom,
             &mut shaper,
         );
+        let hit = self.map_source_canvas_hit(canvas_point.y, hit);
 
         if let Some(origin) = self.drag_origin
             && event.dragging()
@@ -441,18 +444,20 @@ impl RichDocumentView {
                 None
             };
 
-            let next_divider =
-                if self.policy.can_resize_table_columns() && next_image_handle.is_none() {
-                    self.flow.hit_test_table_column_border(
-                        canvas_point,
-                        &self.document,
-                        viewport_width,
-                        self.zoom,
-                        5.0,
-                    )
-                } else {
-                    None
-                };
+            let next_divider = if self.source.is_none()
+                && self.policy.can_resize_table_columns()
+                && next_image_handle.is_none()
+            {
+                self.flow.hit_test_table_column_border(
+                    canvas_point,
+                    &self.document,
+                    viewport_width,
+                    self.zoom,
+                    5.0,
+                )
+            } else {
+                None
+            };
 
             let hovered_chip = hit.as_ref().is_some_and(|result| {
                 if !self.policy.can_activate_smart_chips() {
@@ -616,9 +621,18 @@ impl RichDocumentView {
     }
 
     pub(super) fn word_bounds_at(&self, pos: &DocPos) -> Option<(usize, usize)> {
-        let block_id = pos.leaf_block_id()?;
-        let inline = self.document.find_block(block_id)?.kind.inline_content()?;
-        for (start, word) in inline.text.split_word_bound_indices() {
+        let text = if self.source.is_some() {
+            self.source_line_text(pos)?
+        } else {
+            let block_id = pos.leaf_block_id()?;
+            &self
+                .document
+                .find_block(block_id)?
+                .kind
+                .inline_content()?
+                .text
+        };
+        for (start, word) in text.split_word_bound_indices() {
             let end = start + word.len();
             if pos.offset >= start && pos.offset <= end {
                 return Some((start, end));
