@@ -1,3 +1,6 @@
+//! Reversible [`Transaction`] / [`Step`] document mutations, [`ChangeSet`] reporting, and
+//! coalesced undo/redo [`History`].
+
 use crate::model::block::{
     BlockId, BlockKind, BlockNode, BlockShape, BlockShapeKind, BlockSpec, CodeBlockData,
     ColumnSpec, ContainerTarget, Document, TableBlock, TableBorderStyle, TableCell, TableRow,
@@ -158,6 +161,7 @@ impl Step {
     }
 }
 
+/// Atomic sequence of [`Step`] mutations paired with optional before/after selections.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Transaction {
     pub steps: Vec<Step>,
@@ -185,6 +189,7 @@ impl Transaction {
     }
 }
 
+/// Summary of blocks and layout metadata invalidated by applying a [`Transaction`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChangeSet {
     pub dirty_blocks: SmallVec<[BlockId; 4]>,
@@ -223,6 +228,7 @@ pub enum BoundaryDeleteOutcome {
     MoveSelection(Box<DocumentSelection>),
 }
 
+/// Output of [`Document::apply`], containing the [`ChangeSet`] and the reversible inverse [`Transaction`].
 #[derive(Clone, Debug)]
 pub struct AppliedTransaction {
     pub change_set: ChangeSet,
@@ -3107,6 +3113,7 @@ struct RedoEntry {
 
 const DEFAULT_COALESCE_WINDOW: Duration = Duration::from_millis(500);
 
+/// Coalesced undo/redo history stack tracking reversible [`Transaction`] entries.
 pub struct History {
     history_id: u64,
     current_state: u64,

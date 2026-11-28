@@ -1,3 +1,5 @@
+//! Go-To navigation targets, find/replace query matching, and search result descriptors.
+
 use crate::model::block::{BlockId, BlockNode, Document};
 use crate::model::inline::OBJECT_REPLACEMENT_CHAR;
 use crate::model::selection::{DocPos, PathSegment};
@@ -8,12 +10,14 @@ use std::collections::HashSet;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
+/// Direction for stepping through search matches or document targets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavigationDirection {
     Previous,
     Next,
 }
 
+/// Destination for a [`NavigationCommand::GoTo`] jump.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NavigationTarget {
     Exact(DocPos),
@@ -31,6 +35,7 @@ pub enum NavigationTarget {
     },
 }
 
+/// Matching options for [`find_matches`] and [`NavigationCommand::Find`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchOptions {
     pub case_sensitive: bool,
@@ -47,11 +52,14 @@ impl Default for SearchOptions {
     }
 }
 
+/// Single byte-range match returned by document search.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchMatch {
     pub block_id: BlockId,
     pub range: Range<usize>,
 }
+
+/// Active document search query, options, matches, and selected match index.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SearchState {
     pub query: String,
@@ -76,6 +84,7 @@ impl SearchState {
     }
 }
 
+/// Navigation, find, and replace command variants dispatched via [`crate::model::RichCommand::Navigation`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum NavigationCommand {
     GoTo(NavigationTarget),
@@ -256,6 +265,7 @@ fn first_text_leaf(nodes: &[BlockNode]) -> Option<BlockId> {
     })
 }
 
+/// Finds all matches for `query` across `document` in reading order using `options`.
 pub fn find_matches(document: &Document, query: &str, options: SearchOptions) -> Vec<SearchMatch> {
     find_matches_with_visibility(document, query, options, |_, collapsed| collapsed)
 }

@@ -3,6 +3,7 @@
 use crate::model::{BlockNode, BlockStyle, RichCommand, StyleSpan};
 use std::ops::Range;
 
+/// Single UTF-8 byte-range replacement applied to a [`SourceBuffer`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceEdit {
     /// UTF-8 byte range in the source before the transaction.
@@ -10,12 +11,14 @@ pub struct SourceEdit {
     pub text: String,
 }
 
+/// Boundary tie-breaking bias when mapping an offset at the start of a [`SourceChange`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceBias {
     Before,
     After,
 }
 
+/// Old and new UTF-8 byte ranges for a single applied replacement in a [`SourceChangeSet`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceChange {
     pub old: Range<usize>,
@@ -56,6 +59,7 @@ impl SourceChangeSet {
     }
 }
 
+/// Error returned when a source-backed edit fails validation or revision checks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SourceEditError {
     NotSourceBacked,
@@ -82,6 +86,7 @@ impl std::fmt::Display for SourceEditError {
 
 impl std::error::Error for SourceEditError {}
 
+/// Output of applying edits to a [`SourceBuffer`], pairing the change map with inverse edits.
 pub struct AppliedSourceEdit {
     pub changes: SourceChangeSet,
     pub inverse: Vec<SourceEdit>,
@@ -263,6 +268,7 @@ pub struct SourceRichPresentation {
     pub blocks: Vec<SourceBlockPresentation>,
 }
 
+/// Inline [`StyleSpan`] overrides projected onto a single physical source line.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SourceInlinePresentation {
     pub line: usize,
@@ -271,6 +277,7 @@ pub struct SourceInlinePresentation {
     pub spans: Vec<StyleSpan>,
 }
 
+/// Native block preview projected over a range of physical source lines when unselected.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SourceBlockPresentation {
     /// Half-open physical line range replaced by the preview when it is not selected.

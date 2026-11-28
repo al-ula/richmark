@@ -1,3 +1,5 @@
+//! Source-backed editing integration on [`RichDocumentView`].
+
 use super::*;
 use crate::model::{
     SourceBias, SourceBuffer, SourceChangeSet, SourceEdit, SourceEditError,

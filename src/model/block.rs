@@ -1,3 +1,6 @@
+//! Hierarchical [`Document`] and [`BlockNode`] tree, [`BlockKind`] structural shapes,
+//! typed [`BlockSpec`] contracts, and table/grid structures.
+
 use crate::model::components::{PLACEHOLDER_KIND, PlaceholderKind};
 use crate::model::inline::{ChipKind, InlineContent, InlineObject};
 use crate::model::payload::{CustomData, CustomPayload};
@@ -209,12 +212,19 @@ pub trait BlockSpec: 'static {
 
 /// Built-in semantic kind identifiers for [`BlockKind`].
 pub mod block_kinds {
+    /// Standard body paragraph (`BlockKind::Text`).
     pub const PARAGRAPH: &str = "paragraph";
+    /// Section heading (`BlockKind::Text`, metadata [`super::HeadingData`]).
     pub const HEADING: &str = "heading";
+    /// Bullet, ordered, or checklist item (`BlockKind::Text`, metadata [`super::ListItemData`]).
     pub const LIST_ITEM: &str = "list_item";
+    /// Fenced or indented code block (`BlockKind::Text`, metadata [`super::CodeBlockData`]).
     pub const CODE_BLOCK: &str = "code_block";
+    /// Quoted child-block container (`BlockKind::Container`).
     pub const BLOCKQUOTE: &str = "blockquote";
+    /// Multi-row, multi-column table (`BlockKind::Grid`).
     pub const TABLE: &str = "table";
+    /// Thematic horizontal divider (`BlockKind::Leaf`).
     pub const HORIZONTAL_RULE: &str = "horizontal_rule";
 }
 
@@ -240,6 +250,7 @@ pub struct CodeBlockData {
     pub language: Option<String>,
 }
 
+/// Stable, monotonically allocated identifier for a [`BlockNode`] or [`TableCell`] within a [`Document`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct BlockId(pub u64);
 
@@ -258,9 +269,11 @@ pub enum ContainerTarget {
     },
 }
 
+/// Identifier grouping contiguous list items that share numbering state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ListId(pub u64);
 
+/// Numbering format for [`ListKind::Ordered`] lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NumberStyle {
     Decimal,
@@ -268,6 +281,7 @@ pub enum NumberStyle {
     LowerRoman,
 }
 
+/// Marker style for a [`block_kinds::LIST_ITEM`] block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ListKind {
     Bullet,
@@ -275,6 +289,7 @@ pub enum ListKind {
     Checklist,
 }
 
+/// Width sizing strategy for a column inside a [`TableBlock`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ColumnSpec {
     FixedPt(f32),
@@ -282,6 +297,7 @@ pub enum ColumnSpec {
     Auto,
 }
 
+/// Stroke width and color for borders rendered around a [`TableBlock`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TableBorderStyle {
     pub width_pt: f32,
@@ -297,6 +313,7 @@ impl Default for TableBorderStyle {
     }
 }
 
+/// Vertical content alignment inside a [`TableCell`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum CellVAlign {
     #[default]
@@ -305,6 +322,7 @@ pub enum CellVAlign {
     Bottom,
 }
 
+/// A single cell inside a [`TableRow`], containing one or more child [`BlockNode`]s.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TableCell {
     pub id: BlockId,
@@ -330,12 +348,14 @@ impl TableCell {
     }
 }
 
+/// A horizontal row of [`TableCell`]s inside a [`TableBlock`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TableRow {
     pub is_header: bool,
     pub cells: Vec<TableCell>,
 }
 
+/// Grid payload storing column specifications, rows, and border styling for a table.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TableBlock {
     pub columns: Vec<ColumnSpec>,
@@ -951,6 +971,7 @@ impl BlockKind {
     }
 }
 
+/// A single node in the [`Document`] block tree with a stable [`BlockId`] and revision `version`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BlockNode {
     pub id: BlockId,
@@ -986,6 +1007,7 @@ impl BlockNode {
     }
 }
 
+/// Root rich text document holding top-level blocks, layout configuration, styles, anchors, and components.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Document {
     pub config: DocumentLayoutConfig,

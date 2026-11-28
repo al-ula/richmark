@@ -1,3 +1,6 @@
+//! Normalized [`InlineContent`] text storage, contiguous [`StyleSpan`] runs, `\u{FFFC}`
+//! [`InlineObject`] sentinels, and typed [`InlineSpec`] contracts.
+
 use crate::model::block::NodeDataError;
 use crate::model::payload::{CustomData, CustomPayload};
 use crate::model::style::{InlineStyle, RgbaColor, SharedStr};
@@ -12,6 +15,7 @@ use std::sync::Arc;
 /// Unicode Object Replacement Character used as a 1-scalar (3 UTF-8 bytes, 1 UTF-16 code unit)
 /// sentinel for every inline atomic object (image, smart chip, footnote reference).
 pub const OBJECT_REPLACEMENT_CHAR: char = '\u{FFFC}';
+/// UTF-8 byte length of [`OBJECT_REPLACEMENT_CHAR`].
 pub const OBJECT_REPLACEMENT_UTF8_LEN: usize = 3;
 
 /// Where the bytes for an inline image come from.
@@ -132,9 +136,11 @@ pub trait InlineSpec: 'static {
     type Data: CustomData + Clone + DeserializeOwned + 'static;
 }
 
+/// Unique identifier for an [`InlineObjectEntry`] within a block's [`InlineContent`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct InlineObjectId(pub u64);
 
+/// Vertical alignment mode for an atomic inline object relative to its surrounding text line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum InlineVAlign {
     #[default]
@@ -143,6 +149,7 @@ pub enum InlineVAlign {
     Bottom,
 }
 
+/// Semantic category for a built-in [`InlineObject::SmartChip`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChipKind {
     Person,
@@ -151,6 +158,7 @@ pub enum ChipKind {
     Tag,
 }
 
+/// Atomic inline object anchored at an [`OBJECT_REPLACEMENT_CHAR`] sentinel inside [`InlineContent`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum InlineObject {
     Image {
@@ -238,6 +246,7 @@ impl InlineObject {
     }
 }
 
+/// Stored entry binding an [`InlineObject`] to its [`InlineObjectId`] and UTF-8 sentinel offset.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InlineObjectEntry {
     pub id: InlineObjectId,
@@ -246,6 +255,7 @@ pub struct InlineObjectEntry {
     pub object: InlineObject,
 }
 
+/// Contiguous UTF-8 byte range carrying an [`InlineStyle`] inside [`InlineContent`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StyleSpan {
     pub range: Range<usize>,

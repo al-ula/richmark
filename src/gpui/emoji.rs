@@ -8,8 +8,8 @@
 //!
 //! All emoji insertions route strictly through [`RichCommand::InsertText`] via
 //! [`RichDocumentView::dispatch_command`]. On Linux systems where `Noto Color Emoji` is shipped
-//! as a COLRv1 font (unsupported by GPUI's `swash` rasterizer), [`colrv1`] rasterizes shaped
-//! color emoji glyphs on demand via `skrifa` + `tiny-skia`.
+//! as a COLRv1 font (unsupported by GPUI's `swash` rasterizer), an internal COLRv1 rasterizer
+//! renders shaped color emoji glyphs on demand via `skrifa` + `tiny-skia`.
 
 mod colrv1;
 

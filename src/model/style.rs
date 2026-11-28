@@ -1,10 +1,15 @@
+//! Typography, paragraph, color, named [`StyleSheet`] definitions, and horizontal canvas
+//! layout configuration ([`HorizontalLayout`], [`PaperSpec`], [`DocumentLayoutConfig`]).
+
 use crate::model::command::MarkKind;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// Reference-counted immutable string slice shared across styles and semantic kinds.
 pub type SharedStr = Arc<str>;
 
+/// 8-bit sRGBA color value used across document styles and layout output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RgbaColor {
     pub r: u8,
@@ -29,6 +34,7 @@ impl RgbaColor {
     pub const INLINE_CODE_BG: Self = Self::rgba(0x9a, 0xa5, 0xb1, 0x35);
 }
 
+/// OpenType numeric font weight (for example `400` normal, `700` bold).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct FontWeight(pub u16);
 
@@ -45,12 +51,14 @@ impl Default for FontWeight {
     }
 }
 
+/// Underline decoration style for inline text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UnderlineKind {
     Solid,
     Wavy(RgbaColor),
 }
 
+/// Vertical baseline offset mode for inline text runs.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
 pub enum BaselineShift {
     #[default]
@@ -60,9 +68,11 @@ pub enum BaselineShift {
     CustomPt(f32),
 }
 
+/// Opaque identifier linking an inline span to a host-managed comment thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CommentId(pub u64);
 
+/// Hyperlink destination and optional title attached to an inline text span.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct LinkTarget {
     pub href: String,
@@ -388,6 +398,7 @@ impl Default for ResolvedTextStyle {
     }
 }
 
+/// Horizontal paragraph alignment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TextAlign {
     #[default]
@@ -397,6 +408,7 @@ pub enum TextAlign {
     Justify,
 }
 
+/// Base bidirectional text direction for a block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TextDirection {
     #[default]
@@ -405,6 +417,7 @@ pub enum TextDirection {
     Rtl,
 }
 
+/// Vertical line-spacing specification for a paragraph.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum LineHeight {
     Multiplier(f32),
@@ -417,6 +430,7 @@ impl Default for LineHeight {
     }
 }
 
+/// Alignment behavior applied at a [`TabStop`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TabStopAlign {
     Left,
@@ -425,12 +439,14 @@ pub enum TabStopAlign {
     Decimal,
 }
 
+/// Explicit horizontal tab stop position in typographic points.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TabStop {
     pub position_pt: f32,
     pub align: TabStopAlign,
 }
 
+/// Stable identifier referencing a [`NamedStyle`] entry in a [`StyleSheet`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct StyleId(pub u32);
 
@@ -458,6 +474,7 @@ impl StyleId {
     }
 }
 
+/// Reusable named paragraph and text style definition stored in a [`StyleSheet`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NamedStyle {
     pub id: StyleId,
@@ -468,6 +485,7 @@ pub struct NamedStyle {
     pub line_height: LineHeight,
 }
 
+/// Collection of [`NamedStyle`] definitions keyed by [`StyleId`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StyleSheet {
     pub styles: HashMap<StyleId, NamedStyle>,
@@ -586,6 +604,7 @@ impl StyleSheet {
     }
 }
 
+/// Paragraph-level layout and typography attributes for a [`crate::model::BlockNode`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BlockStyle {
     pub named_style: Option<StyleId>,
@@ -760,6 +779,7 @@ impl Default for HorizontalLayout {
     }
 }
 
+/// Horizontal width tier for wide or full-bleed blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum BlockWidth {
     #[default]
@@ -768,6 +788,7 @@ pub enum BlockWidth {
     Full,
 }
 
+/// Document-wide layout configuration including horizontal mode, margins, tab stops, and default text style.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DocumentLayoutConfig {
     pub horizontal_layout: HorizontalLayout,
@@ -807,6 +828,7 @@ impl DocumentLayoutConfig {
     }
 }
 
+/// Four-sided edge spacing in typographic points.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Edges {
     pub top: f32,
@@ -820,7 +842,7 @@ impl Edges {
     pub const MARGINS_NARROW: Self = Self::all(36.0);
     /// Moderate document margins (0.75 in = 54pt on all sides).
     pub const MARGINS_MODERATE: Self = Self::all(54.0);
-    /// Standard Google Docs Normal margins (1.0 in = 72pt on all sides).
+    /// Standard normal margins (1.0 in = 72pt on all sides).
     pub const MARGINS_NORMAL: Self = Self::all(72.0);
     /// Wide document margins (1.5 in = 108pt left/right, 1.0 in = 72pt top/bottom).
     pub const MARGINS_WIDE: Self = Self::xy(108.0, 72.0);

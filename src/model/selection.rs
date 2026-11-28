@@ -1,8 +1,12 @@
+//! Document addressing ([`DocPos`], [`PathSegment`], [`Affinity`]) and [`DocumentSelection`]
+//! supporting linear text ranges and rectangular table cell grids.
+
 use crate::model::block::BlockId;
 use crate::model::style::InlineStyle;
 use serde::{Deserialize, Serialize};
 use smallvec::{SmallVec, smallvec};
 
+/// A single navigation step from the document root down to a nested block or table cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PathSegment {
     Block(BlockId),
@@ -51,6 +55,7 @@ pub enum Affinity {
     Downstream,
 }
 
+/// Active selection in a document, either a linear text range/caret or a rectangular table grid.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum DocumentSelection {

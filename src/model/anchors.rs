@@ -3,18 +3,25 @@ use crate::model::block::BlockId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Stable identifier for a [`Bookmark`] or [`Footnote`] stored in [`AnchorStore`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct AnchorId(pub u64);
+
+/// Controls how a [`Bookmark`] tracks insertions right at its byte offset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BoundaryAffinity {
     Before,
     After,
 }
+
+/// Logical document coordinate for a durable anchor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnchorPosition {
     pub block_id: BlockId,
     pub offset: usize,
 }
+
+/// Named durable bookmark that maps through document edits.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bookmark {
     pub id: AnchorId,
@@ -22,22 +29,30 @@ pub struct Bookmark {
     pub position: AnchorPosition,
     pub affinity: BoundaryAffinity,
 }
+
+/// End-of-document pageless footnote binding an [`AnchorId`] to its body container [`BlockId`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Footnote {
     pub id: AnchorId,
     pub block_id: BlockId,
 }
+
+/// Footnote identifier paired with its 1-based reading-order display number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NumberedFootnote {
     pub id: AnchorId,
     pub number: u32,
 }
+
+/// Typed payload carried by a [`FOOTNOTE_REFERENCE_KIND`] inline object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FootnoteRefData {
     pub id: AnchorId,
 }
 
+/// Semantic inline object kind identifier for durable footnote references.
 pub const FOOTNOTE_REFERENCE_KIND: &str = "rich.footnote";
+/// Semantic container block kind identifier for end-of-document footnote bodies.
 pub const FOOTNOTE_BODY_KIND: &str = "rich.footnote.body";
 
 pub(crate) fn is_footnote_body(block: &crate::model::BlockNode) -> bool {
@@ -56,6 +71,7 @@ impl crate::model::Document {
     }
 }
 
+/// Constructs an inline footnote reference object pointing to `id`.
 pub fn footnote_reference(id: AnchorId) -> crate::model::inline::InlineObject {
     crate::model::inline::InlineObject::raw_custom(
         FOOTNOTE_REFERENCE_KIND,
@@ -63,6 +79,7 @@ pub fn footnote_reference(id: AnchorId) -> crate::model::inline::InlineObject {
     )
 }
 
+/// Constructs a footnote body container [`crate::model::BlockKind`] wrapping `children`.
 pub fn footnote_body_kind(
     children: Vec<crate::model::block::BlockNode>,
 ) -> crate::model::block::BlockKind {
@@ -73,6 +90,7 @@ pub fn footnote_body_kind(
     )
 }
 
+/// Extracts the [`AnchorId`] from a [`FOOTNOTE_REFERENCE_KIND`] inline object, if applicable.
 pub fn footnote_reference_id(object: &crate::model::inline::InlineObject) -> Option<AnchorId> {
     match object {
         crate::model::inline::InlineObject::Custom { kind, data }
@@ -85,6 +103,7 @@ pub fn footnote_reference_id(object: &crate::model::inline::InlineObject) -> Opt
     }
 }
 
+/// Extracts the [`AnchorId`] from a raw custom inline `kind` and payload, if it is a footnote reference.
 pub fn footnote_reference_id_from_payload(
     kind: &str,
     data: &crate::model::payload::CustomPayload,
@@ -95,6 +114,8 @@ pub fn footnote_reference_id_from_payload(
     data.as_typed::<FootnoteRefData>()
         .map(|reference| reference.id)
 }
+
+/// Commands for managing and revealing bookmarks and footnotes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AnchorCommand {
     AddBookmark {
@@ -134,6 +155,7 @@ pub enum AnchorCommand {
     },
 }
 
+/// Document-owned registry of durable [`Bookmark`]s and [`Footnote`]s.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnchorStore {
     bookmarks: BTreeMap<AnchorId, Bookmark>,

@@ -6,16 +6,21 @@ use crate::model::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Semantic inline object kind identifier for document-owned dropdown chips.
 pub const DROPDOWN_KIND: &str = "component.dropdown";
+/// Semantic inline object kind identifier for document-owned variable chips.
 pub const VARIABLE_KIND: &str = "component.variable";
+/// Semantic inline object kind identifier for fillable placeholder chips.
 pub const PLACEHOLDER_KIND: &str = "component.placeholder";
 
+/// Single selectable option inside a [`DropdownDefinition`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DropdownOption {
     pub id: String,
     pub label: String,
 }
 
+/// Reusable dropdown component definition owned by [`ComponentStore`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DropdownDefinition {
     pub id: String,
@@ -23,6 +28,7 @@ pub struct DropdownDefinition {
     pub options: Vec<DropdownOption>,
 }
 
+/// Shared document variable definition whose value updates all referencing chips.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VariableDefinition {
     pub id: String,
@@ -110,6 +116,7 @@ impl BuildingBlock {
     }
 }
 
+/// Document-owned store of dropdown definitions, shared variables, and captured building blocks.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ComponentStore {
     #[serde(default)]
@@ -209,6 +216,7 @@ impl ComponentStore {
         Some(id)
     }
 }
+/// Commands for defining, inserting, and updating document-owned components.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ComponentCommand {
     DefineDropdown(DropdownDefinition),
@@ -277,6 +285,7 @@ pub enum ComponentCommand {
     },
 }
 
+/// Semantic category for a fillable inline placeholder chip or advisory table column kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlaceholderKind {
     Date,

@@ -1,3 +1,6 @@
+//! Backend-agnostic text shaping traits ([`GlyphBackend`], [`TextShaper`]) and headless
+//! [`MockShaper`] for pure-Rust tests.
+
 use crate::layout::geometry::{Insets, Size, pt_to_px};
 use crate::model::{
     BlockId, BlockShapeKind, CustomPayload, FontWeight, InlineObject, InlineObjectId, InlineVAlign,
@@ -21,6 +24,7 @@ impl GlyphBackend for MockBackend {
     type Glyph = u32;
 }
 
+/// Styling attributes for a single shaped text run passed to [`TextShaper::shape_segment`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShaperRunSpec {
     /// Length of this run in UTF-8 bytes within the segment's text slice.
@@ -60,6 +64,7 @@ impl ShaperRunSpec {
     }
 }
 
+/// A positioned glyph produced by a [`TextShaper`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShapedGlyph<G> {
     pub glyph_id: G,
@@ -71,6 +76,7 @@ pub struct ShapedGlyph<G> {
     pub is_emoji: bool,
 }
 
+/// Contiguous glyphs sharing a resolved font handle and foreground color.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShapedGlyphRun<B: GlyphBackend> {
     pub font: B::Font,
@@ -78,6 +84,7 @@ pub struct ShapedGlyphRun<B: GlyphBackend> {
     pub glyphs: Vec<ShapedGlyph<B::Glyph>>,
 }
 
+/// Shaped output for a contiguous text segment at a single font size.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShapedSegment<B: GlyphBackend> {
     pub font_size_px: f32,
@@ -113,6 +120,7 @@ impl<B: GlyphBackend> ShapedSegment<B> {
     }
 }
 
+/// Measured dimensions and baseline alignment for an atomic inline object.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InlineBoxMetrics {
     pub width: f32,

@@ -1,9 +1,12 @@
+//! Logical-pixel geometry primitives ([`Point`], [`Size`], [`Rect`], [`Insets`]) and point conversion.
+
 /// Converts typographic points (`1 pt = 4/3 CSS px` at 100% zoom) into logical pixels.
 #[inline]
 pub fn pt_to_px(pt: f32, zoom: f32) -> f32 {
     pt * (4.0 / 3.0) * zoom
 }
 
+/// Two-dimensional point in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Point {
     pub x: f32,
@@ -11,11 +14,13 @@ pub struct Point {
 }
 
 impl Point {
+    /// Creates a new point from `x` and `y` coordinates.
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
     }
 }
 
+/// Two-dimensional size in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Size {
     pub width: f32,
@@ -23,6 +28,7 @@ pub struct Size {
 }
 
 impl Size {
+    /// Creates a new size from `width` and `height`.
     pub const fn new(width: f32, height: f32) -> Self {
         Self { width, height }
     }
@@ -81,6 +87,7 @@ impl Insets {
     }
 }
 
+/// Axis-aligned rectangle in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
     pub x: f32,

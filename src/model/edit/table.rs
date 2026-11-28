@@ -113,6 +113,7 @@ impl TableTarget {
     }
 }
 
+/// Occupancy-aware table grid editing commands dispatched via [`crate::model::RichCommand::Grid`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum GridCommand {
     ClearSelection,

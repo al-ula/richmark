@@ -1,3 +1,6 @@
+//! Mixed-baseline paragraph line composition, Unicode BiDi reordering, UAX #14 wrapping,
+//! tab stops, justification, and caret hit-testing.
+
 use crate::layout::geometry::{Point, Rect, pt_to_px};
 use crate::layout::shaper::{
     GlyphBackend, InlineBoxMetrics, ShapedGlyph, ShapedGlyphRun, ShapedSegment, ShaperRunSpec,
@@ -14,6 +17,7 @@ use unicode_bidi::{BidiInfo, Level};
 use unicode_linebreak::linebreaks;
 use unicode_segmentation::UnicodeSegmentation;
 
+/// Inline styling metadata covering a byte range within a [`TextFragment`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct DecorationSpan {
     pub doc_range: Range<usize>,
@@ -24,6 +28,7 @@ pub struct DecorationSpan {
     pub link: Option<LinkTarget>,
 }
 
+/// A shaped horizontal text fragment placed on a [`VisualLine`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextFragment<B: GlyphBackend> {
     pub doc_range: Range<usize>,
@@ -143,6 +148,7 @@ impl<B: GlyphBackend> TextFragment<B> {
     }
 }
 
+/// A measured atomic inline object placed on a [`VisualLine`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct InlineBoxFragment {
     pub doc_range: Range<usize>,
@@ -159,6 +165,7 @@ pub struct InlineBoxFragment {
     pub text_color: RgbaColor,
 }
 
+/// A tab-stop advance placed on a [`VisualLine`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabFragment {
     pub doc_range: Range<usize>,
@@ -166,6 +173,7 @@ pub struct TabFragment {
     pub width: f32,
 }
 
+/// A single positioned element (text, inline box, or tab advance) on a [`VisualLine`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum LineFragment<B: GlyphBackend> {
     Text(TextFragment<B>),
@@ -207,6 +215,7 @@ impl<B: GlyphBackend> LineFragment<B> {
     }
 }
 
+/// A single wrapped visual line inside a [`ParagraphLayout`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct VisualLine<B: GlyphBackend> {
     pub doc_range: Range<usize>,
@@ -335,6 +344,7 @@ impl<B: GlyphBackend> VisualLine<B> {
     }
 }
 
+/// Result of hit-testing a point inside a [`ParagraphLayout`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct HitResult {
     pub offset: usize,
@@ -343,6 +353,7 @@ pub struct HitResult {
     pub link: Option<LinkTarget>,
 }
 
+/// Laid-out visual lines and bounding dimensions for an [`InlineContent`] paragraph.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParagraphLayout<B: GlyphBackend> {
     pub width: f32,
@@ -798,6 +809,7 @@ impl ParagraphBidi {
     }
 }
 
+/// Shapes and wraps an [`InlineContent`] paragraph into a [`ParagraphLayout`] within `max_width`.
 pub fn layout_paragraph<S: TextShaper>(
     content: &InlineContent,
     block_style: &BlockStyle,

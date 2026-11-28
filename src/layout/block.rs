@@ -1,3 +1,5 @@
+//! Recursive block layout, incremental [`LayoutCache`], and view-only [`BlockChromeMetrics`].
+
 use crate::layout::geometry::{Insets, Point, Rect, pt_to_px};
 use crate::layout::line::{
     HitResult, ParagraphLayout, layout_paragraph_for_block, layout_source_paragraph,
@@ -14,6 +16,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+/// A child [`BlockLayout`] positioned relative to its parent container or table cell.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacedChildBlock<B: GlyphBackend> {
     pub x: f32,
@@ -21,6 +24,7 @@ pub struct PlacedChildBlock<B: GlyphBackend> {
     pub layout: Arc<BlockLayout<B>>,
 }
 
+/// Laid-out geometry and child blocks for a single table cell.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TableCellLayout<B: GlyphBackend> {
     pub cell_id: BlockId,
@@ -37,6 +41,7 @@ pub struct TableCellLayout<B: GlyphBackend> {
     pub children: Vec<PlacedChildBlock<B>>,
 }
 
+/// Laid-out grid metrics and cell geometries for a table block.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TableLayout<B: GlyphBackend> {
     pub total_width: f32,
@@ -47,6 +52,7 @@ pub struct TableLayout<B: GlyphBackend> {
     pub cells: Vec<TableCellLayout<B>>,
 }
 
+/// Kind-specific laid-out geometry for a [`BlockLayout`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum BlockLayoutKind<B: GlyphBackend> {
     Paragraph(ParagraphLayout<B>),
@@ -113,6 +119,7 @@ pub enum BlockLayoutKind<B: GlyphBackend> {
     },
 }
 
+/// Cached layout metrics and geometry for a single [`BlockNode`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockLayout<B: GlyphBackend> {
     pub id: BlockId,
@@ -187,7 +194,7 @@ struct CacheKey {
 
 /// Pure-Rust layout geometry constants (in typographic points) for built-in block chrome.
 ///
-/// Adjust these metrics on [`crate::layout::FlowLayout`] or [`crate::gpui::RichDocumentView`]
+/// Adjust these metrics on [`crate::layout::FlowLayout`] or `crate::gpui::RichDocumentView`
 /// to customize block padding, indents, gutters, and rail widths without mutating [`Document`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BlockChromeMetrics {
@@ -456,6 +463,7 @@ impl<B: GlyphBackend> LayoutCache<B> {
     }
 }
 
+/// Computes the [`BlockLayout`] for a single [`BlockNode`] within `max_width` at `zoom`.
 #[allow(clippy::too_many_arguments)]
 pub fn layout_block<S: TextShaper>(
     block: &BlockNode,
@@ -1161,6 +1169,8 @@ fn resolve_column_widths(
     widths
 }
 
+/// Formats the default gutter marker string for a list item given its kind, indent level,
+/// 1-based ordinal, and optional checklist state.
 pub fn default_list_marker(
     kind: ListKind,
     indent_level: u8,

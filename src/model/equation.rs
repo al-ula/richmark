@@ -6,6 +6,7 @@
 #[cfg(feature = "equation")]
 mod compiler;
 #[cfg(feature = "equation")]
+#[cfg_attr(docsrs, doc(cfg(feature = "equation")))]
 pub use compiler::BuiltInEquationBackend;
 
 use crate::model::block::{BlockId, BlockSpec, block_shape};

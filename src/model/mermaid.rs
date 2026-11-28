@@ -2,8 +2,10 @@
 //! Mermaid diagram blocks (`BlockKind::Leaf` with [`MERMAID_KIND`]).
 
 #[cfg(feature = "mermaid")]
+#[cfg_attr(docsrs, doc(cfg(feature = "mermaid")))]
 pub mod compiler;
 #[cfg(feature = "mermaid")]
+#[cfg_attr(docsrs, doc(cfg(feature = "mermaid")))]
 pub use compiler::BuiltInMermaidBackend;
 
 pub mod labels;

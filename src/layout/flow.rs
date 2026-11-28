@@ -1,3 +1,5 @@
+//! Non-paginated continuous [`FlowLayout`], Fenwick-tree [`HeightIndex`], and [`ScrollAnchor`].
+
 use crate::layout::block::{
     BlockChromeMetrics, BlockLayout, BlockLayoutKind, LayoutCache, PlacedChildBlock,
     default_list_marker,
@@ -92,12 +94,14 @@ impl HeightIndex {
     }
 }
 
+/// Scroll position anchor tied to a [`BlockId`] and a local vertical offset inside that block.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScrollAnchor {
     pub block_id: BlockId,
     pub local_y_offset: f32,
 }
 
+/// A top-level block positioned in canvas coordinates within the visible viewport window.
 #[derive(Clone, Debug)]
 pub struct VisibleBlock<B: GlyphBackend> {
     pub block_index: usize,
@@ -107,6 +111,7 @@ pub struct VisibleBlock<B: GlyphBackend> {
     pub layout: Arc<BlockLayout<B>>,
 }
 
+/// Result of hit-testing a canvas point against [`FlowLayout`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanvasHitResult {
     pub pos: DocPos,

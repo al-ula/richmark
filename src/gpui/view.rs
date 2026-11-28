@@ -1128,7 +1128,7 @@ impl RichDocumentView {
         cx.notify();
     }
 
-    /// Resolves the active [`RichTheme`] for painting, honoring [`Self::follow_app_theme`]
+    /// Resolves the active [`RichTheme`] for painting, honoring the configured [`ThemeSource`]
     /// and any registered [`ThemeCustomizer`].
     pub fn active_theme(&self, cx: &App) -> RichTheme {
         let mut resolved = if self.follow_app_theme {
