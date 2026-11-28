@@ -1,12 +1,11 @@
 //! Component command execution and custom inline display resolution.
 use super::*;
-use crate::model::{
-    CustomPayload, InlineContent, InlineObject, Transaction,
-    components::{
-        BuildingBlock, ComponentCommand, DROPDOWN_KIND, DropdownOption, PLACEHOLDER_KIND,
-        VARIABLE_KIND,
-    },
+use crate::model::components::{
+    BuildingBlock, ComponentCommand, DROPDOWN_KIND, DropdownOption, PLACEHOLDER_KIND, VARIABLE_KIND,
 };
+use crate::model::inline::{InlineContent, InlineObject};
+use crate::model::payload::CustomPayload;
+use crate::model::transaction::Transaction;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{AnyElement, App, Entity, StatefulInteractiveElement, Window};
 use std::rc::Rc;
@@ -358,7 +357,7 @@ pub(super) fn execute_component_command(
             steps.push(Step::UpdateInlineObject {
                 block_id: *block_id,
                 object_id: *object_id,
-                object: crate::model::PlaceholderKind::filled_object(payload),
+                object: crate::model::components::PlaceholderKind::filled_object(payload),
             });
         }
         C::CaptureBuildingBlock { id, name, blocks } => {
@@ -374,7 +373,7 @@ pub(super) fn execute_component_command(
             steps.push(Step::SetComponents { components });
         }
         C::CaptureSelectionAsBuildingBlock { id, name } => {
-            let Some(fragment) = view.query(crate::model::SelectedFragment) else {
+            let Some(fragment) = view.query(crate::model::query::SelectedFragment) else {
                 return CommandOutcome::NoOp;
             };
             let blocks = fragment.to_block_nodes(&mut Document::new());
@@ -658,14 +657,14 @@ fn collect_variable_refs(block: &BlockNode, variable_id: &str, out: &mut Vec<(Bl
 fn assign_fresh_block_ids(
     document: &mut Document,
     block: &mut BlockNode,
-    lists: &mut HashMap<crate::model::ListId, crate::model::ListId>,
+    lists: &mut HashMap<crate::model::block::ListId, crate::model::block::ListId>,
     next_list: &mut u64,
 ) {
     block.id = document.alloc_block_id();
     block.version = 1;
     if let Some(mut item) = block.kind.list_item_data() {
         item.list_id = *lists.entry(item.list_id).or_insert_with(|| {
-            let id = crate::model::ListId(*next_list);
+            let id = crate::model::block::ListId(*next_list);
             *next_list += 1;
             id
         });

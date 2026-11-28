@@ -25,7 +25,8 @@ use crate::gpui::overlay::{
 };
 use crate::gpui::theme::RichTheme;
 use crate::gpui::view::RichDocumentView;
-use crate::model::{ExtensionCommand, ReadOnly, RichCommand, SharedStr};
+use crate::model::command::{ExtensionCommand, ReadOnly, RichCommand};
+use crate::model::style::SharedStr;
 use gpui_kit::{
     AnyElement, App, Context, Corners, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, RenderImage, SharedString, StatefulInteractiveElement, Styled, TextRun,
@@ -315,7 +316,7 @@ impl ExtensionPlugin for EmojiExtension {
                 ..
             } = event
                 && *command_id == OpenEmojiPicker::ID
-                && *outcome == crate::model::CommandOutcome::Executed
+                && *outcome == crate::model::command::CommandOutcome::Executed
                 && this.policy().editing.enabled
             {
                 open_state.borrow_mut().picker.reset();
@@ -628,7 +629,7 @@ fn insert_emoji_via_command(
     cx: &mut Context<RichDocumentView>,
 ) {
     let outcome = view.dispatch_command(RichCommand::InsertText(entry.glyph.to_string()), cx);
-    if outcome == crate::model::CommandOutcome::Executed {
+    if outcome == crate::model::command::CommandOutcome::Executed {
         state.borrow_mut().record_recent(entry.shortcode.as_ref());
     }
 }

@@ -81,6 +81,7 @@ pub struct LinkTarget {
 
 /// Partial inline formatting attributes. `None` inherits from block/named style defaults.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct InlineStyle {
     pub font_family: Option<SharedStr>,
     pub font_size_pt: Option<f32>,
@@ -604,8 +605,9 @@ impl StyleSheet {
     }
 }
 
-/// Paragraph-level layout and typography attributes for a [`crate::model::BlockNode`].
+/// Paragraph-level layout and typography attributes for a [`crate::model::block::BlockNode`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct BlockStyle {
     pub named_style: Option<StyleId>,
     pub align: TextAlign,
@@ -652,6 +654,27 @@ impl BlockStyle {
     pub fn with_indent(mut self, start_pt: f32, first_line_pt: f32) -> Self {
         self.indent_start_pt = start_pt;
         self.first_line_indent_pt = first_line_pt;
+        self
+    }
+
+    pub fn with_direction(mut self, direction: TextDirection) -> Self {
+        self.direction = direction;
+        self
+    }
+
+    pub fn with_line_height(mut self, line_height: LineHeight) -> Self {
+        self.line_height = Some(line_height);
+        self
+    }
+
+    pub fn with_spacing(mut self, before_pt: Option<f32>, after_pt: Option<f32>) -> Self {
+        self.space_before_pt = before_pt;
+        self.space_after_pt = after_pt;
+        self
+    }
+
+    pub fn with_tab_stops(mut self, tab_stops: Vec<TabStop>) -> Self {
+        self.tab_stops = tab_stops;
         self
     }
 
@@ -790,6 +813,7 @@ pub enum BlockWidth {
 
 /// Document-wide layout configuration including horizontal mode, margins, tab stops, and default text style.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DocumentLayoutConfig {
     pub horizontal_layout: HorizontalLayout,
     /// Document margins in typographic points used when [`HorizontalLayout::Fill`] is active.

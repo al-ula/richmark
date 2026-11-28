@@ -277,7 +277,7 @@ impl RichDocumentView {
 
         self.pending_footnote = clicked_object
             .as_ref()
-            .and_then(|(_, _, object)| crate::model::footnote_reference_id(object));
+            .and_then(|(_, _, object)| crate::model::anchors::footnote_reference_id(object));
         self.pending_chip = None;
         match clicked_object {
             Some((block_id, object_id, InlineObject::Image { .. }))
@@ -297,7 +297,7 @@ impl RichDocumentView {
             }
             Some((block_id, object_id, InlineObject::Custom { kind, .. }))
                 if self.policy.can_activate_smart_chips()
-                    && kind.as_ref() == crate::model::DROPDOWN_KIND =>
+                    && kind.as_ref() == crate::model::components::DROPDOWN_KIND =>
             {
                 self.selected_image = None;
                 self.pending_chip = Some((block_id, object_id));
@@ -494,7 +494,7 @@ impl RichDocumentView {
                     .is_some_and(|entry| match &entry.object {
                         InlineObject::SmartChip { .. } => true,
                         InlineObject::Custom { kind, .. } => {
-                            kind.as_ref() == crate::model::DROPDOWN_KIND
+                            kind.as_ref() == crate::model::components::DROPDOWN_KIND
                         }
                         _ => false,
                     })
@@ -611,7 +611,7 @@ impl RichDocumentView {
             && !self.drag_moved
         {
             self.dispatch_command(
-                RichCommand::Anchor(crate::model::AnchorCommand::RevealFootnote { id }),
+                RichCommand::Anchor(crate::model::anchors::AnchorCommand::RevealFootnote { id }),
                 cx,
             );
         }

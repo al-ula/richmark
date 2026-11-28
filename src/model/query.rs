@@ -535,7 +535,7 @@ impl<'document> ModelClipboardFormatter<'document> {
 impl ClipboardCustomFormatter for ModelClipboardFormatter<'_> {
     fn plain_text_block(
         &self,
-        shape: crate::model::BlockShapeKind,
+        shape: crate::model::block::BlockShapeKind,
         kind: &str,
         data: &CustomPayload,
     ) -> Option<String> {
@@ -544,7 +544,7 @@ impl ClipboardCustomFormatter for ModelClipboardFormatter<'_> {
 
     fn html_block(
         &self,
-        shape: crate::model::BlockShapeKind,
+        shape: crate::model::block::BlockShapeKind,
         kind: &str,
         data: &CustomPayload,
     ) -> Option<String> {
@@ -719,7 +719,7 @@ pub(crate) fn compute_active_table_context(
 fn active_text_selection(
     document: &Document,
     selection: Option<&DocumentSelection>,
-) -> Option<(DocPos, DocPos, Option<crate::model::InlineStyle>)> {
+) -> Option<(DocPos, DocPos, Option<crate::model::style::InlineStyle>)> {
     match selection? {
         DocumentSelection::Text {
             anchor,
@@ -808,7 +808,7 @@ fn resolve_active_inline_style(
     document: &Document,
     anchor: &DocPos,
     focus: &DocPos,
-    stored_marks: Option<&crate::model::InlineStyle>,
+    stored_marks: Option<&crate::model::style::InlineStyle>,
 ) -> Option<ResolvedTextStyle> {
     let is_collapsed = anchor == focus;
     let pos = if is_collapsed {
@@ -1014,11 +1014,14 @@ pub(crate) fn compute_formatting_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{
-        Affinity, AnchorPosition, BlockStyle, BoundaryAffinity, FontWeight, InlineContent,
-        InlineStyle, MarkdownCodec, TableBlock, TableBorderStyle, TableCell, TableRow,
-        footnote_body_kind, footnote_reference,
+    use crate::model::anchors::{
+        AnchorPosition, BoundaryAffinity, footnote_body_kind, footnote_reference,
     };
+    use crate::model::block::{TableBlock, TableBorderStyle, TableCell, TableRow};
+    use crate::model::codec::MarkdownCodec;
+    use crate::model::inline::InlineContent;
+    use crate::model::selection::Affinity;
+    use crate::model::style::{BlockStyle, FontWeight, InlineStyle};
     use std::collections::BTreeMap;
 
     #[test]

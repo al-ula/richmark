@@ -260,7 +260,7 @@ pub(crate) struct ImageResizeDrag {
     pub current_height_pt: f32,
 }
 
-/// Active floating popover anchored to a clicked [`crate::model::InlineObject::SmartChip`].
+/// Active floating popover anchored to a clicked [`crate::model::inline::InlineObject::SmartChip`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActiveSmartChipPopover {
     pub block_id: BlockId,
@@ -283,6 +283,7 @@ pub(crate) struct TableColumnDrag {
 
 /// Host-observable events emitted by [`RichDocumentView`] via GPUI [`EventEmitter`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum RichDocumentEvent {
     /// A hyperlink was activated by user click or programmatic [`RichCommand::OpenLink`].
     LinkActivated { href: String },
@@ -305,7 +306,7 @@ pub enum RichDocumentEvent {
     DocumentMutated { change_set: ChangeSet },
     /// The exact source was edited, undone, or redone. Presentation changes do not emit this.
     SourceEdited {
-        change: crate::model::SourceChangeSet,
+        change: crate::model::source::SourceChangeSet,
     },
     /// The canvas pointer's structured target changed (opt-in on the view).
     HoverChanged { target: Option<HoverTarget> },

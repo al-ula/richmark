@@ -24,18 +24,22 @@ use crate::gpui::view::{
     InputRule, InputRuleContext, InputRuleFeature, InputRuleMatch, RichDocumentEvent,
     RichDocumentView, is_escaped,
 };
-use crate::layout::{InlineBoxMetrics, Size, pt_to_px};
-use crate::model::{
-    BlockId, BlockKind, BlockNode, BlockStyle, CloseInlineEquationEditor, CommandOutcome,
-    DocumentSelection, EquationBackend, EquationBlockData, EquationBlockSpec, EquationBlockStatus,
-    EquationBlockStatusQuery, EquationDisplayMode, EquationRenderError, EquationRenderOptions,
-    EquationRenderStatus, EquationViewMode, ExtensionCommand, HistoryMergeGroup, InlineContent,
-    InlineEquationData, InlineEquationSpec, InlineObject, InlineObjectId, InlineStyle,
-    InsertEquationBlock, InsertInlineEquation, InteractionPolicy, OBJECT_REPLACEMENT_CHAR,
-    OpenInlineEquationEditor, RgbaColor, RichCommand, SetEquationNumbering, SetEquationViewMode,
-    Step, ToggleEquationViewMode, Transaction, UpdateEquationBlock, UpdateInlineEquation,
-    hash_equation_source,
+use crate::layout::geometry::{Size, pt_to_px};
+use crate::layout::shaper::InlineBoxMetrics;
+use crate::model::block::{BlockId, BlockKind, BlockNode};
+use crate::model::command::{CommandOutcome, ExtensionCommand, InteractionPolicy, RichCommand};
+use crate::model::extensions::equation::{
+    CloseInlineEquationEditor, EquationBackend, EquationBlockData, EquationBlockSpec,
+    EquationBlockStatus, EquationBlockStatusQuery, EquationDisplayMode, EquationRenderError,
+    EquationRenderOptions, EquationRenderStatus, EquationViewMode, InlineEquationData,
+    InlineEquationSpec, InsertEquationBlock, InsertInlineEquation, OpenInlineEquationEditor,
+    SetEquationNumbering, SetEquationViewMode, ToggleEquationViewMode, UpdateEquationBlock,
+    UpdateInlineEquation, hash_equation_source,
 };
+use crate::model::inline::{InlineContent, InlineObject, InlineObjectId, OBJECT_REPLACEMENT_CHAR};
+use crate::model::selection::DocumentSelection;
+use crate::model::style::{BlockStyle, InlineStyle, RgbaColor};
+use crate::model::transaction::{HistoryMergeGroup, Step, Transaction};
 use gpui_kit::{
     AnyElement, App, AppContext, AssetSource, AsyncApp, ClipboardItem, Context, Corners,
     DevicePixels, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
@@ -183,10 +187,10 @@ pub struct EquationExtension {
 }
 
 impl EquationExtension {
-    /// Creates a built-in [`EquationExtension`] using [`crate::model::BuiltInEquationBackend`].
+    /// Creates a built-in [`EquationExtension`] using [`crate::model::extensions::equation::BuiltInEquationBackend`].
     #[cfg(feature = "equation")]
     pub fn builtin() -> Self {
-        Self::with_backend(crate::model::BuiltInEquationBackend::new())
+        Self::with_backend(crate::model::extensions::equation::BuiltInEquationBackend::new())
     }
 
     /// Creates an [`EquationExtension`] backed by a custom [`EquationBackend`].
@@ -1317,12 +1321,13 @@ impl BlockRenderer for EquationBlockRenderer {
 
     fn measure_leaf(
         &self,
-        block_id: BlockId,
-        data: &EquationBlockData,
-        max_width: f32,
-        zoom: f32,
+        context: crate::gpui::extension::BlockLeafMeasureContext<'_, EquationBlockData>,
         _window: &Window,
     ) -> Size {
+        let block_id = context.block_id();
+        let data = context.data();
+        let max_width = context.max_width();
+        let zoom = context.zoom();
         let runtime = self.state.borrow();
         let width = max_width.max(120.0);
         let mode = runtime.view_mode(block_id);
@@ -1799,7 +1804,7 @@ fn estimate_inline_width_px(source: &str, font_size_pt: f32, zoom: f32) -> f32 {
 impl InlineRenderer for InlineEquationRenderer {
     type Spec = InlineEquationSpec;
 
-    fn measure_with_context(
+    fn measure(
         &self,
         context: InlineMeasureContext<'_, InlineEquationData>,
         _window: &Window,

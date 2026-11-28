@@ -1,5 +1,15 @@
-use gpui_rich::layout::*;
-use gpui_rich::model::*;
+use gpui_rich::layout::block::*;
+use gpui_rich::layout::flow::*;
+use gpui_rich::layout::geometry::*;
+use gpui_rich::layout::line::*;
+use gpui_rich::layout::shaper::*;
+use gpui_rich::model::block::*;
+use gpui_rich::model::clipboard::*;
+use gpui_rich::model::inline::*;
+use gpui_rich::model::payload::*;
+use gpui_rich::model::selection::*;
+use gpui_rich::model::style::*;
+use gpui_rich::model::transaction::*;
 
 #[test]
 fn mixed_font_sizes_and_superscript_share_baseline() {
@@ -177,7 +187,7 @@ fn recursive_table_layout_and_colspan() {
     let mut cache = LayoutCache::<MockBackend>::default();
     let mut shaper = MockShaper;
     let layout = cache.get_or_layout(
-        &doc.blocks[0],
+        &doc.blocks()[0],
         None,
         &doc.stylesheet,
         &doc.config,
@@ -466,7 +476,7 @@ fn editable_slots_preserve_children_on_edit_undo_and_copy() {
         document
             .find_block(id)
             .unwrap()
-            .kind
+            .kind()
             .inline_content()
             .unwrap()
             .text
@@ -502,12 +512,12 @@ fn editable_slots_preserve_children_on_edit_undo_and_copy() {
         .unwrap();
     let fragment = ClipboardFragment::from_versioned_json(&copied).unwrap();
     let blocks = fragment.to_block_nodes(&mut destination);
-    let copied_title = blocks[0].kind.editable_slot("title").unwrap();
-    let copied_body = blocks[0].kind.editable_slot("body").unwrap();
-    assert_eq!(copied_title.kind.inline_content().unwrap().text, "Alpha");
-    assert_eq!(copied_body.kind.inline_content().unwrap().text, "Beta");
+    let copied_title = blocks[0].kind().editable_slot("title").unwrap();
+    let copied_body = blocks[0].kind().editable_slot("body").unwrap();
+    assert_eq!(copied_title.kind().inline_content().unwrap().text, "Alpha");
+    assert_eq!(copied_body.kind().inline_content().unwrap().text, "Beta");
     assert_eq!(
-        blocks[0].kind.editable_slots().unwrap().layout(),
+        blocks[0].kind().editable_slots().unwrap().layout(),
         EditableSlotLayout::SideBySide
     );
 }
@@ -870,10 +880,9 @@ fn interactive_checklist_code_copy_and_table_divider_hit_tests() {
     ));
 
     let mut flow = FlowLayout::<MockBackend>::default();
-    flow.set_chrome_metrics(BlockChromeMetrics {
-        code_line_number_gutter_pt: 28.0,
-        ..Default::default()
-    });
+    let mut metrics = BlockChromeMetrics::default();
+    metrics.code_line_number_gutter_pt = 28.0;
+    flow.set_chrome_metrics(metrics);
     let mut shaper = MockShaper;
     let visible = flow.layout_visible_blocks(&doc, 0.0, 900.0, 800.0, 100.0, 1.0, &mut shaper);
 
@@ -1036,7 +1045,7 @@ fn cached_selection_rects_match_visible_selection_for_text_and_tables() {
 
 #[test]
 fn flow_invalidate_block_remeasures_custom_leaf_without_version_bump() {
-    use gpui_rich::model::{MermaidData, MermaidSpec};
+    use gpui_rich::model::extensions::mermaid::{MermaidData, MermaidSpec};
     use std::cell::Cell;
 
     struct StatefulLeafShaper<'a> {
@@ -1079,7 +1088,7 @@ fn flow_invalidate_block_remeasures_custom_leaf_without_version_bump() {
     let mut doc = Document::new();
     let diagram_id = doc.add_leaf_block::<MermaidSpec>(MermaidData::new("flowchart LR\nA-->B"));
     let trailing_id = doc.add_paragraph(InlineContent::plain("After"), BlockStyle::default());
-    let initial_version = doc.blocks[0].version;
+    let initial_version = doc.blocks()[0].version();
 
     let dynamic_height = Cell::new(120.0f32);
     let mut flow = FlowLayout::<MockBackend>::default();
@@ -1105,14 +1114,14 @@ fn flow_invalidate_block_remeasures_custom_leaf_without_version_bump() {
         .find(|entry| entry.id == trailing_id)
         .unwrap()
         .y;
-    assert_eq!(doc.blocks[0].version, initial_version);
+    assert_eq!(doc.blocks()[0].version(), initial_version);
     assert!((second[0].layout.height - 280.0).abs() < 0.01);
     assert!((second_trailing_y - first_trailing_y - 160.0).abs() < 0.5);
 }
 
 #[test]
 fn inline_box_baseline_depth_aligns_below_baseline_and_expands_descent() {
-    use gpui_rich::model::{InlineEquationData, InlineEquationSpec};
+    use gpui_rich::model::extensions::equation::{InlineEquationData, InlineEquationSpec};
 
     struct EquationMetricShaper;
 

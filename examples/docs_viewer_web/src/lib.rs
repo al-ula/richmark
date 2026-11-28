@@ -9,7 +9,8 @@ mod web_entry {
     use crate::docs_viewer::DocsViewerApp;
     use gpui_kit::web::{CanvasFontFallback, WebBackendPreference, WebPlatform};
     use gpui_kit::{App, AppContext, Application, AssetSource, SharedString, WindowOptions};
-    use gpui_rich::gpui::{clear_font_resolution_cache, register_default_keybindings};
+    use gpui_rich::gpui::shaper::clear_font_resolution_cache;
+    use gpui_rich::prelude::register_default_keybindings;
     use std::borrow::Cow;
     use std::rc::Rc;
     use std::sync::Arc;

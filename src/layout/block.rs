@@ -7,11 +7,12 @@ use crate::layout::line::{
 use crate::layout::shaper::{
     GlyphBackend, TextShaper, is_valid_custom_insets, is_valid_custom_size,
 };
-use crate::model::{
-    BlockId, BlockKind, BlockNode, BlockShapeKind, CellVAlign, ColumnSpec, CustomPayload, Document,
-    DocumentLayoutConfig, EditableSlotLayout, ListKind, NumberStyle, RgbaColor, SharedStr,
-    StyleSheet, TableBlock, TableBorderStyle, block_kinds,
+use crate::model::block::{
+    BlockId, BlockKind, BlockNode, BlockShapeKind, CellVAlign, ColumnSpec, Document,
+    EditableSlotLayout, ListKind, NumberStyle, TableBlock, TableBorderStyle, block_kinds,
 };
+use crate::model::payload::CustomPayload;
+use crate::model::style::{DocumentLayoutConfig, RgbaColor, SharedStr, StyleSheet};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -194,9 +195,10 @@ struct CacheKey {
 
 /// Pure-Rust layout geometry constants (in typographic points) for built-in block chrome.
 ///
-/// Adjust these metrics on [`crate::layout::FlowLayout`] or `crate::gpui::RichDocumentView`
+/// Adjust these metrics on [`crate::layout::flow::FlowLayout`] or `crate::gpui::view::RichDocumentView`
 /// to customize block padding, indents, gutters, and rail widths without mutating [`Document`].
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct BlockChromeMetrics {
     pub heading_chevron_size_pt: f32,
     pub heading_chevron_gap_pt: f32,
@@ -245,7 +247,7 @@ pub struct LayoutCache<B: GlyphBackend> {
     latest_by_id: HashMap<BlockId, CacheKey>,
     source_hidden_ranges: HashMap<BlockId, Vec<Range<usize>>>,
     ordered_markers: HashMap<BlockId, Arc<str>>,
-    footnote_numbers: Arc<HashMap<crate::model::AnchorId, u32>>,
+    footnote_numbers: Arc<HashMap<crate::model::anchors::AnchorId, u32>>,
     chrome_metrics: BlockChromeMetrics,
 }
 
@@ -322,7 +324,7 @@ impl<B: GlyphBackend> LayoutCache<B> {
     }
 
     pub(crate) fn sync_ordered_markers(&mut self, document: &Document) {
-        let next = crate::model::ordered_list_markers(document);
+        let next = crate::model::edit::ordered_list_markers(document);
         let next_notes = if document.anchors.footnotes().next().is_some() {
             document.anchors.footnote_number_map(document)
         } else {
@@ -332,7 +334,7 @@ impl<B: GlyphBackend> LayoutCache<B> {
         fn invalidate_changed<B: GlyphBackend>(
             cache: &mut LayoutCache<B>,
             next: &HashMap<BlockId, String>,
-            changed_notes: Option<&HashMap<crate::model::AnchorId, u32>>,
+            changed_notes: Option<&HashMap<crate::model::anchors::AnchorId, u32>>,
             block: &BlockNode,
         ) -> bool {
             let mut changed = cache.ordered_markers.get(&block.id).map(AsRef::as_ref)
@@ -341,7 +343,7 @@ impl<B: GlyphBackend> LayoutCache<B> {
                 && let Some(inline) = block.kind.inline_content()
             {
                 changed |= inline.objects.iter().any(|entry| {
-                    crate::model::footnote_reference_id(&entry.object)
+                    crate::model::anchors::footnote_reference_id(&entry.object)
                         .is_some_and(|id| cache.footnote_numbers.get(&id) != numbers.get(&id))
                 });
             }
@@ -521,13 +523,14 @@ pub fn layout_block<S: TextShaper>(
                 }
             }
             block_kinds::HEADING => {
-                let heading = block
-                    .kind
-                    .heading_data()
-                    .unwrap_or(crate::model::HeadingData {
-                        level: 1,
-                        collapsed: false,
-                    });
+                let heading =
+                    block
+                        .kind
+                        .heading_data()
+                        .unwrap_or(crate::model::block::HeadingData {
+                            level: 1,
+                            collapsed: false,
+                        });
                 let para = layout_paragraph_for_block(
                     Some(block.id),
                     content,
@@ -568,15 +571,16 @@ pub fn layout_block<S: TextShaper>(
                 }
             }
             block_kinds::LIST_ITEM => {
-                let item = block
-                    .kind
-                    .list_item_data()
-                    .unwrap_or(crate::model::ListItemData {
-                        list_id: crate::model::ListId(1),
-                        kind: ListKind::Bullet,
-                        indent_level: 0,
-                        checked: None,
-                    });
+                let item =
+                    block
+                        .kind
+                        .list_item_data()
+                        .unwrap_or(crate::model::block::ListItemData {
+                            list_id: crate::model::block::ListId(1),
+                            kind: ListKind::Bullet,
+                            indent_level: 0,
+                            checked: None,
+                        });
                 let para = layout_paragraph_for_block(
                     Some(block.id),
                     content,

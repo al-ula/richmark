@@ -1,8 +1,10 @@
 //! Canvas pointer capture, reorder placement, and native file-drop forwarding.
 
 use super::*;
-use crate::layout::{PlacedChildBlock, VisibleBlock};
-use crate::model::{ContainerTarget, GridCommand, StructureCommand};
+use crate::layout::block::PlacedChildBlock;
+use crate::layout::flow::VisibleBlock;
+use crate::model::block::ContainerTarget;
+use crate::model::edit::{GridCommand, StructureCommand};
 use gpui_kit::{DispatchPhase, DragMoveEvent, ExternalPaths, HitboxId, MouseExitEvent};
 
 /// A sibling block, table row, or visual table column to reorder within its current container.

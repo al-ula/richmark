@@ -1,10 +1,12 @@
 //! Clipboard-only helpers shared by copy and paste command paths.
 
 use super::RichDocumentView;
-use crate::model::{
-    AnchorId, BlockShapeKind, ClipboardBlock, ClipboardCustomFormatter, ClipboardFragment,
-    ComponentStore, CustomPayload, DROPDOWN_KIND, InlineObject, PLACEHOLDER_KIND, VARIABLE_KIND,
-};
+use crate::model::anchors::AnchorId;
+use crate::model::block::BlockShapeKind;
+use crate::model::clipboard::{ClipboardBlock, ClipboardCustomFormatter, ClipboardFragment};
+use crate::model::components::{ComponentStore, DROPDOWN_KIND, PLACEHOLDER_KIND, VARIABLE_KIND};
+use crate::model::inline::InlineObject;
+use crate::model::payload::CustomPayload;
 use serde_json::Value;
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -23,7 +25,7 @@ impl<'a> ComponentClipboardFormatter<'a> {
     }
 
     fn footnote_label(&self, kind: &str, data: &CustomPayload) -> Option<String> {
-        let id = crate::model::footnote_reference_id_from_payload(kind, data)?;
+        let id = crate::model::anchors::footnote_reference_id_from_payload(kind, data)?;
         let numbers = self.note_numbers.get_or_init(|| {
             self.view
                 .document

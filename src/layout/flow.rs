@@ -7,10 +7,11 @@ use crate::layout::block::{
 use crate::layout::geometry::{Point, Rect, pt_to_px};
 use crate::layout::line::{HitResult, LineFragment, ParagraphLayout};
 use crate::layout::shaper::{GlyphBackend, TextShaper};
-use crate::model::{
-    Affinity, BlockId, BlockKind, BlockNode, BlockWidth, DocPos, Document, DocumentLayoutConfig,
-    DocumentSelection, Edges, HorizontalLayout, InlineObjectId, ListId, PaperMinHeight,
-    PathSegment, StyleSheet,
+use crate::model::block::{BlockId, BlockKind, BlockNode, Document, ListId};
+use crate::model::inline::InlineObjectId;
+use crate::model::selection::{Affinity, DocPos, DocumentSelection, PathSegment};
+use crate::model::style::{
+    BlockWidth, DocumentLayoutConfig, Edges, HorizontalLayout, PaperMinHeight, StyleSheet,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -1678,6 +1679,7 @@ pub struct HitTarget {
 
 /// The most specific structural or inline target at a point.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HitTargetKind {
     Block(BlockId),
     TableCell {
@@ -1700,6 +1702,7 @@ pub enum HitTargetKind {
 
 /// Which grid boundary was hit. The outer border takes precedence at table edges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TableBoundaryKind {
     Row,
     Column,
@@ -2350,7 +2353,7 @@ fn block_contains_id(block: &BlockNode, target: BlockId) -> bool {
 
 fn estimate_block_metrics(
     block: &BlockNode,
-    sheet: &crate::model::StyleSheet,
+    sheet: &crate::model::style::StyleSheet,
     max_width: f32,
     zoom: f32,
 ) -> BlockMetrics {
@@ -2406,7 +2409,8 @@ fn estimate_block_metrics(
 mod presentation_tests {
     use super::*;
     use crate::layout::shaper::MockShaper;
-    use crate::model::{BlockStyle, InlineContent, InlineStyle, LineHeight, NamedStyle, StyleId};
+    use crate::model::inline::InlineContent;
+    use crate::model::style::{BlockStyle, InlineStyle, LineHeight, NamedStyle, StyleId};
 
     #[test]
     fn view_style_override_changes_layout_without_mutating_document_stylesheet() {
@@ -2496,11 +2500,11 @@ mod presentation_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::{MockBackend, MockShaper};
-    use crate::model::{
-        BlockStyle, ColumnSpec, InlineContent, Step, TableBlock, TableBorderStyle, TableCell,
-        TableRow, Transaction,
-    };
+    use crate::layout::shaper::{MockBackend, MockShaper};
+    use crate::model::block::{ColumnSpec, TableBlock, TableBorderStyle, TableCell, TableRow};
+    use crate::model::inline::InlineContent;
+    use crate::model::style::BlockStyle;
+    use crate::model::transaction::{Step, Transaction};
 
     #[test]
     fn text_edit_in_table_keeps_the_downstream_anchor_through_reflow() {

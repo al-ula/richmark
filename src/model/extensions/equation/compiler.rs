@@ -1,6 +1,6 @@
 //! Built-in pure-Rust LaTeX equation compiler backed by RaTeX (gated on `feature = "equation"`).
 
-use crate::model::equation::{
+use crate::model::extensions::equation::{
     EquationBackend, EquationDisplayMode, EquationRenderError, EquationRenderOptions, EquationSvg,
 };
 use ratex_layout::{LayoutOptions, layout, to_display_list, validate_layout};

@@ -225,7 +225,7 @@ impl RichDocumentView {
     fn find_view_matches(
         &self,
         query: &str,
-        options: crate::model::SearchOptions,
+        options: crate::model::navigation::SearchOptions,
     ) -> Vec<SearchMatch> {
         find_matches_with_visibility(&self.document, query, options, |block, _| {
             self.flow.heading_collapsed(block)

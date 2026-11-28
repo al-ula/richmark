@@ -1,7 +1,8 @@
 //! Table structure commands and rectangular grid editing on [`RichDocumentView`].
 
 use super::*;
-use crate::model::{ClipboardTable, GridCommand};
+use crate::model::clipboard::ClipboardTable;
+use crate::model::edit::GridCommand;
 
 impl RichDocumentView {
     pub(super) fn execute_set_table_columns(
@@ -212,14 +213,16 @@ impl RichDocumentView {
             context.cell_index,
             forward,
         ) {
-            Some(crate::model::TableCellStep::MoveTo(pos)) => {
+            Some(crate::model::transaction::TableCellStep::MoveTo(pos)) => {
                 let next_selection = DocumentSelection::caret(pos, Affinity::Downstream);
                 self.update_selection(Some(next_selection), cx);
                 self.reset_caret_blink(cx);
                 self.ensure_caret_visible();
                 CommandOutcome::Executed
             }
-            Some(crate::model::TableCellStep::AtBoundary) | None => CommandOutcome::NoOp,
+            Some(crate::model::transaction::TableCellStep::AtBoundary) | None => {
+                CommandOutcome::NoOp
+            }
         }
     }
 }

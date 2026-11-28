@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 /// Cardinal direction for caret navigation and deletion commands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MoveDirection {
     Backward,
     Forward,
@@ -34,6 +35,7 @@ pub enum MoveDirection {
 
 /// Granularity for caret navigation and deletion commands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MoveUnit {
     Grapheme,
     Word,
@@ -45,6 +47,7 @@ pub enum MoveUnit {
 
 /// Toggleable inline formatting marks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MarkKind {
     Bold,
     Italic,
@@ -57,6 +60,7 @@ pub enum MarkKind {
 
 /// Runtime effect classification for a command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum CommandEffectKind {
     /// May change view or host state, but does not edit the document.
     NonDocument,
@@ -76,7 +80,7 @@ pub trait CommandEffect: command_effect_sealed::Sealed + 'static {
 /// Marker [`CommandEffect`] for extension actions that cannot return document transactions.
 pub struct ReadOnly;
 
-/// Marker [`CommandEffect`] for commands that plan optional document [`crate::model::Transaction`]s.
+/// Marker [`CommandEffect`] for commands that plan optional document [`crate::model::transaction::Transaction`]s.
 pub struct Edit;
 
 impl command_effect_sealed::Sealed for ReadOnly {}
@@ -285,6 +289,7 @@ impl<'a> ResolvedCommand<'a> {
 /// Unified command representation for toolbar controls, keybindings, command palettes,
 /// mouse interactions, editing mutations, and typed downstream extension commands.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum RichCommand {
     // View & canvas commands
     SetHorizontalLayout(HorizontalLayout),
@@ -587,6 +592,7 @@ pub enum CommandSource {
 
 /// Reader interactions. Turning off `enabled` masks every child without changing its value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ReadingFeatures {
     pub enabled: bool,
     pub selection: bool,
@@ -613,6 +619,7 @@ impl ReadingFeatures {
 
 /// Formatting commands. `enabled` masks all formatting children.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct FormattingFeatures {
     pub enabled: bool,
     /// Bold, italic, strikethrough, and inline code.
@@ -642,6 +649,7 @@ impl FormattingFeatures {
 
 /// Table authoring controls. Turning these off does not hide tables or prevent ordinary cell typing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TableEditingFeatures {
     pub enabled: bool,
     pub column_resize: bool,
@@ -662,6 +670,7 @@ impl TableEditingFeatures {
 
 /// Editor interactions. Disabling `enabled` makes user commands read-only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct EditingFeatures {
     pub enabled: bool,
     pub formatting: FormattingFeatures,
@@ -702,6 +711,7 @@ impl EditingFeatures {
 /// Disabling a parent masks its children; re-enabling it restores their configured values.
 /// [`CommandSource::Programmatic`] bypasses the user gates, so this is not a permission boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct InteractionPolicy {
     pub reading: ReadingFeatures,
     pub editing: EditingFeatures,
@@ -860,8 +870,8 @@ impl InteractionPolicy {
             }
             RichCommand::ToggleList(_)
             | RichCommand::Structure(
-                crate::model::StructureCommand::RestartOrderedList { .. }
-                | crate::model::StructureCommand::ContinueOrderedList { .. },
+                crate::model::edit::StructureCommand::RestartOrderedList { .. }
+                | crate::model::edit::StructureCommand::ContinueOrderedList { .. },
             ) => self.can_format_lists(),
             RichCommand::ToggleBlockquote
             | RichCommand::ToggleCodeBlock
@@ -880,17 +890,17 @@ impl InteractionPolicy {
             | RichCommand::MergeTableCells
             | RichCommand::SplitTableCell => self.can_edit_table_structure(),
             RichCommand::Grid(
-                crate::model::GridCommand::SelectRows { .. }
-                | crate::model::GridCommand::SelectColumns { .. },
+                crate::model::edit::GridCommand::SelectRows { .. }
+                | crate::model::edit::GridCommand::SelectColumns { .. },
             ) => self.can_select(),
             RichCommand::Grid(
-                crate::model::GridCommand::ClearSelection
-                | crate::model::GridCommand::ClearCells { .. },
+                crate::model::edit::GridCommand::ClearSelection
+                | crate::model::edit::GridCommand::ClearCells { .. },
             ) => self.can_edit_grid(),
-            RichCommand::Grid(crate::model::GridCommand::PasteHtml { .. }) => {
+            RichCommand::Grid(crate::model::edit::GridCommand::PasteHtml { .. }) => {
                 self.can_edit_grid() && self.can_paste_rich_text()
             }
-            RichCommand::Grid(crate::model::GridCommand::PasteTsv { .. }) => {
+            RichCommand::Grid(crate::model::edit::GridCommand::PasteTsv { .. }) => {
                 self.can_edit_grid() && self.editing.plain_paste
             }
             RichCommand::Grid(_) => self.can_edit_table_structure(),
@@ -908,6 +918,7 @@ impl InteractionPolicy {
 
 /// Decision returned by [`CommandMiddleware::before_command`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum CommandDecision {
     /// Proceed with the current command.
     Continue,
@@ -920,10 +931,32 @@ pub enum CommandDecision {
 /// Read-only view state passed to [`CommandMiddleware::before_command`].
 #[derive(Clone, Copy, Debug)]
 pub struct MiddlewareContext<'a> {
-    pub source: CommandSource,
-    pub document: &'a Document,
-    pub selection: Option<&'a DocumentSelection>,
-    pub policy: &'a InteractionPolicy,
+    pub(crate) source: CommandSource,
+    pub(crate) document: &'a Document,
+    pub(crate) selection: Option<&'a DocumentSelection>,
+    pub(crate) policy: &'a InteractionPolicy,
+}
+
+impl<'a> MiddlewareContext<'a> {
+    /// Returns whether this command came from user input or programmatic host dispatch.
+    pub const fn source(&self) -> CommandSource {
+        self.source
+    }
+
+    /// Borrows the current [`Document`] immutably.
+    pub const fn document(&self) -> &'a Document {
+        self.document
+    }
+
+    /// Borrows the current [`DocumentSelection`], if any.
+    pub const fn selection(&self) -> Option<&'a DocumentSelection> {
+        self.selection
+    }
+
+    /// Borrows the active [`InteractionPolicy`].
+    pub const fn policy(&self) -> &'a InteractionPolicy {
+        self.policy
+    }
 }
 
 /// Extension hook intercepting commands before execution and observing applied transactions.
@@ -937,7 +970,7 @@ pub trait CommandMiddleware {
         CommandDecision::Continue
     }
 
-    /// Invoked after a [`crate::model::Transaction`] mutates the [`Document`].
+    /// Invoked after a [`crate::model::transaction::Transaction`] mutates the [`Document`].
     fn after_transaction(
         &mut self,
         _change_set: &ChangeSet,
@@ -949,6 +982,7 @@ pub trait CommandMiddleware {
 
 /// Outcome returned by a command dispatcher.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CommandOutcome {
     Executed,
     NoOp,

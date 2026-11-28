@@ -1,9 +1,11 @@
-//! Visual theme tokens for [`crate::gpui::RichDocumentElement`] and built-in UI chrome,
+//! Visual theme tokens for [`crate::gpui::element::RichDocumentElement`] and built-in UI chrome,
 //! organized by semantic domain with Light/Dark presets, typed extension theme storage,
 //! and `gpui-kit` [`gpui_kit::base::Theme`] synchronization.
 
 use crate::gpui::shaper::rgba_to_hsla;
-use crate::model::{ChipKind, RgbaColor, TableBorderStyle};
+use crate::model::block::TableBorderStyle;
+use crate::model::inline::ChipKind;
+use crate::model::style::RgbaColor;
 use gpui_kit::{
     App, BoxShadow, Hsla, SharedString, base::Theme as GpuiBaseTheme, base::ThemeAppearance, point,
     px,
@@ -96,6 +98,7 @@ impl SmartChipPalette {
 
 /// Document canvas, typography, highlight, and caret tokens.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct CanvasTheme {
     /// Backdrop behind the infinite-length paper sheet in `HorizontalLayout::Paper` mode.
     /// Setting alpha to `0.0` skips painting the backdrop fill.
@@ -177,6 +180,7 @@ impl CanvasTheme {
 
 /// Visual tokens exclusively controlling the continuous paper sheet chrome in `Paper` layout mode.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct PaperTheme {
     /// Border stroke around the continuous paper sheet.
     pub border: Hsla,
@@ -224,6 +228,7 @@ impl PaperTheme {
 
 /// Visual tokens exclusively controlling built-in document blocks and inline content.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct BlockTheme {
     /// Vertical accent rail painted for blockquotes.
     pub blockquote_rail: Hsla,
@@ -328,6 +333,7 @@ impl BlockTheme {
 /// Interactive UI chrome tokens shared by floating popovers, menus, buttons, embedded cards,
 /// inputs, and built-in extensions. Decoupled from document paper and code block tokens.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct UiTheme {
     /// UI chrome font family used for labels, badges, popovers, and buttons.
     pub font_family: SharedString,
@@ -515,7 +521,7 @@ impl UiTheme {
     }
 }
 
-/// Controls when Layer 5 scrollbars paint inside [`crate::gpui::RichDocumentElement`].
+/// Controls when Layer 5 scrollbars paint inside [`crate::gpui::element::RichDocumentElement`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ScrollbarVisibility {
     /// Paint scrollbars whenever content overflows the viewport.
@@ -529,6 +535,7 @@ pub enum ScrollbarVisibility {
 
 /// Visual and layout tokens for Layer 5 canvas scrollbars.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ScrollbarTheme {
     pub visibility: ScrollbarVisibility,
     pub thumb: Hsla,
@@ -563,6 +570,7 @@ impl ScrollbarTheme {
 
 /// Debug overlay diagnostic colors.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct DebugTheme {
     /// Debug overlay line bounding-box outline color.
     pub line_outline: Hsla,
@@ -637,8 +645,9 @@ impl PartialEq for ExtensionThemeMap {
 }
 
 /// Complete visual token set controlling all painted surfaces, document blocks, UI chrome,
-/// scrollbars, and typed extension themes in [`crate::gpui::RichDocumentElement`].
+/// scrollbars, and typed extension themes in [`crate::gpui::element::RichDocumentElement`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct RichTheme {
     /// Document canvas, typography, highlights, and caret tokens.
     pub canvas: CanvasTheme,

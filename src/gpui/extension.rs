@@ -5,17 +5,18 @@
 //! # Breaking changes
 //!
 //! * The raw `NodeExtension` trait and `register_node` / `register_typed_*` string-keyed methods
-//!   have been removed. Renderers bind directly to a [`crate::model::BlockSpec`] or
-//!   [`crate::model::InlineSpec`] and are stored in separate block and inline namespaces.
+//!   have been removed. Renderers bind directly to a [`crate::model::block::BlockSpec`] or
+//!   [`crate::model::inline::InlineSpec`] and are stored in separate block and inline namespaces.
 //! * Raw command handlers accepting `&mut Document` and caller-supplied `mutates_document` have
-//!   been removed. Commands implement [`crate::model::ExtensionCommand`] with a sealed
-//!   [`crate::model::ReadOnly`] or [`crate::model::Edit`] effect and register through
+//!   been removed. Commands implement [`crate::model::command::ExtensionCommand`] with a sealed
+//!   [`crate::model::command::ReadOnly`] or [`crate::model::command::Edit`] effect and register through
 //!   [`ExtensionRegistry::register_read_command`] or [`ExtensionRegistry::register_edit_command`].
 //!
 //! # Example
 //! ```rust
-//! use gpui_rich::gpui::{ExtensionRegistry, ReadCommandOutcome};
-//! use gpui_rich::model::{Edit, ExtensionCommand, ReadOnly, Transaction};
+//! use gpui_rich::gpui::extension::{ExtensionRegistry, ReadCommandOutcome};
+//! use gpui_rich::model::command::{Edit, ExtensionCommand, ReadOnly};
+//! use gpui_rich::model::transaction::Transaction;
 //!
 //! #[derive(Debug)]
 //! struct InspectBadge;
@@ -44,8 +45,9 @@
 //!
 //! A read command handler cannot return a [`Transaction`]:
 //! ```compile_fail
-//! use gpui_rich::gpui::ExtensionRegistry;
-//! use gpui_rich::model::{ExtensionCommand, ReadOnly, Transaction};
+//! use gpui_rich::gpui::extension::ExtensionRegistry;
+//! use gpui_rich::model::command::{ExtensionCommand, ReadOnly};
+//! use gpui_rich::model::transaction::Transaction;
 //!
 //! #[derive(Debug)]
 //! struct InspectBadge;
@@ -62,8 +64,9 @@
 //!
 //! Registering a `ReadOnly` command as an edit command also fails at compile time:
 //! ```compile_fail
-//! use gpui_rich::gpui::ExtensionRegistry;
-//! use gpui_rich::model::{ExtensionCommand, ReadOnly, Transaction};
+//! use gpui_rich::gpui::extension::ExtensionRegistry;
+//! use gpui_rich::model::command::{ExtensionCommand, ReadOnly};
+//! use gpui_rich::model::transaction::Transaction;
 //!
 //! #[derive(Debug)]
 //! struct InspectBadge;
@@ -80,15 +83,25 @@
 
 use crate::gpui::theme::RichTheme;
 use crate::gpui::view::RichDocumentView;
-use crate::layout::{InlineBoxMetrics, Insets, Size, pt_to_px};
-use crate::model::{
-    ActiveTableContext, BlockId, BlockShape, BlockShapeKind, BlockSpec, ClipboardCustomFormatter,
-    CommandEffectKind, CommandResolution, CustomPayload, DROPDOWN_KIND, Document,
-    DocumentSelection, Edit, ExtensionCommand, ExtensionInvocation, ExtensionQuery,
-    FOOTNOTE_BODY_KIND, FOOTNOTE_REFERENCE_KIND, HistoryMergeGroup, InlineObjectId, InlineSpec,
-    InlineVAlign, InteractionPolicy, ListId, PLACEHOLDER_KIND, QueryError, ReadOnly, RgbaColor,
-    RichCommand, SearchState, SharedStr, Transaction, VARIABLE_KIND, block_kinds,
+use crate::layout::geometry::{Insets, Size, pt_to_px};
+use crate::layout::shaper::InlineBoxMetrics;
+use crate::model::anchors::{FOOTNOTE_BODY_KIND, FOOTNOTE_REFERENCE_KIND};
+use crate::model::block::{
+    BlockId, BlockShape, BlockShapeKind, BlockSpec, Document, ListId, block_kinds,
 };
+use crate::model::clipboard::ClipboardCustomFormatter;
+use crate::model::command::{
+    CommandEffectKind, CommandResolution, Edit, ExtensionCommand, ExtensionInvocation,
+    InteractionPolicy, ReadOnly, RichCommand,
+};
+use crate::model::components::{DROPDOWN_KIND, PLACEHOLDER_KIND, VARIABLE_KIND};
+use crate::model::inline::{InlineObjectId, InlineSpec, InlineVAlign};
+use crate::model::navigation::SearchState;
+use crate::model::payload::CustomPayload;
+use crate::model::query::{ActiveTableContext, ExtensionQuery, QueryError};
+use crate::model::selection::DocumentSelection;
+use crate::model::style::{RgbaColor, SharedStr};
+use crate::model::transaction::{HistoryMergeGroup, Transaction};
 use gpui_kit::{AnyElement, App, Bounds, Context, Pixels, Window};
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
@@ -101,6 +114,7 @@ use std::sync::{Arc, Weak};
 pub type DirectPaintCallback = Box<dyn FnOnce(Bounds<Pixels>, &RichTheme, &mut Window, &mut App)>;
 
 /// Rendering output returned by [`BlockRenderer::render`] or [`InlineRenderer::render`].
+#[non_exhaustive]
 pub enum CustomRenderOutput {
     /// Hosted interactive GPUI element (including `Entity<V>` views converted with `.into_any_element()`)
     /// laid out and prepainted at the node's computed canvas rectangle.
@@ -109,38 +123,208 @@ pub enum CustomRenderOutput {
     DirectPaint(DirectPaintCallback),
 }
 
-/// Typed context passed to [`BlockRenderer::render`].
-pub struct BlockRenderContext<'render, T> {
-    pub block_id: BlockId,
-    pub kind: &'render str,
-    pub data: &'render T,
-    pub bounds: Bounds<Pixels>,
-    pub chrome: Insets,
-    pub zoom: f32,
-    pub theme: &'render RichTheme,
+/// Typed context passed to [`BlockRenderer::measure_leaf`].
+pub struct BlockLeafMeasureContext<'measure, T> {
+    pub(crate) block_id: BlockId,
+    pub(crate) data: &'measure T,
+    pub(crate) max_width: f32,
+    pub(crate) zoom: f32,
 }
 
-/// Typed context passed to [`InlineRenderer::measure_with_context`].
+impl<'measure, T> BlockLeafMeasureContext<'measure, T> {
+    /// Returns the measured block's identifier.
+    pub const fn block_id(&self) -> BlockId {
+        self.block_id
+    }
+
+    /// Borrows the resolved typed payload for this block.
+    pub const fn data(&self) -> &'measure T {
+        self.data
+    }
+
+    /// Returns the available horizontal layout width in logical pixels.
+    pub const fn max_width(&self) -> f32 {
+        self.max_width
+    }
+
+    /// Returns the current document zoom factor.
+    pub const fn zoom(&self) -> f32 {
+        self.zoom
+    }
+}
+
+/// Typed context passed to [`BlockRenderer::measure_chrome`].
+pub struct BlockChromeMeasureContext<'measure, T> {
+    pub(crate) data: &'measure T,
+    pub(crate) max_width: f32,
+    pub(crate) zoom: f32,
+}
+
+impl<'measure, T> BlockChromeMeasureContext<'measure, T> {
+    /// Borrows the resolved typed payload for this block.
+    pub const fn data(&self) -> &'measure T {
+        self.data
+    }
+
+    /// Returns the available horizontal layout width in logical pixels.
+    pub const fn max_width(&self) -> f32 {
+        self.max_width
+    }
+
+    /// Returns the current document zoom factor.
+    pub const fn zoom(&self) -> f32 {
+        self.zoom
+    }
+}
+
+/// Typed context passed to [`BlockRenderer::render`].
+pub struct BlockRenderContext<'render, T> {
+    pub(crate) block_id: BlockId,
+    pub(crate) kind: &'render str,
+    pub(crate) data: &'render T,
+    pub(crate) bounds: Bounds<Pixels>,
+    pub(crate) chrome: Insets,
+    pub(crate) zoom: f32,
+    pub(crate) theme: &'render RichTheme,
+}
+
+impl<'render, T> BlockRenderContext<'render, T> {
+    /// Returns the rendered block's identifier.
+    pub const fn block_id(&self) -> BlockId {
+        self.block_id
+    }
+
+    /// Returns the block's semantic kind string.
+    pub const fn kind(&self) -> &'render str {
+        self.kind
+    }
+
+    /// Borrows the resolved typed payload for this block.
+    pub const fn data(&self) -> &'render T {
+        self.data
+    }
+
+    /// Returns the block's computed canvas bounds in logical pixels.
+    pub const fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+
+    /// Returns the measured chrome insets around this block.
+    pub const fn chrome(&self) -> Insets {
+        self.chrome
+    }
+
+    /// Returns the current document zoom factor.
+    pub const fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// Borrows the active [`RichTheme`].
+    pub const fn theme(&self) -> &'render RichTheme {
+        self.theme
+    }
+}
+
+/// Typed context passed to [`InlineRenderer::measure`].
 pub struct InlineMeasureContext<'measure, T> {
-    pub block_id: Option<BlockId>,
-    pub object_id: InlineObjectId,
-    pub data: &'measure T,
-    pub font_size_pt: f32,
-    pub text_color: RgbaColor,
-    pub zoom: f32,
+    pub(crate) block_id: Option<BlockId>,
+    pub(crate) object_id: InlineObjectId,
+    pub(crate) data: &'measure T,
+    pub(crate) font_size_pt: f32,
+    pub(crate) text_color: RgbaColor,
+    pub(crate) zoom: f32,
+}
+
+impl<'measure, T> InlineMeasureContext<'measure, T> {
+    /// Returns the owning block identifier when known.
+    pub const fn block_id(&self) -> Option<BlockId> {
+        self.block_id
+    }
+
+    /// Returns the inline object's identifier.
+    pub const fn object_id(&self) -> InlineObjectId {
+        self.object_id
+    }
+
+    /// Borrows the resolved typed payload for this inline object.
+    pub const fn data(&self) -> &'measure T {
+        self.data
+    }
+
+    /// Returns the surrounding text font size in typographic points.
+    pub const fn font_size_pt(&self) -> f32 {
+        self.font_size_pt
+    }
+
+    /// Returns the surrounding text color.
+    pub const fn text_color(&self) -> RgbaColor {
+        self.text_color
+    }
+
+    /// Returns the current document zoom factor.
+    pub const fn zoom(&self) -> f32 {
+        self.zoom
+    }
 }
 
 /// Typed context passed to [`InlineRenderer::render`].
 pub struct InlineRenderContext<'render, T> {
-    pub block_id: BlockId,
-    pub object_id: InlineObjectId,
-    pub kind: &'render str,
-    pub data: &'render T,
-    pub bounds: Bounds<Pixels>,
-    pub font_size_pt: f32,
-    pub text_color: RgbaColor,
-    pub zoom: f32,
-    pub theme: &'render RichTheme,
+    pub(crate) block_id: BlockId,
+    pub(crate) object_id: InlineObjectId,
+    pub(crate) kind: &'render str,
+    pub(crate) data: &'render T,
+    pub(crate) bounds: Bounds<Pixels>,
+    pub(crate) font_size_pt: f32,
+    pub(crate) text_color: RgbaColor,
+    pub(crate) zoom: f32,
+    pub(crate) theme: &'render RichTheme,
+}
+
+impl<'render, T> InlineRenderContext<'render, T> {
+    /// Returns the owning block's identifier.
+    pub const fn block_id(&self) -> BlockId {
+        self.block_id
+    }
+
+    /// Returns the inline object's identifier.
+    pub const fn object_id(&self) -> InlineObjectId {
+        self.object_id
+    }
+
+    /// Returns the inline object's semantic kind string.
+    pub const fn kind(&self) -> &'render str {
+        self.kind
+    }
+
+    /// Borrows the resolved typed payload for this inline object.
+    pub const fn data(&self) -> &'render T {
+        self.data
+    }
+
+    /// Returns the inline object's computed canvas bounds in logical pixels.
+    pub const fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+
+    /// Returns the surrounding text font size in typographic points.
+    pub const fn font_size_pt(&self) -> f32 {
+        self.font_size_pt
+    }
+
+    /// Returns the surrounding text color.
+    pub const fn text_color(&self) -> RgbaColor {
+        self.text_color
+    }
+
+    /// Returns the current document zoom factor.
+    pub const fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// Borrows the active [`RichTheme`].
+    pub const fn theme(&self) -> &'render RichTheme {
+        self.theme
+    }
 }
 
 /// Typed renderer and clipboard presentation hook bound to a [`BlockSpec`].
@@ -148,27 +332,25 @@ pub trait BlockRenderer: 'static {
     /// Model-side block specification identifying the persisted kind, shape, and payload type.
     type Spec: BlockSpec;
 
-    /// Measures a custom leaf block (`block_shape::Leaf`) inside `max_width` pixels at `zoom`.
+    /// Measures a custom leaf block (`block_shape::Leaf`) inside `context.max_width()` pixels.
     fn measure_leaf(
         &self,
-        _block_id: BlockId,
-        _data: &<Self::Spec as BlockSpec>::Data,
-        max_width: f32,
-        zoom: f32,
+        context: BlockLeafMeasureContext<'_, <Self::Spec as BlockSpec>::Data>,
         _window: &Window,
     ) -> Size {
-        Size::new(max_width, pt_to_px(44.0, zoom))
+        Size::new(context.max_width(), pt_to_px(44.0, context.zoom()))
     }
 
     /// Measures chrome insets (in pixels) reserved around a custom text, container, or grid block.
     fn measure_chrome(
         &self,
-        _data: &<Self::Spec as BlockSpec>::Data,
-        _max_width: f32,
-        zoom: f32,
+        context: BlockChromeMeasureContext<'_, <Self::Spec as BlockSpec>::Data>,
         _window: &Window,
     ) -> Insets {
-        Insets::xy(pt_to_px(12.0, zoom), pt_to_px(8.0, zoom))
+        Insets::xy(
+            pt_to_px(12.0, context.zoom()),
+            pt_to_px(8.0, context.zoom()),
+        )
     }
 
     /// Produces a hosted GPUI [`AnyElement`] or direct paint callback for a visible custom block.
@@ -203,29 +385,17 @@ pub trait InlineRenderer: 'static {
     /// Model-side inline specification identifying the persisted kind and payload type.
     type Spec: InlineSpec;
 
-    /// Measures a custom inline object at `zoom`.
+    /// Measures a custom inline object using its owning block, object ID, and surrounding text style.
     fn measure(
         &self,
-        _data: &<Self::Spec as InlineSpec>::Data,
-        zoom: f32,
+        context: InlineMeasureContext<'_, <Self::Spec as InlineSpec>::Data>,
         _window: &Window,
     ) -> InlineBoxMetrics {
         InlineBoxMetrics::new(
-            pt_to_px(72.0, zoom),
-            pt_to_px(18.0, zoom),
+            pt_to_px(72.0, context.zoom()),
+            pt_to_px(18.0, context.zoom()),
             InlineVAlign::Middle,
         )
-    }
-
-    /// Measures a custom inline object with owning block, object ID, and surrounding text style.
-    ///
-    /// Defaults to calling [`Self::measure`].
-    fn measure_with_context(
-        &self,
-        context: InlineMeasureContext<'_, <Self::Spec as InlineSpec>::Data>,
-        window: &Window,
-    ) -> InlineBoxMetrics {
-        self.measure(context.data, context.zoom, window)
     }
 
     /// Produces a hosted GPUI [`AnyElement`] or direct paint callback for a visible inline object.
@@ -264,6 +434,7 @@ pub trait ExtensionPlugin {
 
 /// Namespace within [`ExtensionRegistry`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ExtensionNamespace {
     Block,
     Inline,
@@ -286,6 +457,7 @@ impl fmt::Display for ExtensionNamespace {
 
 /// Error returned when registering a block renderer, inline renderer, or extension command fails.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ExtensionRegistrationError {
     /// Registration key was empty or whitespace-only.
     EmptyKey { namespace: ExtensionNamespace },
@@ -321,6 +493,7 @@ impl std::error::Error for ExtensionRegistrationError {}
 
 /// Identifies a document node associated with an [`ExtensionDiagnostic`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ExtensionNodeTarget {
     Block {
         block_id: BlockId,
@@ -333,6 +506,7 @@ pub enum ExtensionNodeTarget {
 
 /// Classification of a runtime validation failure on a registered custom node.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ExtensionDiagnosticKind {
     /// Node kind is registered, but its structural shape does not match the registered [`BlockSpec`].
     ShapeMismatch {
@@ -357,6 +531,7 @@ pub struct ExtensionDiagnostic {
 
 /// Outcome returned by a read-only extension command handler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ReadCommandOutcome {
     Executed,
     NoOp,
@@ -702,8 +877,15 @@ impl<R: BlockRenderer> ErasedBlockRenderer for BlockRendererAdapter<R> {
             return BlockCallbackResult::Invalid(detail);
         }
         match self.cache.with_resolved(data, |typed| {
-            self.renderer
-                .measure_leaf(block_id, typed, max_width, zoom, window)
+            self.renderer.measure_leaf(
+                BlockLeafMeasureContext {
+                    block_id,
+                    data: typed,
+                    max_width,
+                    zoom,
+                },
+                window,
+            )
         }) {
             Ok(size) => BlockCallbackResult::Ok(size),
             Err(message) => {
@@ -724,7 +906,14 @@ impl<R: BlockRenderer> ErasedBlockRenderer for BlockRendererAdapter<R> {
             return BlockCallbackResult::Invalid(detail);
         }
         match self.cache.with_resolved(data, |typed| {
-            self.renderer.measure_chrome(typed, max_width, zoom, window)
+            self.renderer.measure_chrome(
+                BlockChromeMeasureContext {
+                    data: typed,
+                    max_width,
+                    zoom,
+                },
+                window,
+            )
         }) {
             Ok(insets) => BlockCallbackResult::Ok(insets),
             Err(message) => {
@@ -821,7 +1010,7 @@ impl<R: InlineRenderer> ErasedInlineRenderer for InlineRendererAdapter<R> {
         window: &Window,
     ) -> InlineCallbackResult<InlineBoxMetrics> {
         match self.cache.with_resolved(context.data, |typed| {
-            self.renderer.measure_with_context(
+            self.renderer.measure(
                 InlineMeasureContext {
                     block_id: context.block_id,
                     object_id: context.object_id,
@@ -1333,7 +1522,8 @@ impl ClipboardCustomFormatter for ExtensionRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{BlockStyle, InlineContent};
+    use crate::model::inline::InlineContent;
+    use crate::model::style::BlockStyle;
 
     #[derive(Debug)]
     struct ReservedQuery;
@@ -1461,7 +1651,8 @@ mod tests {
 
     #[test]
     fn extension_command_headless_execution_and_undo_round_trip() {
-        use crate::model::{BlockKind, BlockNode, History, Step};
+        use crate::model::block::{BlockKind, BlockNode};
+        use crate::model::transaction::{History, Step};
 
         let mut registry = ExtensionRegistry::new();
         let mut document = Document::new();

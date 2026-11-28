@@ -7,11 +7,15 @@ use crate::gpui::theme::RichTheme;
 use crate::gpui::view::{
     ConfigChange, RichDocumentEvent, RichDocumentView, ThemeSource, ViewConfig, ViewConfigPatch,
 };
-use crate::layout::pt_to_px;
-use crate::model::{
-    BlockId, BlockKind, BlockNode, BlockStyle, Document, Edges, HorizontalLayout, InlineContent,
-    InlineStyle, InteractionPolicy, LineHeight, MermaidSpec, MermaidViewMode, NamedStyle,
-    RichCommand, SetMermaidViewMode, StyleId, UpdateMermaidSource, replace_mermaid_label,
+use crate::layout::geometry::pt_to_px;
+use crate::model::block::{BlockId, BlockKind, BlockNode, Document};
+use crate::model::command::{InteractionPolicy, RichCommand};
+use crate::model::extensions::mermaid::{
+    MermaidSpec, MermaidViewMode, SetMermaidViewMode, UpdateMermaidSource, replace_mermaid_label,
+};
+use crate::model::inline::InlineContent;
+use crate::model::style::{
+    BlockStyle, Edges, HorizontalLayout, InlineStyle, LineHeight, NamedStyle, StyleId,
 };
 use gpui_kit::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,

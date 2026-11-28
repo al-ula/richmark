@@ -740,7 +740,7 @@ impl RichDocumentView {
 
     fn execute_document_layout(
         &mut self,
-        config: crate::model::DocumentLayoutConfig,
+        config: crate::model::style::DocumentLayoutConfig,
         cx: &mut Context<Self>,
     ) -> CommandOutcome {
         self.commit_atomic(
@@ -801,14 +801,14 @@ impl RichDocumentView {
                 if unit == MoveUnit::Paragraph {
                     let target = match direction {
                         MoveDirection::Backward | MoveDirection::Up => {
-                            crate::model::NavigationTarget::PreviousParagraph
+                            crate::model::navigation::NavigationTarget::PreviousParagraph
                         }
                         MoveDirection::Forward | MoveDirection::Down => {
-                            crate::model::NavigationTarget::NextParagraph
+                            crate::model::navigation::NavigationTarget::NextParagraph
                         }
                     };
                     let Some(position) =
-                        crate::model::navigate_target(&self.document, &target, None)
+                        crate::model::navigation::navigate_target(&self.document, &target, None)
                     else {
                         return CommandOutcome::NoOp;
                     };
@@ -943,15 +943,17 @@ impl RichDocumentView {
             MoveUnit::Paragraph => {
                 let target = match direction {
                     MoveDirection::Backward | MoveDirection::Up => {
-                        crate::model::NavigationTarget::PreviousParagraph
+                        crate::model::navigation::NavigationTarget::PreviousParagraph
                     }
                     MoveDirection::Forward | MoveDirection::Down => {
-                        crate::model::NavigationTarget::NextParagraph
+                        crate::model::navigation::NavigationTarget::NextParagraph
                     }
                 };
-                let Some(position) =
-                    crate::model::navigate_target(&self.document, &target, Some(&focus))
-                else {
+                let Some(position) = crate::model::navigation::navigate_target(
+                    &self.document,
+                    &target,
+                    Some(&focus),
+                ) else {
                     return CommandOutcome::NoOp;
                 };
                 self.pending_reveal = Some(position.clone());
@@ -1110,7 +1112,7 @@ impl RichDocumentView {
         normalized: &str,
         mut steps: Vec<Step>,
         mut caret_pos: DocPos,
-        stored_marks: Option<crate::model::InlineStyle>,
+        stored_marks: Option<crate::model::style::InlineStyle>,
         selection_before: Option<DocumentSelection>,
         cx: &mut Context<Self>,
     ) -> CommandOutcome {
@@ -1180,7 +1182,7 @@ impl RichDocumentView {
             if lines.peek().is_none() && !trailing.is_empty() {
                 content.insert_content(caret_in_line, &trailing);
             }
-            let new_block = crate::model::BlockNode::new(
+            let new_block = crate::model::block::BlockNode::new(
                 new_id,
                 BlockKind::paragraph(content),
                 BlockStyle::default(),
@@ -1216,7 +1218,7 @@ impl RichDocumentView {
         }
         self.ime_preedit = None;
         if matches!(self.selection, Some(DocumentSelection::TableCells { .. })) {
-            return self.execute_grid_command(&crate::model::GridCommand::ClearSelection, cx);
+            return self.execute_grid_command(&crate::model::edit::GridCommand::ClearSelection, cx);
         }
         if source == CommandSource::User
             && direction == MoveDirection::Backward
@@ -2267,8 +2269,10 @@ impl RichDocumentView {
         }
         if rectangle {
             let plain = plain_fallback.map_or_else(|| fragment.to_plain_text(), ToOwned::to_owned);
-            return self
-                .execute_grid_command(&crate::model::GridCommand::PasteTsv { text: plain }, cx);
+            return self.execute_grid_command(
+                &crate::model::edit::GridCommand::PasteTsv { text: plain },
+                cx,
+            );
         }
 
         let Some((anchor, focus, _)) = self.active_text_selection() else {
@@ -2579,7 +2583,9 @@ impl RichDocumentView {
                 label: label.clone(),
                 accent: *accent,
             },
-            InlineObject::Custom { kind, data } if kind.as_ref() == crate::model::DROPDOWN_KIND => {
+            InlineObject::Custom { kind, data }
+                if kind.as_ref() == crate::model::components::DROPDOWN_KIND =>
+            {
                 ActiveSmartChipPopover {
                     block_id,
                     object_id,
@@ -2878,7 +2884,7 @@ impl RichDocumentView {
         &self,
         block_id: BlockId,
         target_kind: ListKind,
-    ) -> Option<crate::model::ListId> {
+    ) -> Option<crate::model::block::ListId> {
         let (target, index) = self.document.locate_block(block_id)?;
         let siblings = self.document.container_blocks(target)?;
         if index > 0
@@ -3054,7 +3060,7 @@ impl RichDocumentView {
 
     pub(super) fn active_text_selection(
         &self,
-    ) -> Option<(DocPos, DocPos, Option<crate::model::InlineStyle>)> {
+    ) -> Option<(DocPos, DocPos, Option<crate::model::style::InlineStyle>)> {
         match self.selection.as_ref()? {
             DocumentSelection::Text {
                 anchor,

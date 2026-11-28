@@ -2,13 +2,12 @@
 //! Mermaid diagram blocks (`BlockKind::Leaf` with [`MERMAID_KIND`]).
 
 #[cfg(feature = "mermaid")]
-#[cfg_attr(docsrs, doc(cfg(feature = "mermaid")))]
-pub mod compiler;
+mod compiler;
 #[cfg(feature = "mermaid")]
 #[cfg_attr(docsrs, doc(cfg(feature = "mermaid")))]
 pub use compiler::BuiltInMermaidBackend;
 
-pub mod labels;
+mod labels;
 pub use labels::{
     MermaidLabelMatch, MermaidSvgLabel, SvgViewBox, extract_svg_labels,
     find_editable_mermaid_label, normalize_label_text, parse_svg_view_box, replace_mermaid_label,

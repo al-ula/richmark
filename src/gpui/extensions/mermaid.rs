@@ -17,15 +17,18 @@ use crate::gpui::extension::{
 use crate::gpui::shaper::hsla_to_rgba;
 use crate::gpui::theme::RichTheme;
 use crate::gpui::view::RichDocumentView;
-use crate::layout::{Size, pt_to_px};
-use crate::model::{
-    BlockId, BlockKind, BlockNode, BlockStyle, DocumentSelection, HistoryMergeGroup,
-    InsertMermaidDiagram, InteractionPolicy, MermaidBackend, MermaidBlockStatus,
-    MermaidBlockStatusQuery, MermaidData, MermaidRenderError, MermaidRenderStatus, MermaidSpec,
-    MermaidSvgLabel, MermaidThemePalette, MermaidViewMode, SetMermaidCaption, SetMermaidViewMode,
-    Step, SvgViewBox, ToggleMermaidViewMode, Transaction, UpdateMermaidSource, extract_svg_labels,
-    find_editable_mermaid_label, hash_mermaid_source,
+use crate::layout::geometry::{Size, pt_to_px};
+use crate::model::block::{BlockId, BlockKind, BlockNode};
+use crate::model::command::InteractionPolicy;
+use crate::model::extensions::mermaid::{
+    InsertMermaidDiagram, MermaidBackend, MermaidBlockStatus, MermaidBlockStatusQuery, MermaidData,
+    MermaidRenderError, MermaidRenderStatus, MermaidSpec, MermaidSvgLabel, MermaidThemePalette,
+    MermaidViewMode, SetMermaidCaption, SetMermaidViewMode, SvgViewBox, ToggleMermaidViewMode,
+    UpdateMermaidSource, extract_svg_labels, find_editable_mermaid_label, hash_mermaid_source,
 };
+use crate::model::selection::DocumentSelection;
+use crate::model::style::BlockStyle;
+use crate::model::transaction::{HistoryMergeGroup, Step, Transaction};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, AppContext, AssetSource, AsyncApp, ClipboardItem, Context, Corners, DevicePixels, Entity,
@@ -173,10 +176,10 @@ pub struct MermaidExtension {
 }
 
 impl MermaidExtension {
-    /// Creates a built-in [`MermaidExtension`] using [`crate::model::BuiltInMermaidBackend`].
+    /// Creates a built-in [`MermaidExtension`] using [`crate::model::extensions::mermaid::BuiltInMermaidBackend`].
     #[cfg(feature = "mermaid")]
     pub fn builtin() -> Self {
-        Self::with_backend(crate::model::BuiltInMermaidBackend::new())
+        Self::with_backend(crate::model::extensions::mermaid::BuiltInMermaidBackend::new())
     }
 
     /// Creates a [`MermaidExtension`] backed by a custom [`MermaidBackend`].
@@ -386,7 +389,7 @@ impl CompletionProvider for MermaidSlashCompletionProvider {
         let item = CompletionItem::new(
             "mermaid-diagram",
             label,
-            CompletionAccept::command(crate::model::RichCommand::extension(
+            CompletionAccept::command(crate::model::command::RichCommand::extension(
                 InsertMermaidDiagram::new(DEFAULT_DIAGRAM),
             )),
         )
@@ -823,12 +826,13 @@ impl BlockRenderer for MermaidBlockRenderer {
 
     fn measure_leaf(
         &self,
-        block_id: BlockId,
-        data: &MermaidData,
-        max_width: f32,
-        zoom: f32,
+        context: crate::gpui::extension::BlockLeafMeasureContext<'_, MermaidData>,
         _window: &Window,
     ) -> Size {
+        let block_id = context.block_id();
+        let data = context.data();
+        let max_width = context.max_width();
+        let zoom = context.zoom();
         let mut runtime = self.state.borrow_mut();
         let width = max_width.max(120.0);
         let header_h = pt_to_px(CARD_HEADER_HEIGHT_PT, zoom);

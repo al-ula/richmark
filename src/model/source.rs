@@ -1,6 +1,9 @@
 //! Source-backed editing, independent of the native rich document format.
 
-use crate::model::{BlockNode, BlockStyle, RichCommand, StyleSpan};
+use crate::model::block::BlockNode;
+use crate::model::command::RichCommand;
+use crate::model::inline::StyleSpan;
+use crate::model::style::BlockStyle;
 use std::ops::Range;
 
 /// Single UTF-8 byte-range replacement applied to a [`SourceBuffer`].
@@ -61,6 +64,7 @@ impl SourceChangeSet {
 
 /// Error returned when a source-backed edit fails validation or revision checks.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SourceEditError {
     NotSourceBacked,
     StaleRevision { expected: u64, actual: u64 },
@@ -325,7 +329,7 @@ pub trait SourcePresentation {
 /// Mermaid diagrams requires installing a Mermaid renderer in the document view.
 #[derive(Clone, Debug, Default)]
 pub struct MarkdownSourcePresentation {
-    pub config: crate::model::MarkdownCodecConfig,
+    pub config: crate::model::codec::MarkdownCodecConfig,
 }
 
 impl SourcePresentation for MarkdownSourcePresentation {

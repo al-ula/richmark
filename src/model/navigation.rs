@@ -84,7 +84,7 @@ impl SearchState {
     }
 }
 
-/// Navigation, find, and replace command variants dispatched via [`crate::model::RichCommand::Navigation`].
+/// Navigation, find, and replace command variants dispatched via [`crate::model::command::RichCommand::Navigation`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum NavigationCommand {
     GoTo(NavigationTarget),
@@ -390,7 +390,8 @@ pub fn replace_matches(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{BlockStyle, InlineContent};
+    use crate::model::inline::InlineContent;
+    use crate::model::style::BlockStyle;
 
     #[test]
     fn unicode_search_preserves_original_offsets_and_literal_replacement() {

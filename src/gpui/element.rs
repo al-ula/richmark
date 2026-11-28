@@ -17,16 +17,18 @@ use crate::gpui::view::{
     ActiveSmartChipPopover, DropdownMenuRenderer, ImageResizeCorner, ImePreedit, RichDocumentView,
     SmartChipPopoverContext, SmartChipPopoverRenderer, image_resize_handle_rects,
 };
-use crate::layout::{
-    BlockLayout, BlockLayoutKind, HorizontalMetrics, InlineBoxFragment, Insets, LineFragment,
-    ParagraphLayout, Rect, TableCellLayout, TableLayout, TextFragment, VisibleBlock, pt_to_px,
-    resolve_horizontal_metrics,
+use crate::layout::block::{BlockLayout, BlockLayoutKind, TableCellLayout, TableLayout};
+use crate::layout::flow::{HorizontalMetrics, VisibleBlock, resolve_horizontal_metrics};
+use crate::layout::geometry::{Insets, Rect, pt_to_px};
+use crate::layout::line::{InlineBoxFragment, LineFragment, ParagraphLayout, TextFragment};
+use crate::model::block::{BlockId, BlockShapeKind};
+use crate::model::decoration::{
+    DecorationContext, DecorationWriter, InlineDecoration, OverlayDecorationKind,
 };
-use crate::model::{
-    Affinity, BlockId, BlockShapeKind, ChipKind, CustomPayload, DecorationContext,
-    DecorationWriter, DocumentSelection, ImageAssetId, InlineDecoration, InlineObject,
-    InlineObjectId, OverlayDecorationKind, RgbaColor, SharedStr, UnderlineKind,
-};
+use crate::model::inline::{ChipKind, ImageAssetId, InlineObject, InlineObjectId};
+use crate::model::payload::CustomPayload;
+use crate::model::selection::{Affinity, DocumentSelection};
+use crate::model::style::{RgbaColor, SharedStr, UnderlineKind};
 use gpui_kit::{
     AnyElement, App, AvailableSpace, BorderStyle, Bounds, ClipboardItem, ContentMask, Corners,
     CursorStyle, Edges, Element, ElementId, ElementInputHandler, Entity, FocusHandle,
@@ -285,7 +287,7 @@ struct PrepaintPreedit {
     font_size_px: f32,
 }
 
-/// Resolved Layer 5 overlay from a [`crate::model::DecorationProvider`].
+/// Resolved Layer 5 overlay from a [`crate::model::decoration::DecorationProvider`].
 enum PrepaintDecorationOverlay {
     GhostText {
         anchor_rect: Rect,
@@ -342,7 +344,7 @@ struct ColumnDividerGuide {
 
 fn table_row_rect(
     table: &GpuiTableLayout,
-    origin: crate::layout::Point,
+    origin: crate::layout::geometry::Point,
     row: usize,
 ) -> Option<Rect> {
     let height = *table.row_heights.get(row)?;
@@ -352,7 +354,7 @@ fn table_row_rect(
 
 fn table_column_rect(
     table: &GpuiTableLayout,
-    origin: crate::layout::Point,
+    origin: crate::layout::geometry::Point,
     col: usize,
 ) -> Option<Rect> {
     let width = *table.column_widths.get(col)?;
@@ -362,7 +364,7 @@ fn table_column_rect(
 
 fn table_cell_rect(
     table: &GpuiTableLayout,
-    origin: crate::layout::Point,
+    origin: crate::layout::geometry::Point,
     row: usize,
     col: usize,
 ) -> Option<Rect> {
@@ -625,7 +627,7 @@ impl Element for RichDocumentElement {
                     &table_paint_cells,
                     view.flow.heading_collapse_overrides(),
                     clipped,
-                    crate::layout::Point::new(
+                    crate::layout::geometry::Point::new(
                         view.scroll_x + f32::from(clipped.origin.x - bounds.origin.x),
                         view.scroll_y + f32::from(clipped.origin.y - bounds.origin.y),
                     ),
@@ -1419,14 +1421,14 @@ impl Element for RichDocumentElement {
                     window,
                     cx,
                 );
-                crate::layout::Size::new(width, height)
+                crate::layout::geometry::Size::new(width, height)
             } else {
                 let measured = wrapped.layout_as_root(
                     size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
                     window,
                     cx,
                 );
-                crate::layout::Size::new(
+                crate::layout::geometry::Size::new(
                     f32::from(measured.width).max(1.0),
                     f32::from(measured.height).max(1.0),
                 )
@@ -1478,7 +1480,7 @@ impl Element for RichDocumentElement {
                 window,
                 cx,
             );
-            let overlay_size = crate::layout::Size::new(
+            let overlay_size = crate::layout::geometry::Size::new(
                 f32::from(measured.width).max(1.0),
                 f32::from(measured.height).max(1.0),
             );
@@ -1496,7 +1498,7 @@ impl Element for RichDocumentElement {
             if overlay.hover_bridge {
                 let popup = Rect::new(origin.x, origin.y, overlay_size.width, overlay_size.height);
                 let mouse = window.mouse_position();
-                let pointer = crate::layout::Point::new(mouse.x.into(), mouse.y.into());
+                let pointer = crate::layout::geometry::Point::new(mouse.x.into(), mouse.y.into());
                 if !is_pointer_in_hover_bridge(anchor_window_rect, popup, pointer)
                     && !self.view.read(cx).canvas_drag_allowed()
                 {
@@ -1601,7 +1603,7 @@ impl Element for RichDocumentElement {
                 if phase != gpui_kit::DispatchPhase::Capture || event.dragging() {
                     return;
                 }
-                let pointer = crate::layout::Point::new(
+                let pointer = crate::layout::geometry::Point::new(
                     f32::from(event.position.x),
                     f32::from(event.position.y),
                 );
@@ -1985,7 +1987,7 @@ impl Element for RichDocumentElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::PlacedChildBlock;
+    use crate::layout::block::PlacedChildBlock;
 
     #[test]
     fn table_paint_retains_intersecting_rowspans_and_overflow_in_cell_order() {

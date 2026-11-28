@@ -14,21 +14,33 @@ use crate::gpui::overlay::{
 };
 use crate::gpui::shaper::{FontResolver, GpuiGlyphBackend, GpuiShaper};
 use crate::gpui::theme::RichTheme;
-use crate::layout::{
-    BlockChromeMetrics, FlowLayout, Point, Rect, ShaperRunSpec, TableColumnDividerHit, pt_to_px,
-    resolve_horizontal_metrics,
+use crate::layout::block::BlockChromeMetrics;
+use crate::layout::flow::{FlowLayout, TableColumnDividerHit, resolve_horizontal_metrics};
+use crate::layout::geometry::{Point, Rect, pt_to_px};
+use crate::layout::shaper::ShaperRunSpec;
+use crate::model::block::{
+    BlockId, BlockKind, BlockNode, BlockSpec, ColumnSpec, Document, ListKind, NumberStyle,
 };
-use crate::model::{
-    Affinity, BlockId, BlockKind, BlockNode, BlockSpec, BlockStyle, BoundaryDeleteOutcome,
-    ChangeSet, ChipKind, ClipboardBlock, ClipboardFragment, CodecError, ColumnSpec,
+use crate::model::clipboard::{ClipboardBlock, ClipboardFragment};
+use crate::model::codec::{CodecError, DynamicDocumentCodec};
+use crate::model::command::{
     CommandDecision, CommandEffectKind, CommandMiddleware, CommandOutcome, CommandResolution,
-    CommandSource, CrdtSyncBridge, DecorationProvider, DocPos, Document, DocumentSelection,
-    DynamicDocumentCodec, Edges, Edit, ExtensionCommand, ExtensionInvocation, History,
-    HistoryMergeGroup, HorizontalLayout, ImageAssetId, ImageAssetSource, InlineContent,
-    InlineObject, InlineObjectId, InlineSpec, InlineStyle, InteractionPolicy, LinkTarget, ListKind,
-    MarkKind, MiddlewareContext, MoveDirection, MoveUnit, NamedStyle, NumberStyle,
-    OBJECT_REPLACEMENT_UTF8_LEN, PathSegment, ReadOnly, ResolvedCommand, RgbaColor, RichCommand,
-    Step, StyleId, StyleSheet, SyncDelta, TextAlign, Transaction,
+    CommandSource, Edit, ExtensionCommand, ExtensionInvocation, InteractionPolicy, MarkKind,
+    MiddlewareContext, MoveDirection, MoveUnit, ReadOnly, ResolvedCommand, RichCommand,
+};
+use crate::model::decoration::DecorationProvider;
+use crate::model::inline::{
+    ChipKind, ImageAssetId, ImageAssetSource, InlineContent, InlineObject, InlineObjectId,
+    InlineSpec, OBJECT_REPLACEMENT_UTF8_LEN,
+};
+use crate::model::selection::{Affinity, DocPos, DocumentSelection, PathSegment};
+use crate::model::style::{
+    BlockStyle, Edges, HorizontalLayout, InlineStyle, LinkTarget, NamedStyle, RgbaColor, StyleId,
+    StyleSheet, TextAlign,
+};
+use crate::model::sync::{CrdtSyncBridge, SyncDelta};
+use crate::model::transaction::{
+    BoundaryDeleteOutcome, ChangeSet, History, HistoryMergeGroup, Step, Transaction,
 };
 use gpui_kit::{
     AnyElement, App, Bounds, ClipboardItem, Context, Element, ElementId, Entity,
@@ -58,7 +70,7 @@ mod source;
 mod structure;
 mod table;
 
-pub use crate::model::ActiveTableContext;
+pub use crate::model::query::ActiveTableContext;
 pub use actions::*;
 pub use canvas_drag::CanvasDragSource;
 pub use components::{DropdownMenuRenderer, DropdownMenuSnapshot};
@@ -80,6 +92,7 @@ const CLIPBOARD_FRAGMENT_METADATA_KEY: &str = "gpui_rich_fragment_v1";
 
 /// Theme resolution policy used when a view is initialized or configured.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum ThemeSource {
     Explicit(Box<RichTheme>),
     FollowApp,
@@ -87,6 +100,7 @@ pub enum ThemeSource {
 
 /// Initial host-facing configuration for a rich document view.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct ViewConfig {
     pub policy: InteractionPolicy,
     pub theme: ThemeSource,
@@ -110,6 +124,59 @@ impl Default for ViewConfig {
             emit_hover_events: false,
             open_external_links: true,
         }
+    }
+}
+
+impl ViewConfig {
+    /// Sets the interaction policy governing user commands.
+    pub fn with_policy(mut self, policy: InteractionPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// Sets the theme resolution source.
+    pub fn with_theme(mut self, theme: ThemeSource) -> Self {
+        self.theme = theme;
+        self
+    }
+
+    /// Sets a view-only stylesheet overlay merged during layout.
+    pub fn with_style_override(mut self, style_override: Option<StyleSheet>) -> Self {
+        self.style_override = style_override;
+        self
+    }
+
+    /// Sets view-only block chrome geometry metrics.
+    pub fn with_chrome_metrics(mut self, chrome_metrics: BlockChromeMetrics) -> Self {
+        self.chrome_metrics = chrome_metrics;
+        self
+    }
+
+    /// Sets completion menu sizing configuration.
+    pub fn with_completion(mut self, completion: CompletionMenuConfig) -> Self {
+        self.completion = completion;
+        self
+    }
+
+    /// Sets an optional custom completion menu renderer.
+    pub fn with_completion_renderer(
+        mut self,
+        completion_renderer: Option<CompletionMenuRenderer>,
+    ) -> Self {
+        self.completion_renderer = completion_renderer;
+        self
+    }
+
+    /// Enables or disables structured pointer hover events.
+    pub fn with_emit_hover_events(mut self, emit_hover_events: bool) -> Self {
+        self.emit_hover_events = emit_hover_events;
+        self
+    }
+
+    /// Controls whether external links open automatically on click.
+    pub fn with_open_external_links(mut self, open_external_links: bool) -> Self {
+        self.open_external_links = open_external_links;
+        self
     }
 }
 
@@ -142,6 +209,7 @@ impl<T> ConfigChange<T> {
 
 /// Partial update to host-facing view configuration. `Clear` restores that setting's default.
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct ViewConfigPatch {
     pub policy: ConfigChange<InteractionPolicy>,
     pub theme: ConfigChange<ThemeSource>,
@@ -153,8 +221,67 @@ pub struct ViewConfigPatch {
     pub open_external_links: ConfigChange<bool>,
 }
 
+impl ViewConfigPatch {
+    /// Creates an empty configuration patch that leaves all settings unchanged.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Updates the interaction policy.
+    pub fn with_policy(mut self, change: ConfigChange<InteractionPolicy>) -> Self {
+        self.policy = change;
+        self
+    }
+
+    /// Updates the theme resolution source.
+    pub fn with_theme(mut self, change: ConfigChange<ThemeSource>) -> Self {
+        self.theme = change;
+        self
+    }
+
+    /// Updates the view-only stylesheet overlay.
+    pub fn with_style_override(mut self, change: ConfigChange<StyleSheet>) -> Self {
+        self.style_override = change;
+        self
+    }
+
+    /// Updates block chrome metrics.
+    pub fn with_chrome_metrics(mut self, change: ConfigChange<BlockChromeMetrics>) -> Self {
+        self.chrome_metrics = change;
+        self
+    }
+
+    /// Updates completion menu sizing.
+    pub fn with_completion(mut self, change: ConfigChange<CompletionMenuConfig>) -> Self {
+        self.completion = change;
+        self
+    }
+
+    /// Updates the custom completion menu renderer.
+    pub fn with_completion_renderer(
+        mut self,
+        change: ConfigChange<CompletionMenuRenderer>,
+    ) -> Self {
+        self.completion_renderer = change;
+        self
+    }
+
+    /// Updates whether hover events are emitted.
+    pub fn with_emit_hover_events(mut self, change: ConfigChange<bool>) -> Self {
+        self.emit_hover_events = change;
+        self
+    }
+
+    /// Updates whether external links open automatically.
+    pub fn with_open_external_links(mut self, change: ConfigChange<bool>) -> Self {
+        self.open_external_links = change;
+        self
+    }
+}
+
 /// Result of applying a configuration patch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ConfigOutcome {
     Unchanged,
     Changed,
@@ -166,13 +293,33 @@ pub type ThemeCustomizer = Rc<dyn Fn(&mut RichTheme, &App)>;
 
 /// Context passed to a custom [`SmartChipPopoverRenderer`].
 pub struct SmartChipPopoverContext<'render> {
-    pub popover: &'render ActiveSmartChipPopover,
-    pub view: Entity<RichDocumentView>,
-    pub theme: &'render RichTheme,
-    pub zoom: f32,
+    pub(crate) popover: &'render ActiveSmartChipPopover,
+    pub(crate) view: Entity<RichDocumentView>,
+    pub(crate) theme: &'render RichTheme,
+    pub(crate) zoom: f32,
 }
 
-impl SmartChipPopoverContext<'_> {
+impl<'render> SmartChipPopoverContext<'render> {
+    /// Borrows the active smart-chip popover metadata.
+    pub const fn popover(&self) -> &'render ActiveSmartChipPopover {
+        self.popover
+    }
+
+    /// Borrows the owning [`RichDocumentView`] entity handle.
+    pub const fn view(&self) -> &Entity<RichDocumentView> {
+        &self.view
+    }
+
+    /// Borrows the active [`RichTheme`].
+    pub const fn theme(&self) -> &'render RichTheme {
+        self.theme
+    }
+
+    /// Returns the current document zoom factor.
+    pub const fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
     /// Copies the chip label to the system clipboard and dismisses the popover.
     pub fn copy_label_and_dismiss(&self, cx: &mut App) {
         cx.write_to_clipboard(ClipboardItem::new_string(self.popover.label.clone()));
@@ -262,7 +409,7 @@ pub struct RichDocumentView {
     drag_anchor_pos: Option<DocPos>,
     pending_link: Option<String>,
     pending_chip: Option<(BlockId, InlineObjectId)>,
-    pending_footnote: Option<crate::model::AnchorId>,
+    pending_footnote: Option<crate::model::anchors::AnchorId>,
 }
 
 impl EventEmitter<RichDocumentEvent> for RichDocumentView {}
@@ -615,7 +762,7 @@ impl RichDocumentView {
             return (!range.is_empty())
                 .then(|| ClipboardItem::new_string(source.text()[range].to_owned()));
         }
-        let fragment = self.query(crate::model::SelectedFragment)?;
+        let fragment = self.query(crate::model::query::SelectedFragment)?;
         let formatter = clipboard::ComponentClipboardFormatter::new(self);
         let plain_text = fragment.to_plain_text_with(&formatter);
         let html = fragment.to_html_with(&formatter);
@@ -1268,7 +1415,7 @@ impl RichDocumentView {
         CommandOutcome::Executed
     }
 
-    fn resync_layout_with_anchor(&mut self, anchor: Option<crate::layout::ScrollAnchor>) {
+    fn resync_layout_with_anchor(&mut self, anchor: Option<crate::layout::flow::ScrollAnchor>) {
         let viewport_width: f32 = self.last_viewport_bounds.size.width.into();
         let viewport_height: f32 = self.last_viewport_bounds.size.height.into();
         if viewport_width <= 1.0 {
@@ -1387,7 +1534,7 @@ impl RichDocumentView {
                         context.cell_index,
                         true,
                     ),
-                    Some(crate::model::TableCellStep::AtBoundary)
+                    Some(crate::model::transaction::TableCellStep::AtBoundary)
                 );
             if at_final_cell && self.policy.editing.enabled {
                 self.dispatch_command(RichCommand::InsertTableRow { after: true }, cx);

@@ -1,9 +1,12 @@
 //! GPUI-side durable anchor resolution and command execution.
 use super::RichDocumentView;
-use crate::model::{
-    AnchorCommand, AnchorId, AnchorPosition, BlockId, BlockKind, BlockNode, BlockStyle,
-    CommandOutcome, DocPos, Document, InlineContent, InlineStyle, Step, Transaction,
-};
+use crate::model::anchors::{AnchorCommand, AnchorId, AnchorPosition};
+use crate::model::block::{BlockId, BlockKind, BlockNode, Document};
+use crate::model::command::CommandOutcome;
+use crate::model::inline::InlineContent;
+use crate::model::selection::DocPos;
+use crate::model::style::{BlockStyle, InlineStyle};
+use crate::model::transaction::{Step, Transaction};
 use gpui_kit::Context;
 
 /// Resolve a model bookmark to a fresh caret position. The caller passes the result to exact reveal.
@@ -58,11 +61,12 @@ impl RichDocumentView {
                     .find_map(|block| {
                         block.kind.inline_content().and_then(|content| {
                             content.objects.iter().find_map(|entry| {
-                                (crate::model::footnote_reference_id(&entry.object) == Some(*id))
-                                    .then_some(AnchorPosition {
-                                        block_id: block.id,
-                                        offset: entry.byte_offset,
-                                    })
+                                (crate::model::anchors::footnote_reference_id(&entry.object)
+                                    == Some(*id))
+                                .then_some(AnchorPosition {
+                                    block_id: block.id,
+                                    offset: entry.byte_offset,
+                                })
                             })
                         })
                     });
@@ -125,7 +129,7 @@ impl RichDocumentView {
                 let mut first = first.clone();
                 first.kind = BlockKind::paragraph(InlineContent::plain(body));
                 first.bump_version();
-                let kind = crate::model::footnote_body_kind(vec![first]);
+                let kind = crate::model::anchors::footnote_body_kind(vec![first]);
                 self.apply_transaction(
                     Transaction::new(vec![Step::SetBlockKind {
                         block_id: note.block_id,
@@ -160,7 +164,7 @@ impl RichDocumentView {
         let Some(position) = self.document.doc_pos_for_block(reference, offset) else {
             return CommandOutcome::NoOp;
         };
-        if crate::model::validate_doc_pos(&self.document, &position).is_none() {
+        if crate::model::navigation::validate_doc_pos(&self.document, &position).is_none() {
             return CommandOutcome::NoOp;
         }
         let block_id = self.document.alloc_block_id();
@@ -172,14 +176,14 @@ impl RichDocumentView {
         );
         let note = BlockNode::new(
             block_id,
-            crate::model::footnote_body_kind(vec![paragraph]),
+            crate::model::anchors::footnote_body_kind(vec![paragraph]),
             BlockStyle::default(),
         );
         let mut anchors = self.document.anchors.clone();
         let note_id = anchors.add_footnote_block(block_id);
         let mut fragment = InlineContent::empty();
         fragment.push_object(
-            crate::model::footnote_reference(note_id),
+            crate::model::anchors::footnote_reference(note_id),
             InlineStyle::default(),
         );
         let steps = vec![
@@ -218,7 +222,7 @@ impl RichDocumentView {
                 continue;
             };
             for entry in content.objects.iter().rev() {
-                if crate::model::footnote_reference_id(&entry.object) == Some(id) {
+                if crate::model::anchors::footnote_reference_id(&entry.object) == Some(id) {
                     steps.push(Step::DeleteRange {
                         block_id: block.id,
                         range: entry.byte_offset

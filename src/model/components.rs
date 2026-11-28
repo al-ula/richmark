@@ -1,8 +1,11 @@
 //! Document-owned reusable component definitions and editing commands.
-use crate::model::{
-    BlockId, BlockKind, BlockNode, BlockStyle, ColumnSpec, CustomPayload, Document, InlineContent,
-    InlineObject, InlineObjectId, TableBlock, TableBorderStyle, TableCell, TableRow,
+use crate::model::block::{
+    BlockId, BlockKind, BlockNode, ColumnSpec, Document, TableBlock, TableBorderStyle, TableCell,
+    TableRow,
 };
+use crate::model::inline::{InlineContent, InlineObject, InlineObjectId};
+use crate::model::payload::CustomPayload;
+use crate::model::style::BlockStyle;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -280,7 +283,7 @@ pub enum ComponentCommand {
     },
     InsertBuildingBlock {
         id: String,
-        target: crate::model::ContainerTarget,
+        target: crate::model::block::ContainerTarget,
         index: usize,
     },
 }

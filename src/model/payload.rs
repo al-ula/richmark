@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 /// Failure returned when reading or serializing a [`CustomPayload`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PayloadError {
     /// A typed in-memory payload held a different Rust type than requested.
     TypeMismatch {

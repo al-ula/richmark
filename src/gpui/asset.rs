@@ -3,7 +3,7 @@
 //!
 //! Linked images are fetched through the host's provider. Bundled data URIs are decoded locally.
 
-use crate::model::{ImageAssetId, ImageAssetSource};
+use crate::model::inline::{ImageAssetId, ImageAssetSource};
 use base64::Engine as _;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use gpui_kit::{Image, ImageFormat, RenderImage, SvgRenderer};
@@ -179,7 +179,7 @@ pub enum LoadedAsset {
 
 /// Asynchronous resolver supplied by the host for linked inline image paths and URIs.
 ///
-/// Resolving an asset never mutates [`crate::model::Document`] or changes undo history.
+/// Resolving an asset never mutates [`crate::model::block::Document`] or changes undo history.
 pub trait AssetProvider: Send + Sync + 'static {
     /// Fetches raw or pre-decoded image data for a linked `asset_id`. Bundled data URIs never
     /// reach the provider. Both this method and its future run on GPUI's background executor.

@@ -1,6 +1,8 @@
 //! Built-in pure-Rust Mermaid compiler backed by `merman` (gated on `feature = "mermaid"`).
 
-use crate::model::mermaid::{MermaidBackend, MermaidRenderError, MermaidSvg, MermaidThemePalette};
+use crate::model::extensions::mermaid::{
+    MermaidBackend, MermaidRenderError, MermaidSvg, MermaidThemePalette,
+};
 use merman::svg::{DiagramThemeCompiler, DiagramThemeSpec, MermaidThemeCompatibility, SvgPipeline};
 use merman::{MermaidThemeId, OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest};
 

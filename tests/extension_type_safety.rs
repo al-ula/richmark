@@ -4,25 +4,38 @@ use gpui_kit::{
     MouseUpEvent, ParentElement, Render, Styled, Window, WindowBounds, WindowOptions, div, point,
     px, size,
 };
-use gpui_rich::gpui::{
-    BlockBounds, BlockRenderContext, BlockRenderer, CanvasDragSource, ConfigChange,
-    CurrentHoverTarget, CustomRenderOutput, ExtensionDiagnosticKind, ExtensionNamespace,
-    ExtensionNodeTarget, ExtensionRegistrationError, HoverTarget, ImageAssetError, Indent,
-    InlineRenderContext, InlineRenderer, LoadedAsset, MemoryAssetProvider, PageDown, PageUp,
-    ReadCommandOutcome, RichDocumentEvent, RichDocumentView, ToolbarState, ViewConfigPatch,
+use gpui_rich::gpui::asset::{ImageAssetError, LoadedAsset, MemoryAssetProvider};
+use gpui_rich::gpui::extension::{
+    BlockChromeMeasureContext, BlockLeafMeasureContext, BlockRenderContext, BlockRenderer,
+    CustomRenderOutput, ExtensionDiagnosticKind, ExtensionNamespace, ExtensionNodeTarget,
+    ExtensionRegistrationError, InlineMeasureContext, InlineRenderContext, InlineRenderer,
+    ReadCommandOutcome,
+};
+use gpui_rich::gpui::view::{
+    BlockBounds, CanvasDragSource, ConfigChange, CurrentHoverTarget, HoverTarget, Indent, PageDown,
+    PageUp, RichDocumentEvent, RichDocumentView, ToolbarState, ViewConfigPatch,
     register_default_keybindings,
 };
-use gpui_rich::layout::{InlineBoxMetrics, Insets, Size};
-use gpui_rich::model::{
-    Affinity, BlockByteOffset, BlockByteRange, BlockId, BlockKind, BlockNode, BlockShapeKind,
-    BlockSpec, BlockStyle, ChipKind, ClipboardCustomFormatter, ColumnSpec, CommandDecision,
-    CommandEffectKind, CommandMiddleware, CommandOutcome, CommandResolution, DocPos, Document,
-    DocumentCodec, DocumentSelection, Edit, EncodedDocument, ExtensionCommand, ImageAssetId,
-    InlineContent, InlineDecorationStyle, InlineObject, InlineObjectId, InlineSpec, InlineStyle,
-    InlineVAlign, InteractionPolicy, JsonCodec, MiddlewareContext, ReadOnly, ResolvedCommand,
-    RgbaColor, RichCommand, Step, TableBlock, TableBorderStyle, TableCell, TableRow, Transaction,
-    block_shape,
+use gpui_rich::layout::geometry::{Insets, Size};
+use gpui_rich::layout::shaper::InlineBoxMetrics;
+use gpui_rich::model::anchors::FOOTNOTE_REFERENCE_KIND;
+use gpui_rich::model::block::{
+    BlockId, BlockKind, BlockNode, BlockShapeKind, BlockSpec, ColumnSpec, Document, TableBlock,
+    TableBorderStyle, TableCell, TableRow, block_shape,
 };
+use gpui_rich::model::clipboard::ClipboardCustomFormatter;
+use gpui_rich::model::codec::{DocumentCodec, EncodedDocument, JsonCodec};
+use gpui_rich::model::command::{
+    CommandDecision, CommandEffectKind, CommandMiddleware, CommandOutcome, CommandResolution, Edit,
+    ExtensionCommand, InteractionPolicy, MiddlewareContext, ReadOnly, ResolvedCommand, RichCommand,
+};
+use gpui_rich::model::decoration::{BlockByteOffset, BlockByteRange, InlineDecorationStyle};
+use gpui_rich::model::inline::{
+    ChipKind, ImageAssetId, InlineContent, InlineObject, InlineObjectId, InlineSpec, InlineVAlign,
+};
+use gpui_rich::model::selection::{Affinity, DocPos, DocumentSelection};
+use gpui_rich::model::style::{BlockStyle, InlineStyle, RgbaColor};
+use gpui_rich::model::transaction::{Step, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::cell::RefCell;
@@ -50,9 +63,14 @@ struct StatusBadgeRenderer;
 impl InlineRenderer for StatusBadgeRenderer {
     type Spec = StatusBadgeSpec;
 
-    fn measure(&self, data: &StatusBadgeData, zoom: f32, _window: &Window) -> InlineBoxMetrics {
+    fn measure(
+        &self,
+        context: InlineMeasureContext<'_, StatusBadgeData>,
+        _window: &Window,
+    ) -> InlineBoxMetrics {
+        let zoom = context.zoom();
         InlineBoxMetrics::new(
-            ((data.label.len() as f32) * 7.0 + 16.0) * zoom,
+            ((context.data().label.len() as f32) * 7.0 + 16.0) * zoom,
             18.0 * zoom,
             InlineVAlign::Middle,
         )
@@ -65,7 +83,7 @@ impl InlineRenderer for StatusBadgeRenderer {
         _cx: &mut App,
     ) -> Option<CustomRenderOutput> {
         Some(CustomRenderOutput::Element(
-            div().child(context.data.label.clone()).into_any_element(),
+            div().child(context.data().label.clone()).into_any_element(),
         ))
     }
 
@@ -97,7 +115,12 @@ struct TagPillRenderer;
 impl InlineRenderer for TagPillRenderer {
     type Spec = TagPillSpec;
 
-    fn measure(&self, _data: &TagPillData, zoom: f32, _window: &Window) -> InlineBoxMetrics {
+    fn measure(
+        &self,
+        context: InlineMeasureContext<'_, TagPillData>,
+        _window: &Window,
+    ) -> InlineBoxMetrics {
+        let zoom = context.zoom();
         InlineBoxMetrics::new(48.0 * zoom, 18.0 * zoom, InlineVAlign::Middle)
     }
 }
@@ -122,11 +145,10 @@ impl BlockRenderer for CalloutRenderer {
 
     fn measure_chrome(
         &self,
-        _data: &CalloutData,
-        _max_width: f32,
-        zoom: f32,
+        context: BlockChromeMeasureContext<'_, CalloutData>,
         _window: &Window,
     ) -> Insets {
+        let zoom = context.zoom();
         Insets::xy(12.0 * zoom, 8.0 * zoom)
     }
 
@@ -163,13 +185,11 @@ impl BlockRenderer for SameNameBlockRenderer {
 
     fn measure_leaf(
         &self,
-        _block_id: BlockId,
-        _data: &SameNameBlockData,
-        max_width: f32,
-        zoom: f32,
+        context: BlockLeafMeasureContext<'_, SameNameBlockData>,
         _window: &Window,
     ) -> Size {
-        Size::new(max_width.min(180.0 * zoom), 36.0 * zoom)
+        let zoom = context.zoom();
+        Size::new(context.max_width().min(180.0 * zoom), 36.0 * zoom)
     }
 }
 
@@ -190,7 +210,7 @@ impl BlockRenderer for ReservedBlockRenderer {
 struct ReservedInlineSpec;
 
 impl InlineSpec for ReservedInlineSpec {
-    const KIND: &'static str = gpui_rich::model::FOOTNOTE_REFERENCE_KIND;
+    const KIND: &'static str = FOOTNOTE_REFERENCE_KIND;
     type Data = TagPillData;
 }
 
@@ -281,12 +301,12 @@ impl Render for ConsumerHost {
 
 fn find_first_badge(document: &Document) -> Option<(BlockId, InlineObjectId, StatusBadgeData)> {
     for block in document.collect_leaf_blocks() {
-        let Some(inline) = block.kind.inline_content() else {
+        let Some(inline) = block.kind().inline_content() else {
             continue;
         };
         for entry in &inline.objects {
             if let Ok(data) = entry.object.read_data::<StatusBadgeSpec>() {
-                return Some((block.id, entry.id, data.into_owned()));
+                return Some((block.id(), entry.id, data.into_owned()));
             }
         }
     }
@@ -302,7 +322,7 @@ fn configure_badge_commands(
     view.register_edit_command::<RenameBadge>(move |command, context| {
         planner_calls.fetch_add(1, Ordering::SeqCst);
         let block = context.document().find_block(command.block_id)?;
-        let inline = block.kind.inline_content()?;
+        let inline = block.kind().inline_content()?;
         let existing = inline
             .objects
             .iter()
@@ -405,13 +425,13 @@ impl BlockRenderer for CountingLeafRenderer {
 
     fn measure_leaf(
         &self,
-        _block_id: BlockId,
-        data: &CountingPayload,
-        max_width: f32,
-        zoom: f32,
+        context: BlockLeafMeasureContext<'_, CountingPayload>,
         _window: &Window,
     ) -> Size {
-        Size::new((data.title.len() as f32 * 8.0).min(max_width), 32.0 * zoom)
+        Size::new(
+            (context.data().title.len() as f32 * 8.0).min(context.max_width()),
+            32.0 * context.zoom(),
+        )
     }
 
     fn render(
@@ -421,7 +441,7 @@ impl BlockRenderer for CountingLeafRenderer {
         _cx: &mut App,
     ) -> Option<CustomRenderOutput> {
         Some(CustomRenderOutput::Element(
-            div().child(context.data.title.clone()).into_any_element(),
+            div().child(context.data().title.clone()).into_any_element(),
         ))
     }
 
@@ -434,18 +454,18 @@ struct RecordingDecorator {
     visited_blocks: Arc<Mutex<Vec<BlockId>>>,
 }
 
-impl gpui_rich::model::DecorationProvider for RecordingDecorator {
+impl gpui_rich::model::decoration::DecorationProvider for RecordingDecorator {
     fn collect_decorations(
         &self,
-        context: &gpui_rich::model::DecorationContext<'_>,
-        writer: &mut gpui_rich::model::DecorationWriter<'_>,
+        context: &gpui_rich::model::decoration::DecorationContext<'_>,
+        writer: &mut gpui_rich::model::decoration::DecorationWriter<'_>,
     ) {
         if let Ok(mut visited) = self.visited_blocks.lock() {
-            visited.push(context.block.id);
+            visited.push(context.block.id());
         }
         let len = context
             .block
-            .kind
+            .kind()
             .inline_content()
             .map(|inline| inline.len())
             .unwrap_or(0);
@@ -531,10 +551,8 @@ fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut App) {
             let view = cx.new(|cx| {
                 let mut view = RichDocumentView::new(source_doc, cx);
                 view.configure(
-                    ViewConfigPatch {
-                        policy: ConfigChange::Set(InteractionPolicy::editable()),
-                        ..ViewConfigPatch::default()
-                    },
+                    ViewConfigPatch::new()
+                        .with_policy(ConfigChange::Set(InteractionPolicy::editable())),
                     cx,
                 );
                 view.register_inline_renderer(StatusBadgeRenderer, cx)
@@ -613,7 +631,7 @@ fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut App) {
         let end_offset = view
             .document()
             .find_block(paragraph_id)
-            .and_then(|block| block.kind.inline_content())
+            .and_then(|block| block.kind().inline_content())
             .map(|inline| inline.len())
             .unwrap_or(0);
         let pos = DocPos::top_level(paragraph_id, end_offset);
@@ -731,10 +749,7 @@ fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut App) {
     // command is replaced with an Edit command by middleware.
     view_one.update(cx, |view, cx| {
         view.configure(
-            ViewConfigPatch {
-                policy: ConfigChange::Set(InteractionPolicy::viewer()),
-                ..ViewConfigPatch::default()
-            },
+            ViewConfigPatch::new().with_policy(ConfigChange::Set(InteractionPolicy::viewer())),
             cx,
         );
         let direct_outcome = view.dispatch_extension_command(
@@ -776,10 +791,7 @@ fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut App) {
     // clipboard fragment must preserve the badge, callout, tag pill, and same-name leaf block.
     let copied_item = view_one.update(cx, |view, cx| {
         view.configure(
-            ViewConfigPatch {
-                policy: ConfigChange::Set(InteractionPolicy::editable()),
-                ..ViewConfigPatch::default()
-            },
+            ViewConfigPatch::new().with_policy(ConfigChange::Set(InteractionPolicy::editable())),
             cx,
         );
         assert_eq!(
@@ -818,10 +830,8 @@ fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut App) {
             cx.new(|cx| {
                 let mut view = RichDocumentView::new(dest_doc, cx);
                 view.configure(
-                    ViewConfigPatch {
-                        policy: ConfigChange::Set(InteractionPolicy::editable()),
-                        ..ViewConfigPatch::default()
-                    },
+                    ViewConfigPatch::new()
+                        .with_policy(ConfigChange::Set(InteractionPolicy::editable())),
                     cx,
                 );
                 view.register_inline_renderer(StatusBadgeRenderer, cx)
@@ -861,7 +871,7 @@ fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut App) {
     assert!(
         view_two_ref
             .document()
-            .blocks
+            .blocks()
             .iter()
             .any(|block| block.read_data::<CalloutSpec>().is_ok()),
         "structured paste preserved custom callout container"
@@ -869,7 +879,7 @@ fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut App) {
     assert!(
         view_two_ref
             .document()
-            .blocks
+            .blocks()
             .iter()
             .any(|block| block.read_data::<SameNameBlockSpec>().is_ok()),
         "structured paste preserved custom leaf block"
@@ -885,10 +895,8 @@ fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut App) {
             cx.new(|cx| {
                 let mut view = RichDocumentView::new(plain_doc, cx);
                 view.configure(
-                    ViewConfigPatch {
-                        policy: ConfigChange::Set(InteractionPolicy::editable()),
-                        ..ViewConfigPatch::default()
-                    },
+                    ViewConfigPatch::new()
+                        .with_policy(ConfigChange::Set(InteractionPolicy::editable())),
                     cx,
                 );
                 view
@@ -991,7 +999,7 @@ fn verify_payload_cache_unknown_fields_and_diagnostics(cx: &mut App) {
         .document()
         .find_block(valid_raw_id)
         .expect("valid block");
-    let BlockKind::Leaf { kind, data } = &block.kind else {
+    let BlockKind::Leaf { kind, data } = &block.kind() else {
         panic!("expected BlockKind::Leaf");
     };
     let clipboard_plain = view_ref
@@ -1004,11 +1012,11 @@ fn verify_payload_cache_unknown_fields_and_diagnostics(cx: &mut App) {
     assert_eq!(DECODE_COUNTER.load(Ordering::SeqCst), 2);
 
     let exported = view_ref
-        .query(gpui_rich::model::ExportDocument(&JsonCodec))
+        .query(gpui_rich::model::query::ExportDocument(&JsonCodec))
         .expect("export json");
     assert!(exported.as_str().contains("\"unknown_future_field\": 42"));
 
-    let diagnostics = view_ref.query(gpui_rich::gpui::ExtensionDiagnostics);
+    let diagnostics = view_ref.query(gpui_rich::gpui::view::ExtensionDiagnostics);
     assert!(
         !diagnostics.iter().any(|diagnostic| matches!(
             diagnostic.target,
@@ -1109,8 +1117,8 @@ fn verify_large_table_decoration_culling(cx: &mut App) {
 }
 
 fn verify_mermaid_extension_commands_and_policy(cx: &mut App) {
-    use gpui_rich::gpui::MermaidExtension;
-    use gpui_rich::model::{
+    use gpui_rich::gpui::extensions::mermaid::MermaidExtension;
+    use gpui_rich::model::extensions::mermaid::{
         InsertMermaidDiagram, MermaidBackend, MermaidBlockStatusQuery, MermaidRenderError,
         MermaidSpec, MermaidSvg, MermaidThemePalette, MermaidViewMode, SetMermaidCaption,
         SetMermaidViewMode, ToggleMermaidViewMode, UpdateMermaidSource,
@@ -1147,10 +1155,8 @@ fn verify_mermaid_extension_commands_and_policy(cx: &mut App) {
             let view = cx.new(|cx| {
                 let mut view = RichDocumentView::new(document, cx);
                 view.configure(
-                    ViewConfigPatch {
-                        policy: ConfigChange::Set(InteractionPolicy::editable()),
-                        ..ViewConfigPatch::default()
-                    },
+                    ViewConfigPatch::new()
+                        .with_policy(ConfigChange::Set(InteractionPolicy::editable())),
                     cx,
                 );
                 view.install_mermaid_with(MermaidExtension::with_backend(StubMermaidBackend), cx)
@@ -1173,8 +1179,8 @@ fn verify_mermaid_extension_commands_and_policy(cx: &mut App) {
             ),
             CommandOutcome::Executed
         );
-        assert_eq!(view.document().blocks.len(), 2);
-        view.document().blocks[1].id
+        assert_eq!(view.document().blocks().len(), 2);
+        view.document().blocks()[1].id()
     });
 
     draw_window(window, cx);
@@ -1191,7 +1197,7 @@ fn verify_mermaid_extension_commands_and_policy(cx: &mut App) {
             CommandOutcome::Executed
         );
         let status = view
-            .query(gpui_rich::gpui::ExtensionRequest(
+            .query(gpui_rich::gpui::view::ExtensionRequest(
                 &MermaidBlockStatusQuery { block_id },
             ))
             .expect("mermaid status query")
@@ -1225,7 +1231,7 @@ fn verify_mermaid_extension_commands_and_policy(cx: &mut App) {
             CommandOutcome::Executed
         );
         let status = view
-            .query(gpui_rich::gpui::ExtensionRequest(
+            .query(gpui_rich::gpui::view::ExtensionRequest(
                 &MermaidBlockStatusQuery { block_id },
             ))
             .expect("mermaid status query in split mode")
@@ -1271,7 +1277,7 @@ fn verify_mermaid_extension_commands_and_policy(cx: &mut App) {
             .document()
             .find_block(block_id)
             .expect("updated block")
-            .kind
+            .kind()
             .read_data::<MermaidSpec>()
             .expect("mermaid data");
         assert_eq!(updated.source, "flowchart TD\nX-->Y");
@@ -1289,7 +1295,7 @@ fn verify_mermaid_extension_commands_and_policy(cx: &mut App) {
             .document()
             .find_block(block_id)
             .expect("restored block")
-            .kind
+            .kind()
             .read_data::<MermaidSpec>()
             .expect("restored mermaid data");
         assert_eq!(restored.source, "flowchart LR\nA-->B");
@@ -1299,10 +1305,7 @@ fn verify_mermaid_extension_commands_and_policy(cx: &mut App) {
     // Viewer policy blocks UpdateMermaidSource while permitting SetMermaidViewMode.
     view.update(cx, |view, cx| {
         view.configure(
-            ViewConfigPatch {
-                policy: ConfigChange::Set(InteractionPolicy::viewer()),
-                ..ViewConfigPatch::default()
-            },
+            ViewConfigPatch::new().with_policy(ConfigChange::Set(InteractionPolicy::viewer())),
             cx,
         );
         assert_eq!(
@@ -1329,7 +1332,8 @@ fn verify_mermaid_extension_commands_and_policy(cx: &mut App) {
 }
 
 fn verify_source_preserving_editing(cx: &mut App) {
-    use gpui_rich::model::{MoveDirection, MoveUnit, SourceBuffer};
+    use gpui_rich::model::command::{MoveDirection, MoveUnit};
+    use gpui_rich::model::source::SourceBuffer;
 
     let original = "# Heading  \r\nname = \"é\"\n";
     let view = cx.new(|cx| RichDocumentView::new_source(SourceBuffer::new(original.into()), cx));
@@ -1356,7 +1360,8 @@ fn verify_source_preserving_editing(cx: &mut App) {
         let first_break = original.find('\r').unwrap();
         view.select_source(first_break, first_break + 2, cx);
         assert_eq!(
-            view.query(gpui_rich::model::SelectedPlainText).as_deref(),
+            view.query(gpui_rich::model::query::SelectedPlainText)
+                .as_deref(),
             Some("\r\n")
         );
         assert_eq!(
@@ -1372,8 +1377,10 @@ fn verify_source_preserving_editing(cx: &mut App) {
 
 fn verify_markdown_source_projection(cx: &mut App) {
     use gpui_kit::ClipboardItem;
-    use gpui_rich::gpui::{CaretBounds, TableGeometry};
-    use gpui_rich::model::{FontWeight, MarkdownSourcePresentation, MermaidSpec, SourceBuffer};
+    use gpui_rich::gpui::view::{CaretBounds, TableGeometry};
+    use gpui_rich::model::extensions::mermaid::MermaidSpec;
+    use gpui_rich::model::source::{MarkdownSourcePresentation, SourceBuffer};
+    use gpui_rich::model::style::FontWeight;
 
     let opened = "# Opened **title**\r\n\n```rust\r\nlet x = 1;\r\n```\n\n";
     let pasted =
@@ -1397,18 +1404,18 @@ fn verify_markdown_source_projection(cx: &mut App) {
         .expect("projected caret")
         .origin
         .x;
-    let heading = view.read(cx).document().blocks[0].id;
-    let code = view.read(cx).document().blocks[2].id;
-    let body = view.read(cx).document().blocks[3].id;
+    let heading = view.read(cx).document().blocks()[0].id();
+    let code = view.read(cx).document().blocks()[2].id();
+    let body = view.read(cx).document().blocks()[3].id();
     assert!(view.read(cx).query(BlockBounds(code)).is_some());
     assert!(view.read(cx).query(BlockBounds(body)).is_none());
-    let code_content = view.read(cx).document().blocks[2]
-        .kind
+    let code_content = view.read(cx).document().blocks()[2]
+        .kind()
         .inline_content()
         .unwrap();
     assert_eq!(code_content.text, "let x = 1;");
-    let title = view.read(cx).document().blocks[0]
-        .kind
+    let title = view.read(cx).document().blocks()[0]
+        .kind()
         .inline_content()
         .unwrap();
     assert!(title.spans.iter().any(|span| {
@@ -1436,21 +1443,21 @@ fn verify_markdown_source_projection(cx: &mut App) {
         );
         assert!(
             view.document()
-                .blocks
+                .blocks()
                 .iter()
-                .all(|block| block.kind.is_paragraph())
+                .all(|block| block.kind().is_paragraph())
         );
         view.reveal_source(false, cx);
     });
     draw_window(window, cx);
-    let table = view.read(cx).document().blocks[6].id;
+    let table = view.read(cx).document().blocks()[6].id();
     let geometry = view
         .read(cx)
         .query(TableGeometry(table))
         .expect("rendered table");
     assert_eq!(geometry.row_spans.len(), 2);
     assert_eq!(geometry.column_spans.len(), 2);
-    let mermaid = view.read(cx).document().blocks[10]
+    let mermaid = view.read(cx).document().blocks()[10]
         .read_data::<MermaidSpec>()
         .unwrap();
     assert_eq!(mermaid.source, "flowchart LR\nA --> B");
@@ -1478,8 +1485,8 @@ fn verify_markdown_source_projection(cx: &mut App) {
         view.read(cx).source_selection(),
         Some(opened.len()..opened.len())
     );
-    assert!(view.read(cx).document().blocks[6].kind.is_paragraph());
-    assert_eq!(view.read(cx).document().blocks[0].id, heading);
+    assert!(view.read(cx).document().blocks()[6].kind().is_paragraph());
+    assert_eq!(view.read(cx).document().blocks()[0].id(), heading);
     view.update(cx, |view, cx| {
         assert_eq!(
             view.dispatch_command(RichCommand::Undo, cx),
@@ -1503,7 +1510,7 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
         ) -> CommandDecision {
             self.observed
                 .borrow_mut()
-                .push((command.id(), context.policy.can_activate_smart_chips()));
+                .push((command.id(), context.policy().can_activate_smart_chips()));
             if matches!(command.command(), RichCommand::ActivateSmartChip { .. })
                 && *self.cancel_chips.borrow()
             {
@@ -1529,7 +1536,7 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
     let cell_0_id = document.alloc_block_id();
     let cell_1_id = document.alloc_block_id();
     let table_id = document.alloc_block_id();
-    document.blocks.push(BlockNode::new(
+    document.push_block(BlockNode::new(
         table_id,
         BlockKind::table(TableBlock {
             columns: vec![ColumnSpec::Auto, ColumnSpec::Auto],
@@ -1627,7 +1634,7 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
         .expect("focus and tab in read-only table");
     view.read_with(cx, |view, _| {
         assert_eq!(
-            view.query(gpui_rich::model::SelectionState)
+            view.query(gpui_rich::model::query::SelectionState)
                 .selection
                 .and_then(|sel| match sel {
                     DocumentSelection::Text { focus, .. } => focus.leaf_block_id(),
@@ -1647,7 +1654,7 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
             .document()
             .find_block(table_id)
             .unwrap()
-            .kind
+            .kind()
             .table_block()
             .unwrap()
             .rows
@@ -1660,10 +1667,7 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
     //    while Tab action resolves to a distinct undoable InsertTableRow command.
     view.update(cx, |view, cx| {
         view.configure(
-            ViewConfigPatch {
-                policy: ConfigChange::Set(InteractionPolicy::editable()),
-                ..ViewConfigPatch::default()
-            },
+            ViewConfigPatch::new().with_policy(ConfigChange::Set(InteractionPolicy::editable())),
             cx,
         );
         assert_eq!(
@@ -1690,7 +1694,7 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
             .document()
             .find_block(table_id)
             .unwrap()
-            .kind
+            .kind()
             .table_block()
             .unwrap()
             .rows
@@ -1705,7 +1709,7 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
             .document()
             .find_block(table_id)
             .unwrap()
-            .kind
+            .kind()
             .table_block()
             .unwrap()
             .rows
@@ -1716,10 +1720,8 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
     // 3. Static preview blocks smart-chip popovers and events; middleware can cancel activation.
     view.update(cx, |view, cx| {
         view.configure(
-            ViewConfigPatch {
-                policy: ConfigChange::Set(InteractionPolicy::static_preview()),
-                ..ViewConfigPatch::default()
-            },
+            ViewConfigPatch::new()
+                .with_policy(ConfigChange::Set(InteractionPolicy::static_preview())),
             cx,
         );
         observed.borrow_mut().clear();
@@ -1740,10 +1742,7 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
         assert_eq!(*chip_events.borrow(), 0);
 
         view.configure(
-            ViewConfigPatch {
-                policy: ConfigChange::Set(InteractionPolicy::viewer()),
-                ..ViewConfigPatch::default()
-            },
+            ViewConfigPatch::new().with_policy(ConfigChange::Set(InteractionPolicy::viewer())),
             cx,
         );
         *cancel_chips.borrow_mut() = true;
@@ -1780,7 +1779,10 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
             window.dispatch_action(Box::new(PageDown), cx);
         })
         .expect("page down");
-    let scrolled_y = view.read(cx).query(gpui_rich::gpui::ViewState).scroll_y;
+    let scrolled_y = view
+        .read(cx)
+        .query(gpui_rich::gpui::view::ViewState)
+        .scroll_y;
     assert!(
         scrolled_y > 0.0,
         "PageDown must scroll down by viewport height"
@@ -1791,7 +1793,10 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
         })
         .expect("page up");
     assert!(
-        view.read(cx).query(gpui_rich::gpui::ViewState).scroll_y < scrolled_y,
+        view.read(cx)
+            .query(gpui_rich::gpui::view::ViewState)
+            .scroll_y
+            < scrolled_y,
         "PageUp must scroll back up"
     );
 }
@@ -1804,11 +1809,9 @@ fn verify_canvas_reorder_and_native_drop(cx: &mut App) {
         cx.new(|cx| {
             RichDocumentView::new_with_config(
                 document,
-                gpui_rich::gpui::ViewConfig {
-                    policy: InteractionPolicy::editable(),
-                    emit_hover_events: true,
-                    ..Default::default()
-                },
+                gpui_rich::gpui::view::ViewConfig::default()
+                    .with_policy(InteractionPolicy::editable())
+                    .with_emit_hover_events(true),
                 cx,
             )
         })
@@ -1887,10 +1890,10 @@ fn verify_canvas_reorder_and_native_drop(cx: &mut App) {
         })
         .expect("dispatch canvas input");
     let view_state = view.read(cx);
-    assert_eq!(view_state.document().blocks[0].id, second);
+    assert_eq!(view_state.document().blocks()[0].id(), second);
     assert!(
         view_state
-            .query(gpui_rich::model::SelectionState)
+            .query(gpui_rich::model::query::SelectionState)
             .selection
             .is_none(),
         "reorder must not start text selection"
@@ -1971,7 +1974,7 @@ fn verify_canvas_reorder_and_native_drop(cx: &mut App) {
         1
     );
     let view_state = view.read(cx);
-    assert_eq!(view_state.document().blocks[0].id, first);
+    assert_eq!(view_state.document().blocks()[0].id(), first);
     assert!(
         !view_state.query(ToolbarState).can_undo,
         "file drop must not edit the document"
@@ -1979,8 +1982,8 @@ fn verify_canvas_reorder_and_native_drop(cx: &mut App) {
 }
 
 fn verify_reversible_input_rules(cx: &mut App) {
-    use gpui_rich::gpui::{InputRule, InputRuleContext, InputRuleFeature, InputRuleMatch};
-    use gpui_rich::model::{MoveDirection, MoveUnit};
+    use gpui_rich::gpui::view::{InputRule, InputRuleContext, InputRuleFeature, InputRuleMatch};
+    use gpui_rich::model::command::{MoveDirection, MoveUnit};
 
     struct ArrowRule;
 
@@ -1990,16 +1993,16 @@ fn verify_reversible_input_rules(cx: &mut App) {
         }
 
         fn plan(&self, context: &InputRuleContext<'_>) -> Option<InputRuleMatch> {
-            if context.typed != ">" || !context.prefix().ends_with('-') {
+            if context.typed() != ">" || !context.prefix().ends_with('-') {
                 return None;
             }
-            let start = context.caret.offset - 1;
-            let block_id = context.block.id;
+            let start = context.caret().offset - 1;
+            let block_id = context.block().id();
             Some(
                 Transaction::new(vec![
                     Step::DeleteRange {
                         block_id,
-                        range: start..context.caret.offset,
+                        range: start..context.caret().offset,
                     },
                     Step::InsertText {
                         block_id,
@@ -2031,10 +2034,7 @@ fn verify_reversible_input_rules(cx: &mut App) {
         let view = cx.new(|cx| {
             let mut view = RichDocumentView::new_with_config(
                 document,
-                gpui_rich::gpui::ViewConfig {
-                    policy,
-                    ..Default::default()
-                },
+                gpui_rich::gpui::view::ViewConfig::default().with_policy(policy),
                 cx,
             );
             view.dispatch_command(
@@ -2053,7 +2053,7 @@ fn verify_reversible_input_rules(cx: &mut App) {
                 document
                     .find_block(id)
                     .unwrap()
-                    .kind
+                    .kind()
                     .inline_content()
                     .unwrap()
                     .clone()
@@ -2067,7 +2067,7 @@ fn verify_reversible_input_rules(cx: &mut App) {
             if bold {
                 assert_eq!(
                     formatted.style_at_caret("é".len()).weight,
-                    Some(gpui_rich::model::FontWeight::BOLD)
+                    Some(gpui_rich::model::style::FontWeight::BOLD)
                 );
             }
             assert_eq!(
@@ -2078,7 +2078,8 @@ fn verify_reversible_input_rules(cx: &mut App) {
             assert_eq!(restored.text, literal);
             assert_eq!(restored.style_at_caret(literal.len()).weight, None);
             assert_eq!(
-                view.query(gpui_rich::model::SelectionState).selection,
+                view.query(gpui_rich::model::query::SelectionState)
+                    .selection,
                 view.document()
                     .doc_pos_for_block(id, literal.len())
                     .map(|pos| DocumentSelection::caret(pos, Affinity::Downstream))
@@ -2093,11 +2094,12 @@ fn verify_reversible_input_rules(cx: &mut App) {
 }
 
 fn verify_range_commits_are_atomic(cx: &mut App) {
-    use gpui_rich::gpui::{
+    use gpui_rich::gpui::completion::{
         CompletionAccept, CompletionItem, CompletionProvider, CompletionQueryContext,
-        CompletionQueryResult, CompletionTrigger, Enter, ToolbarState, ViewConfig, ViewState,
+        CompletionQueryResult, CompletionTrigger,
     };
-    use gpui_rich::model::SelectionState;
+    use gpui_rich::gpui::view::{Enter, ToolbarState, ViewConfig, ViewState};
+    use gpui_rich::model::query::SelectionState;
     use std::cell::Cell;
 
     struct HeadingCompletion([CompletionTrigger; 1]);
@@ -2153,10 +2155,7 @@ fn verify_range_commits_are_atomic(cx: &mut App) {
             cx.new(|cx| {
                 let mut view = RichDocumentView::new_with_config(
                     document,
-                    ViewConfig {
-                        policy: InteractionPolicy::editable(),
-                        ..Default::default()
-                    },
+                    ViewConfig::default().with_policy(InteractionPolicy::editable()),
                     cx,
                 );
                 view.add_middleware(CancelRangeCommit(cancel_for_middleware));
@@ -2190,7 +2189,7 @@ fn verify_range_commits_are_atomic(cx: &mut App) {
     let inline = |view: &RichDocumentView| {
         view.document()
             .find_block(block)
-            .and_then(|block| block.kind.inline_content())
+            .and_then(|block| block.kind().inline_content())
             .expect("text block")
             .text
             .clone()
@@ -2212,7 +2211,7 @@ fn verify_range_commits_are_atomic(cx: &mut App) {
         view.read(cx)
             .document()
             .find_block(block)
-            .and_then(|block| block.kind.heading_data())
+            .and_then(|block| block.kind().heading_data())
             .map(|heading| heading.level),
         Some(1),
     );

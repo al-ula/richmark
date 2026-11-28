@@ -113,7 +113,7 @@ impl TableTarget {
     }
 }
 
-/// Occupancy-aware table grid editing commands dispatched via [`crate::model::RichCommand::Grid`].
+/// Occupancy-aware table grid editing commands dispatched via [`crate::model::command::RichCommand::Grid`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum GridCommand {
     ClearSelection,
@@ -199,7 +199,7 @@ pub enum GridCommand {
         #[serde(default)]
         table_id: Option<BlockId>,
         column: usize,
-        kind: Option<crate::model::PlaceholderKind>,
+        kind: Option<crate::model::components::PlaceholderKind>,
     },
     SelectRows {
         #[serde(default)]
@@ -803,7 +803,7 @@ impl Document {
                 ..
             } = &step
         {
-            let remap = |position: &crate::model::DocPos| {
+            let remap = |position: &crate::model::selection::DocPos| {
                 let mut path = position.path.clone();
                 let leaf = position.leaf_block_id()?;
                 for (row, line) in table.rows.iter().enumerate() {
@@ -814,7 +814,7 @@ impl Document {
                             )) {
                                 *segment = PathSegment::TableCell { table_id, row, col };
                             }
-                            return Some(crate::model::DocPos {
+                            return Some(crate::model::selection::DocPos {
                                 path,
                                 offset: position.offset.min(length),
                             });

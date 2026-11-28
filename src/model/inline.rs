@@ -128,7 +128,7 @@ impl fmt::Display for ImageAssetId {
 ///
 /// Downstream crates implement this trait once per custom inline node kind and pass the
 /// specification type to [`InlineObject::custom`], [`InlineObject::read_data`],
-/// [`crate::model::Step::update_inline_data`], and GPUI renderers.
+/// [`crate::model::transaction::Step::update_inline_data`], and GPUI renderers.
 pub trait InlineSpec: 'static {
     /// Stable persisted kind identifier stored in [`InlineObject::Custom::kind`].
     const KIND: &'static str;
@@ -160,6 +160,7 @@ pub enum ChipKind {
 
 /// Atomic inline object anchored at an [`OBJECT_REPLACEMENT_CHAR`] sentinel inside [`InlineContent`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum InlineObject {
     Image {
         asset_id: ImageAssetId,

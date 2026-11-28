@@ -6,12 +6,16 @@ use crate::gpui::theme::RichTheme;
 use crate::gpui::view::{
     ConfigChange, RichDocumentEvent, RichDocumentView, ThemeSource, ViewConfig, ViewConfigPatch,
 };
-use crate::layout::pt_to_px;
-use crate::model::{
-    BlockId, BlockKind, BlockNode, BlockStyle, CloseInlineEquationEditor, Document, Edges,
-    EquationViewMode, HorizontalLayout, InlineContent, InlineObjectId, InlineStyle,
-    InteractionPolicy, LineHeight, NamedStyle, RichCommand, SetEquationViewMode, StyleId,
-    UpdateEquationBlock, UpdateInlineEquation,
+use crate::layout::geometry::pt_to_px;
+use crate::model::block::{BlockId, BlockKind, BlockNode, Document};
+use crate::model::command::{InteractionPolicy, RichCommand};
+use crate::model::extensions::equation::{
+    CloseInlineEquationEditor, EquationViewMode, SetEquationViewMode, UpdateEquationBlock,
+    UpdateInlineEquation,
+};
+use crate::model::inline::{InlineContent, InlineObjectId};
+use crate::model::style::{
+    BlockStyle, Edges, HorizontalLayout, InlineStyle, LineHeight, NamedStyle, StyleId,
 };
 use gpui_kit::{
     AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,

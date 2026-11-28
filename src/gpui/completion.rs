@@ -13,10 +13,11 @@ use crate::gpui::overlay::{
 };
 use crate::gpui::theme::RichTheme;
 use crate::gpui::view::RichDocumentView;
-use crate::model::{
-    Affinity, BlockId, BlockKind, CommandEffectKind, CommandOutcome, Document, DocumentSelection,
-    InlineObject, RichCommand, SharedStr,
-};
+use crate::model::block::{BlockId, BlockKind, Document};
+use crate::model::command::{CommandEffectKind, CommandOutcome, RichCommand};
+use crate::model::inline::InlineObject;
+use crate::model::selection::{Affinity, DocumentSelection};
+use crate::model::style::SharedStr;
 use gpui_kit::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
@@ -28,9 +29,24 @@ const DEFAULT_VISIBLE_ROWS: usize = 7;
 
 /// Sizing options for the built-in completion menu.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct CompletionMenuConfig {
     pub visible_rows: usize,
     pub width: f32,
+}
+
+impl CompletionMenuConfig {
+    /// Sets the maximum number of visible rows before scrolling.
+    pub const fn with_visible_rows(mut self, visible_rows: usize) -> Self {
+        self.visible_rows = visible_rows;
+        self
+    }
+
+    /// Sets the menu width in logical pixels.
+    pub const fn with_width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
 }
 
 impl Default for CompletionMenuConfig {
@@ -52,6 +68,7 @@ pub struct CompletionSessionId(pub u64);
 
 /// Boundary requirement immediately preceding a prefix trigger (such as `/` or `@`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PrefixBoundary {
     /// Only triggers at the start of a block, after a newline, or after whitespace.
     LineStartOrWhitespace,
@@ -63,6 +80,7 @@ pub enum PrefixBoundary {
 
 /// Trigger rule activating a [`CompletionProvider`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CompletionTrigger {
     /// Fires when the user types `prefix` at `boundary` and tracks the following query text.
     Prefix {
@@ -103,6 +121,7 @@ impl CompletionTrigger {
 
 /// Resolved trigger kind active for the current [`CompletionQueryContext`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CompletionTriggerKind {
     Prefix(SharedStr),
     WordPrefix,
@@ -111,6 +130,7 @@ pub enum CompletionTriggerKind {
 
 /// Block kinds where a [`CompletionProvider`] is eligible to activate.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum CompletionBlockScope {
     /// Eligible in every text-bearing leaf block.
     #[default]
@@ -147,6 +167,7 @@ impl CompletionBlockScope {
 
 /// Policy controlling whether `Tab` and/or `Enter` accept the highlighted completion item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CompletionAcceptKeys {
     /// Only `Tab` accepts; `Enter` dismisses and passes through to the document.
     TabOnly,
@@ -184,12 +205,13 @@ impl CompletionDetail {
 
 /// Action executed when a [`CompletionItem`] is accepted.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum CompletionAccept {
     /// Replaces the active trigger+query range with plain text.
     ReplaceText(String),
     /// Replaces the active trigger+query range with an atomic inline object (such as a `SmartChip`).
     ReplaceWithInlineObject(InlineObject),
-    /// Runs a built-in or typed [`crate::model::ExtensionCommand`], optionally deleting the
+    /// Runs a built-in or typed [`crate::model::command::ExtensionCommand`], optionally deleting the
     /// trigger+query range. A trigger-consuming document command must support transaction
     /// planning (built-in insertion and block formatting actions, or a typed extension edit).
     /// Other commands can run without consuming the trigger.
@@ -340,20 +362,73 @@ impl CompletionItem {
 
 /// Context passed synchronously to [`CompletionProvider::query`].
 pub struct CompletionQueryContext<'doc> {
-    pub session_id: CompletionSessionId,
-    pub query_revision: u64,
-    pub block_id: BlockId,
-    pub block_kind: &'doc BlockKind,
-    pub trigger: CompletionTriggerKind,
-    pub query: &'doc str,
-    pub trigger_start: usize,
-    pub caret_offset: usize,
-    pub document: &'doc Document,
-    pub selection: Option<&'doc DocumentSelection>,
+    pub(crate) session_id: CompletionSessionId,
+    pub(crate) query_revision: u64,
+    pub(crate) block_id: BlockId,
+    pub(crate) block_kind: &'doc BlockKind,
+    pub(crate) trigger: CompletionTriggerKind,
+    pub(crate) query: &'doc str,
+    pub(crate) trigger_start: usize,
+    pub(crate) caret_offset: usize,
+    pub(crate) document: &'doc Document,
+    pub(crate) selection: Option<&'doc DocumentSelection>,
+}
+
+impl<'doc> CompletionQueryContext<'doc> {
+    /// Returns the monotonic identifier for the active completion session.
+    pub const fn session_id(&self) -> CompletionSessionId {
+        self.session_id
+    }
+
+    /// Returns the query revision within the active session.
+    pub const fn query_revision(&self) -> u64 {
+        self.query_revision
+    }
+
+    /// Returns the block where completion was triggered.
+    pub const fn block_id(&self) -> BlockId {
+        self.block_id
+    }
+
+    /// Borrows the triggering block's [`BlockKind`].
+    pub const fn block_kind(&self) -> &'doc BlockKind {
+        self.block_kind
+    }
+
+    /// Borrows the resolved [`CompletionTriggerKind`].
+    pub const fn trigger(&self) -> &CompletionTriggerKind {
+        &self.trigger
+    }
+
+    /// Returns the typed query text following the trigger prefix.
+    pub const fn query(&self) -> &'doc str {
+        self.query
+    }
+
+    /// Returns the UTF-8 byte offset where the trigger started.
+    pub const fn trigger_start(&self) -> usize {
+        self.trigger_start
+    }
+
+    /// Returns the UTF-8 byte offset of the active caret.
+    pub const fn caret_offset(&self) -> usize {
+        self.caret_offset
+    }
+
+    /// Borrows the current [`Document`].
+    pub const fn document(&self) -> &'doc Document {
+        self.document
+    }
+
+    /// Borrows the active [`DocumentSelection`], if any.
+    pub const fn selection(&self) -> Option<&'doc DocumentSelection> {
+        self.selection
+    }
 }
 
 /// Synchronous result returned by [`CompletionProvider::query`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum CompletionQueryResult {
     /// Complete synchronous item list.
     Ready(Vec<CompletionItem>),
@@ -365,10 +440,32 @@ pub enum CompletionQueryResult {
 /// Read-only notification context passed to [`CompletionProvider::on_accept`] after the accepted
 /// command has executed through [`RichDocumentView::dispatch_command`].
 pub struct CompletionAcceptContext<'accept> {
-    pub session_id: CompletionSessionId,
-    pub block_id: BlockId,
-    pub trigger: &'accept CompletionTriggerKind,
-    pub item: &'accept CompletionItem,
+    pub(crate) session_id: CompletionSessionId,
+    pub(crate) block_id: BlockId,
+    pub(crate) trigger: &'accept CompletionTriggerKind,
+    pub(crate) item: &'accept CompletionItem,
+}
+
+impl<'accept> CompletionAcceptContext<'accept> {
+    /// Returns the accepted completion session identifier.
+    pub const fn session_id(&self) -> CompletionSessionId {
+        self.session_id
+    }
+
+    /// Returns the block where completion was accepted.
+    pub const fn block_id(&self) -> BlockId {
+        self.block_id
+    }
+
+    /// Borrows the trigger kind that activated the completion session.
+    pub const fn trigger(&self) -> &'accept CompletionTriggerKind {
+        self.trigger
+    }
+
+    /// Borrows the accepted [`CompletionItem`].
+    pub const fn item(&self) -> &'accept CompletionItem {
+        self.item
+    }
 }
 
 /// Provider supplying caret completion or action menu candidates.
@@ -892,7 +989,7 @@ pub(crate) fn should_accept_on_key(
 
 /// Builds the Layer A [`OverlaySpec`] mounting the active completion menu.
 pub(crate) fn build_completion_overlay_spec(
-    anchor_pos: crate::model::DocPos,
+    anchor_pos: crate::model::selection::DocPos,
     custom_renderer: Option<CompletionMenuRenderer>,
 ) -> OverlaySpec {
     OverlaySpec::new(
@@ -1106,7 +1203,7 @@ fn build_default_completion_menu(
                     .flex()
                     .items_center()
                     .gap(px(pad_sm))
-                    .child(crate::gpui::emoji::render_emoji_element(
+                    .child(crate::gpui::extensions::emoji::render_emoji_element(
                         icon.as_ref(),
                         16.0,
                         &theme.ui.font_family,

@@ -1,10 +1,12 @@
 //! Structural editing glue and policy-gated authoring rules.
 
 use super::*;
-use crate::model::{ListNumbering, OBJECT_REPLACEMENT_CHAR, StructureCommand};
+use crate::model::edit::{ListNumbering, StructureCommand};
+use crate::model::inline::OBJECT_REPLACEMENT_CHAR;
 
 /// Editing feature an input rule requires, in addition to the global input-rule switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum InputRuleFeature {
     Text,
     Lists,
@@ -34,15 +36,45 @@ impl InputRuleFeature {
 
 /// A collapsed text insertion before the newly typed grapheme has been applied.
 pub struct InputRuleContext<'a> {
-    pub document: &'a Document,
-    pub policy: &'a InteractionPolicy,
-    pub block: &'a BlockNode,
-    pub inline: &'a InlineContent,
-    pub caret: &'a DocPos,
-    pub typed: &'a str,
+    pub(crate) document: &'a Document,
+    pub(crate) policy: &'a InteractionPolicy,
+    pub(crate) block: &'a BlockNode,
+    pub(crate) inline: &'a InlineContent,
+    pub(crate) caret: &'a DocPos,
+    pub(crate) typed: &'a str,
 }
 
-impl InputRuleContext<'_> {
+impl<'a> InputRuleContext<'a> {
+    /// Borrows the current [`Document`].
+    pub const fn document(&self) -> &'a Document {
+        self.document
+    }
+
+    /// Borrows the active [`InteractionPolicy`].
+    pub const fn policy(&self) -> &'a InteractionPolicy {
+        self.policy
+    }
+
+    /// Borrows the [`BlockNode`] receiving the typed text.
+    pub const fn block(&self) -> &'a BlockNode {
+        self.block
+    }
+
+    /// Borrows the block's [`InlineContent`] before the incoming grapheme is applied.
+    pub const fn inline(&self) -> &'a InlineContent {
+        self.inline
+    }
+
+    /// Borrows the caret position before the incoming grapheme is applied.
+    pub const fn caret(&self) -> &'a DocPos {
+        self.caret
+    }
+
+    /// Returns the incoming typed grapheme or text slice.
+    pub const fn typed(&self) -> &'a str {
+        self.typed
+    }
+
     /// Text before the caret, excluding the incoming grapheme.
     pub fn prefix(&self) -> &str {
         self.inline

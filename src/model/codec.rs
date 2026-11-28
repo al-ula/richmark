@@ -5,13 +5,13 @@
 //! so encoded text from one codec cannot be passed to another by mistake:
 //!
 //! ```rust
-//! use gpui_rich::model::{Document, DocumentCodec, HtmlCodec, InlineContent, MarkdownCodec};
+//! use gpui_rich::prelude::*;
 //!
 //! let mut doc = Document::new();
 //! doc.add_paragraph(InlineContent::plain("Hello"), Default::default());
 //! let encoded_md = MarkdownCodec.encode(&doc).unwrap();
 //! let roundtrip = MarkdownCodec.decode(&encoded_md).unwrap();
-//! assert_eq!(roundtrip.blocks.len(), 1);
+//! assert_eq!(roundtrip.blocks().len(), 1);
 //!
 //! let encoded_html = HtmlCodec::default().encode(&doc).unwrap();
 //! let _ = HtmlCodec::default().decode(&encoded_html).unwrap();
@@ -19,7 +19,7 @@
 //!
 //! Mixing encoded formats fails at compile time:
 //! ```compile_fail
-//! use gpui_rich::model::{Document, DocumentCodec, HtmlCodec, MarkdownCodec};
+//! use gpui_rich::prelude::*;
 //!
 //! let doc = Document::new();
 //! let encoded_md = MarkdownCodec.encode(&doc).unwrap();
@@ -31,15 +31,15 @@ use crate::model::block::{
     TableBorderStyle, TableCell, TableRow, block_kinds,
 };
 use crate::model::clipboard::ClipboardFragment;
-use crate::model::equation::{
+use crate::model::extensions::equation::{
     EQUATION_BLOCK_KIND, EquationBlockData, EquationBlockSpec, INLINE_EQUATION_KIND,
     InlineEquationData, InlineEquationSpec,
 };
+use crate::model::extensions::mermaid::{MERMAID_KIND, MermaidData, MermaidSpec};
 use crate::model::inline::{
     ChipKind, ImageAssetId, InlineContent, InlineObject, InlineVAlign, OBJECT_REPLACEMENT_CHAR,
     StyleSpan,
 };
-use crate::model::mermaid::{MERMAID_KIND, MermaidData, MermaidSpec};
 use crate::model::payload::CustomPayload;
 use crate::model::source::{
     SourceBlockPresentation, SourceBuffer, SourceInlinePresentation, SourceLinePresentation,
@@ -222,6 +222,7 @@ impl fmt::Display for FileExtension {
 
 /// Structured error returned by [`DocumentCodec`] and [`CodecRegistry`] operations.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CodecError {
     /// Attempted to register a codec with a `format_id` already present in the registry.
     DuplicateFormatId { format_id: FormatId },
@@ -563,7 +564,23 @@ impl CodecRegistry {
     }
 }
 
-/// Built-in JSON [`DocumentCodec`] wrapping [`Document::to_json_pretty`] and [`Document::from_json`].
+/// Current schema version written by [`JsonCodec::encode`].
+pub const JSON_SCHEMA_VERSION: u32 = 1;
+
+#[derive(serde::Serialize)]
+struct VersionedDocumentEnvelopeRef<'doc> {
+    schema_version: u32,
+    document: &'doc Document,
+}
+
+#[derive(serde::Deserialize)]
+struct VersionedDocumentEnvelopeOwned {
+    schema_version: u32,
+    document: Document,
+}
+
+/// Built-in JSON [`DocumentCodec`] writing versioned envelopes (`schema_version`) and decoding
+/// both versioned envelopes and raw [`Document`] JSON.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct JsonCodec;
 
@@ -583,15 +600,38 @@ impl DocumentCodec for JsonCodec {
     }
 
     fn encode(&self, document: &Document) -> Result<EncodedDocument<Self::Format>, CodecError> {
-        let text = document
-            .to_json_pretty()
+        let envelope = VersionedDocumentEnvelopeRef {
+            schema_version: JSON_SCHEMA_VERSION,
+            document,
+        };
+        let text = serde_json::to_string_pretty(&envelope)
             .map_err(|error| CodecError::serialize(self.format_id(), error.to_string()))?;
         Ok(EncodedDocument::from_raw(text))
     }
 
     fn decode(&self, input: &EncodedDocument<Self::Format>) -> Result<Document, CodecError> {
-        Document::from_json(input.as_str())
-            .map_err(|error| CodecError::parse(self.format_id(), error.to_string()))
+        let value: serde_json::Value = serde_json::from_str(input.as_str())
+            .map_err(|error| CodecError::parse(self.format_id(), error.to_string()))?;
+        if value
+            .as_object()
+            .is_some_and(|object| object.contains_key("schema_version"))
+        {
+            let envelope: VersionedDocumentEnvelopeOwned = serde_json::from_value(value)
+                .map_err(|error| CodecError::parse(self.format_id(), error.to_string()))?;
+            if envelope.schema_version == 0 || envelope.schema_version > JSON_SCHEMA_VERSION {
+                return Err(CodecError::parse(
+                    self.format_id(),
+                    format!(
+                        "unsupported JSON document schema_version {} (supported: 1..={JSON_SCHEMA_VERSION})",
+                        envelope.schema_version
+                    ),
+                ));
+            }
+            Ok(envelope.document)
+        } else {
+            serde_json::from_value::<Document>(value)
+                .map_err(|error| CodecError::parse(self.format_id(), error.to_string()))
+        }
     }
 }
 

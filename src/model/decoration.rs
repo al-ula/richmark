@@ -56,7 +56,7 @@ impl BlockByteRange {
 /// current block's UTF-8 text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecorationError {
-    /// The target block does not carry [`crate::model::InlineContent`].
+    /// The target block does not carry [`crate::model::inline::InlineContent`].
     NonTextBlock,
     /// A byte offset exceeded `text.len()`.
     OutOfBounds { offset: usize, len: usize },
@@ -402,7 +402,7 @@ pub struct DecorationContext<'document> {
 }
 
 /// Extensibility Seam 2: computes transient Layer 2, 4, and 5 visual overlays at prepaint time
-/// without mutating [`Document`] or recording Undo [`crate::model::History`].
+/// without mutating [`Document`] or recording Undo [`crate::model::transaction::History`].
 pub trait DecorationProvider {
     /// Emits transient decorations for `context.block` into the checked `writer`.
     fn collect_decorations(

@@ -1,17 +1,19 @@
-//! GPUI implementation of [`crate::layout::TextShaper`] backed by `WindowTextSystem`.
+//! GPUI implementation of [`crate::layout::shaper::TextShaper`] backed by `WindowTextSystem`.
 
 use crate::gpui::extension::{
     BlockCallbackResult, ErasedInlineMeasureContext, ExtensionRegistry, InlineCallbackResult,
 };
-use crate::layout::{
-    GlyphBackend, InlineBoxMetrics, Insets, ShapedGlyph, ShapedGlyphRun, ShapedSegment,
-    ShaperRunSpec, Size, TextShaper, is_valid_custom_insets, is_valid_custom_size, pt_to_px,
+use crate::layout::geometry::{Insets, Size, pt_to_px};
+use crate::layout::shaper::{
+    GlyphBackend, InlineBoxMetrics, ShapedGlyph, ShapedGlyphRun, ShapedSegment, ShaperRunSpec,
+    TextShaper, is_valid_custom_insets, is_valid_custom_size,
 };
-use crate::model::{
-    AnchorId, BlockId, BlockShapeKind, ChipKind, ComponentStore, CustomPayload, DROPDOWN_KIND,
-    InlineObject, InlineObjectId, InlineVAlign, PLACEHOLDER_KIND, ResolvedTextStyle, RgbaColor,
-    VARIABLE_KIND, footnote_reference_id,
-};
+use crate::model::anchors::{AnchorId, footnote_reference_id};
+use crate::model::block::{BlockId, BlockShapeKind};
+use crate::model::components::{ComponentStore, DROPDOWN_KIND, PLACEHOLDER_KIND, VARIABLE_KIND};
+use crate::model::inline::{ChipKind, InlineObject, InlineObjectId, InlineVAlign};
+use crate::model::payload::CustomPayload;
+use crate::model::style::{ResolvedTextStyle, RgbaColor};
 use gpui_kit::{
     Font, FontFallbacks, FontFeatures, FontId, FontStyle, FontWeight as GpuiFontWeight, GlyphId,
     Hsla, Rgba, SharedString, TextRun, Window, px,
@@ -318,7 +320,7 @@ pub fn to_gpui_font(run: &ShaperRunSpec, window: &Window) -> Font {
 }
 
 /// Render-time font resolver allowing host applications to override `(font_family, weight, italic)`
-/// mapping into a GPUI [`Font`] without mutating [`crate::model::Document`].
+/// mapping into a GPUI [`Font`] without mutating [`crate::model::block::Document`].
 ///
 /// Return `Some(font)` to supply a custom GPUI [`Font`], or `None` to fall back to [`to_gpui_font`].
 pub type FontResolver = dyn Fn(&ShaperRunSpec, &Window) -> Option<Font>;

@@ -81,7 +81,7 @@ pub mod block_shape {
 }
 
 /// Error returned by checked node payload reads such as [`BlockKind::read_data`] and
-/// [`crate::model::InlineObject::read_data`].
+/// [`crate::model::inline::InlineObject::read_data`].
 ///
 /// Distinguishes a node having another kind or shape from a node matching the specification
 /// whose payload cannot be decoded into the expected Rust type.
@@ -139,7 +139,7 @@ impl std::error::Error for NodeDataError {}
 ///
 /// # Example
 /// ```rust
-/// use gpui_rich::model::{BlockKind, BlockSpec, InlineContent, block_shape};
+/// use gpui_rich::model::block::{BlockKind, BlockSpec, block_shape};
 /// use serde::{Deserialize, Serialize};
 ///
 /// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -163,7 +163,7 @@ impl std::error::Error for NodeDataError {}
 ///
 /// Passing the wrong shape or payload type fails at compile time:
 /// ```compile_fail
-/// use gpui_rich::model::{BlockKind, BlockSpec, block_shape};
+/// use gpui_rich::model::block::{BlockKind, BlockSpec, block_shape};
 /// use serde::{Deserialize, Serialize};
 ///
 /// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -183,7 +183,7 @@ impl std::error::Error for NodeDataError {}
 /// ```
 ///
 /// ```compile_fail
-/// use gpui_rich::model::{BlockKind, BlockSpec, block_shape};
+/// use gpui_rich::model::block::{BlockKind, BlockSpec, block_shape};
 /// use serde::{Deserialize, Serialize};
 ///
 /// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -230,13 +230,22 @@ pub mod block_kinds {
 
 /// Built-in typed metadata for [`block_kinds::HEADING`] text blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct HeadingData {
     pub level: u8,
     pub collapsed: bool,
 }
 
+impl HeadingData {
+    /// Creates heading metadata for `level` and collapse state.
+    pub const fn new(level: u8, collapsed: bool) -> Self {
+        Self { level, collapsed }
+    }
+}
+
 /// Built-in typed metadata for [`block_kinds::LIST_ITEM`] text blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ListItemData {
     pub list_id: ListId,
     pub kind: ListKind,
@@ -244,10 +253,35 @@ pub struct ListItemData {
     pub checked: Option<bool>,
 }
 
+impl ListItemData {
+    /// Creates list item metadata.
+    pub const fn new(
+        list_id: ListId,
+        kind: ListKind,
+        indent_level: u8,
+        checked: Option<bool>,
+    ) -> Self {
+        Self {
+            list_id,
+            kind,
+            indent_level,
+            checked,
+        }
+    }
+}
+
 /// Built-in typed metadata for [`block_kinds::CODE_BLOCK`] text blocks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CodeBlockData {
     pub language: Option<String>,
+}
+
+impl CodeBlockData {
+    /// Creates code block metadata with an optional language tag.
+    pub fn new(language: Option<String>) -> Self {
+        Self { language }
+    }
 }
 
 /// Stable, monotonically allocated identifier for a [`BlockNode`] or [`TableCell`] within a [`Document`].
@@ -256,6 +290,7 @@ pub struct BlockId(pub u64);
 
 /// Identifies a block list within the document tree (top-level or nested inside a container).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ContainerTarget {
     /// Top-level `Document::blocks`.
     Root,
@@ -974,11 +1009,11 @@ impl BlockKind {
 /// A single node in the [`Document`] block tree with a stable [`BlockId`] and revision `version`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BlockNode {
-    pub id: BlockId,
-    pub version: u64,
-    pub width_mode: BlockWidth,
-    pub kind: BlockKind,
-    pub style: BlockStyle,
+    pub(crate) id: BlockId,
+    pub(crate) version: u64,
+    pub(crate) width_mode: BlockWidth,
+    pub(crate) kind: BlockKind,
+    pub(crate) style: BlockStyle,
 }
 
 impl BlockNode {
@@ -992,9 +1027,58 @@ impl BlockNode {
         }
     }
 
+    /// Returns this block's stable identifier.
+    pub const fn id(&self) -> BlockId {
+        self.id
+    }
+
+    /// Returns this block's monotonic revision counter.
+    pub const fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Returns this block's horizontal width mode.
+    pub const fn width_mode(&self) -> BlockWidth {
+        self.width_mode
+    }
+
+    /// Borrows this block's structural and semantic kind.
+    pub fn kind(&self) -> &BlockKind {
+        &self.kind
+    }
+
+    /// Borrows this block's paragraph-level style.
+    pub fn style(&self) -> &BlockStyle {
+        &self.style
+    }
+
     pub fn with_width_mode(mut self, mode: BlockWidth) -> Self {
         self.width_mode = mode;
         self
+    }
+
+    /// Updates this block's horizontal width mode and increments its revision version.
+    pub fn set_width_mode(&mut self, mode: BlockWidth) {
+        self.width_mode = mode;
+        self.bump_version();
+    }
+
+    /// Replaces this block's paragraph-level style and increments its revision version.
+    pub fn set_style(&mut self, style: BlockStyle) {
+        self.style = style;
+        self.bump_version();
+    }
+
+    /// Returns a mutable reference to this block's style and increments its revision version.
+    pub fn style_mut(&mut self) -> &mut BlockStyle {
+        self.bump_version();
+        &mut self.style
+    }
+
+    /// Returns a mutable reference to this block's kind and increments its revision version.
+    pub fn kind_mut(&mut self) -> &mut BlockKind {
+        self.bump_version();
+        &mut self.kind
     }
 
     pub fn bump_version(&mut self) {
@@ -1012,13 +1096,13 @@ impl BlockNode {
 pub struct Document {
     pub config: DocumentLayoutConfig,
     pub stylesheet: StyleSheet,
-    pub blocks: Vec<BlockNode>,
+    pub(crate) blocks: Vec<BlockNode>,
     #[serde(default)]
-    pub anchors: crate::model::anchors::AnchorStore,
+    pub(crate) anchors: crate::model::anchors::AnchorStore,
     #[serde(default)]
-    pub components: crate::model::components::ComponentStore,
+    pub(crate) components: crate::model::components::ComponentStore,
     #[serde(default)]
-    pub ordered_lists: crate::model::edit::structure::OrderedListState,
+    pub(crate) ordered_lists: crate::model::edit::structure::OrderedListState,
     next_block_id: u64,
 }
 
@@ -1064,13 +1148,45 @@ impl Document {
 
     pub fn push_block(&mut self, block: BlockNode) -> BlockId {
         let id = block.id;
-        self.next_block_id = self.next_block_id.max(id.0 + 1);
+        self.advance_next_block_id_for_node(&block);
         if crate::model::anchors::is_footnote_body(&block) {
             self.blocks.push(block);
         } else {
             self.blocks.insert(self.content_end_index(), block);
         }
         id
+    }
+
+    /// Appends multiple blocks in order while preserving block ID and footnote ordering invariants.
+    pub fn extend_blocks(&mut self, blocks: impl IntoIterator<Item = BlockNode>) {
+        for block in blocks {
+            self.push_block(block);
+        }
+    }
+
+    /// Returns the top-level block list in document order.
+    pub fn blocks(&self) -> &[BlockNode] {
+        &self.blocks
+    }
+
+    /// Borrows this document's durable anchor store (bookmarks and footnote bodies).
+    pub fn anchors(&self) -> &crate::model::anchors::AnchorStore {
+        &self.anchors
+    }
+
+    /// Returns a mutable reference to this document's durable anchor store.
+    pub fn anchors_mut(&mut self) -> &mut crate::model::anchors::AnchorStore {
+        &mut self.anchors
+    }
+
+    /// Borrows this document's component store (dropdowns, variables, building blocks).
+    pub fn components(&self) -> &crate::model::components::ComponentStore {
+        &self.components
+    }
+
+    /// Returns a mutable reference to this document's component store.
+    pub fn components_mut(&mut self) -> &mut crate::model::components::ComponentStore {
+        &mut self.components
     }
 
     pub fn add_paragraph(&mut self, content: InlineContent, style: BlockStyle) -> BlockId {

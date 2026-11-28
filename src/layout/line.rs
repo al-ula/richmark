@@ -6,10 +6,14 @@ use crate::layout::shaper::{
     GlyphBackend, InlineBoxMetrics, ShapedGlyph, ShapedGlyphRun, ShapedSegment, ShaperRunSpec,
     TextShaper,
 };
-use crate::model::{
-    Affinity, BlockId, BlockStyle, DocumentLayoutConfig, InlineContent, InlineObject,
-    InlineObjectId, InlineVAlign, LineHeight, LinkTarget, OBJECT_REPLACEMENT_CHAR,
-    ResolvedTextStyle, RgbaColor, StyleSheet, TextAlign, TextDirection, UnderlineKind,
+use crate::model::block::BlockId;
+use crate::model::inline::{
+    InlineContent, InlineObject, InlineObjectId, InlineVAlign, OBJECT_REPLACEMENT_CHAR,
+};
+use crate::model::selection::Affinity;
+use crate::model::style::{
+    BlockStyle, DocumentLayoutConfig, LineHeight, LinkTarget, ResolvedTextStyle, RgbaColor,
+    StyleSheet, TextAlign, TextDirection, UnderlineKind,
 };
 use smallvec::SmallVec;
 use std::ops::Range;
@@ -1274,7 +1278,7 @@ fn resolve_line_height(spec: LineHeight, natural: f32, zoom: f32) -> f32 {
 
 fn next_tab_stop(
     abs_x: f32,
-    tab_stops: &[crate::model::TabStop],
+    tab_stops: &[crate::model::style::TabStop],
     default_interval_px: f32,
     zoom: f32,
 ) -> f32 {
@@ -1911,7 +1915,7 @@ fn apply_justification<B: GlyphBackend>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::MockShaper;
+    use crate::layout::shaper::MockShaper;
 
     #[test]
     fn slicing_preserves_glyph_order_and_cluster_membership() {
@@ -1932,7 +1936,7 @@ mod tests {
                 })
                 .collect();
             let glyph_orders = std::iter::once(GlyphOrder::of(&glyphs)).collect();
-            let item = ShapedItem::<crate::layout::MockBackend>::Text {
+            let item = ShapedItem::<crate::layout::shaper::MockBackend>::Text {
                 doc_range: 5..10,
                 font_size_px: 12.0,
                 baseline_shift_px: 0.0,

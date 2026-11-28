@@ -903,9 +903,10 @@ fn paint_text_fragment(
                 let target_px = (fragment.font_size_px * window.scale_factor() * 1.15)
                     .round()
                     .max(12.0) as u32;
-                if let Some(image) =
-                    crate::gpui::emoji::rasterize_colrv1_glyph_id(glyph.glyph_id.0, target_px)
-                {
+                if let Some(image) = crate::gpui::extensions::emoji::rasterize_colrv1_glyph_id(
+                    glyph.glyph_id.0,
+                    target_px,
+                ) {
                     let emoji_px = (fragment.font_size_px * 1.15).max(10.0);
                     let top_offset = fragment.ascent.max(fragment.font_size_px * 0.85);
                     let emoji_bounds = Bounds::new(

@@ -1,8 +1,11 @@
 //! Projection of the virtualized canvas into GPUI's AccessKit tree.
 
 use super::{GpuiGlyphBackend, TablePaintCells};
-use crate::layout::{BlockLayout, BlockLayoutKind, LineFragment, Point, Rect, VisibleBlock};
-use crate::model::{BlockId, Document, ListId};
+use crate::layout::block::{BlockLayout, BlockLayoutKind};
+use crate::layout::flow::VisibleBlock;
+use crate::layout::geometry::{Point, Rect};
+use crate::layout::line::LineFragment;
+use crate::model::block::{BlockId, Document, ListId};
 use gpui_kit::{
     A11ySubtreeBuilder, Bounds, Pixels,
     accesskit::{self, Node, NodeId, Role},

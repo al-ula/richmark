@@ -5,28 +5,46 @@ use gpui_kit::{
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px, rgb,
 };
-use gpui_rich::gpui::{
-    BlockRenderContext, BlockRenderer, CanvasDragSource, CompletionAccept, CompletionAcceptKeys,
-    CompletionBlockScope, CompletionDetail, CompletionItem, CompletionProvider,
-    CompletionQueryContext, CompletionQueryResult, CompletionTrigger, ConfigChange,
-    CustomRenderOutput, HoverTarget, InlineRenderContext, InlineRenderer, MemoryAssetProvider,
+use gpui_rich::gpui::asset::MemoryAssetProvider;
+use gpui_rich::gpui::completion::{
+    CompletionAccept, CompletionAcceptKeys, CompletionBlockScope, CompletionDetail, CompletionItem,
+    CompletionProvider, CompletionQueryContext, CompletionQueryResult, CompletionTrigger,
+    fuzzy_match_label, inline_preview_suffix,
+};
+use gpui_rich::gpui::extension::{
+    BlockChromeMeasureContext, BlockRenderContext, BlockRenderer, CustomRenderOutput,
+    InlineMeasureContext, InlineRenderContext, InlineRenderer,
+};
+use gpui_rich::gpui::overlay::{
     OverlayAlign, OverlayAnchor, OverlayDismissPolicy, OverlayId, OverlayPlacement, OverlaySide,
-    OverlaySpec, OverlayZLayer, RichDocumentEvent, RichDocumentView, RichEditor, RichTheme,
-    ThemeSource, ToolbarState, ViewConfig, ViewConfigPatch, ViewState, fuzzy_match_label,
-    inline_preview_suffix,
+    OverlaySpec, OverlayZLayer,
 };
-use gpui_rich::layout::{InlineBoxMetrics, Insets, pt_to_px};
-use gpui_rich::model::{
-    BaselineShift, BlockByteRange, BlockKind, BlockNode, BlockSpec, BlockStyle, BlockWidth,
-    ChipKind, ColumnSpec, DecorationContext, DecorationProvider, DecorationWriter, Document, Edges,
-    EditableSlotLayout, EquationBlockData, EquationBlockSpec, ExportDocument, FontWeight,
-    HorizontalLayout, ImageAssetId, InlineContent, InlineDecorationStyle, InlineEquationData,
-    InlineEquationSpec, InlineObject, InlineSpec, InlineStyle, InlineVAlign, InteractionPolicy,
-    ListId, ListKind, MarkKind, MarkdownCodec, MarkdownSourcePresentation, MermaidData,
-    MermaidSpec, NumberStyle, PaperSpec, RgbaColor, RichCommand, SelectionValue, SourceBuffer,
-    StyleId, TableBlock, TableBorderStyle, TableCell, TableRow, TextAlign, UnderlineKind,
-    block_shape,
+use gpui_rich::gpui::shaper::resolve_font_family;
+use gpui_rich::gpui::view::{CanvasDragSource, HoverTarget, ToolbarState, ViewState};
+use gpui_rich::layout::block::BlockChromeMetrics;
+use gpui_rich::layout::geometry::{Insets, pt_to_px};
+use gpui_rich::layout::shaper::InlineBoxMetrics;
+use gpui_rich::model::block::{
+    BlockSpec, ColumnSpec, EditableSlotLayout, ListId, ListKind, NumberStyle, TableBlock,
+    TableBorderStyle, TableCell, TableRow, block_shape,
 };
+use gpui_rich::model::command::MarkKind;
+use gpui_rich::model::decoration::{
+    BlockByteRange, DecorationContext, DecorationProvider, DecorationWriter, InlineDecorationStyle,
+};
+use gpui_rich::model::extensions::equation::{
+    EquationBlockData, EquationBlockSpec, InlineEquationData, InlineEquationSpec,
+};
+use gpui_rich::model::extensions::mermaid::{MermaidData, MermaidSpec};
+use gpui_rich::model::inline::{ChipKind, ImageAssetId, InlineSpec, InlineVAlign};
+use gpui_rich::model::query::{ExportDocument, SelectionState};
+use gpui_rich::model::selection::SelectionValue;
+use gpui_rich::model::source::{MarkdownSourcePresentation, SourceBuffer};
+use gpui_rich::model::style::{
+    BaselineShift, BlockWidth, Edges, FontWeight, PaperSpec, RgbaColor, SharedStr, StyleId,
+    TextAlign, UnderlineKind,
+};
+use gpui_rich::prelude::*;
 use serde::{Deserialize, Serialize};
 
 struct RustSyntaxDecorationProvider;
@@ -37,13 +55,13 @@ impl DecorationProvider for RustSyntaxDecorationProvider {
         context: &DecorationContext<'_>,
         writer: &mut DecorationWriter<'_>,
     ) {
-        let Some(code) = context.block.kind.code_block_data() else {
+        let Some(code) = context.block.kind().code_block_data() else {
             return;
         };
         let Some(language) = code.language.as_deref() else {
             return;
         };
-        let Some(content) = context.block.kind.inline_content() else {
+        let Some(content) = context.block.kind().inline_content() else {
             return;
         };
         if !language.eq_ignore_ascii_case("rust") {
@@ -114,11 +132,10 @@ impl BlockRenderer for CalloutBlockRenderer {
 
     fn measure_chrome(
         &self,
-        _data: &CalloutData,
-        _max_width: f32,
-        zoom: f32,
+        context: BlockChromeMeasureContext<'_, CalloutData>,
         _window: &Window,
     ) -> Insets {
+        let zoom = context.zoom();
         Insets::new(
             pt_to_px(26.0, zoom),
             pt_to_px(12.0, zoom),
@@ -133,7 +150,8 @@ impl BlockRenderer for CalloutBlockRenderer {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Option<CustomRenderOutput> {
-        let is_dark = context.theme.is_dark();
+        let is_dark = context.theme().is_dark();
+        let zoom = context.zoom();
         let card_bg = if is_dark {
             rgb(0x162235)
         } else {
@@ -154,18 +172,18 @@ impl BlockRenderer for CalloutBlockRenderer {
             .size_full()
             .flex()
             .flex_col()
-            .px(px(pt_to_px(12.0, context.zoom)))
-            .pt(px(pt_to_px(7.0, context.zoom)))
-            .rounded(px(pt_to_px(6.0, context.zoom)))
+            .px(px(pt_to_px(12.0, zoom)))
+            .pt(px(pt_to_px(7.0, zoom)))
+            .rounded(px(pt_to_px(6.0, zoom)))
             .bg(card_bg)
             .border_1()
             .border_color(card_border)
             .child(
                 div()
-                    .text_size(px(pt_to_px(10.0, context.zoom)))
+                    .text_size(px(pt_to_px(10.0, zoom)))
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .text_color(title_color)
-                    .child(context.data.title.clone()),
+                    .child(context.data().title.clone()),
             )
             .into_any_element();
 
@@ -194,10 +212,16 @@ struct StatusBadgeRenderer;
 impl InlineRenderer for StatusBadgeRenderer {
     type Spec = StatusBadgeSpec;
 
-    fn measure(&self, data: &StatusBadgeData, zoom: f32, _window: &Window) -> InlineBoxMetrics {
+    fn measure(
+        &self,
+        context: InlineMeasureContext<'_, StatusBadgeData>,
+        _window: &Window,
+    ) -> InlineBoxMetrics {
+        let zoom = context.zoom();
         let font_px = pt_to_px(9.0, zoom);
         InlineBoxMetrics::new(
-            (data.label.chars().count().max(3) as f32) * font_px * 0.62 + pt_to_px(14.0, zoom),
+            (context.data().label.chars().count().max(3) as f32) * font_px * 0.62
+                + pt_to_px(14.0, zoom),
             pt_to_px(16.0, zoom),
             InlineVAlign::Middle,
         )
@@ -209,7 +233,8 @@ impl InlineRenderer for StatusBadgeRenderer {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Option<CustomRenderOutput> {
-        let is_dark = context.theme.is_dark();
+        let is_dark = context.theme().is_dark();
+        let zoom = context.zoom();
         let badge_bg = if is_dark {
             rgb(0x1b3a28)
         } else {
@@ -231,14 +256,14 @@ impl InlineRenderer for StatusBadgeRenderer {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(pt_to_px(8.0, context.zoom)))
+            .rounded(px(pt_to_px(8.0, zoom)))
             .bg(badge_bg)
             .border_1()
             .border_color(badge_border)
-            .text_size(px(pt_to_px(8.5, context.zoom)))
+            .text_size(px(pt_to_px(8.5, zoom)))
             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
             .text_color(badge_text)
-            .child(context.data.label.clone())
+            .child(context.data().label.clone())
             .into_any_element();
 
         Some(CustomRenderOutput::Element(element))
@@ -483,7 +508,7 @@ impl CompletionProvider for DocsSlashCompletionProvider {
 
         let mut items = Vec::new();
         for entry in entries {
-            if let Some((score, indices)) = fuzzy_match_label(context.query, entry.label) {
+            if let Some((score, indices)) = fuzzy_match_label(context.query(), entry.label) {
                 let mut item = CompletionItem::new(
                     entry.id,
                     entry.label,
@@ -543,7 +568,7 @@ impl CompletionProvider for DocsMentionCompletionProvider {
         ];
         let mut initial = Vec::new();
         for (id, name, subtitle, badge) in local_people {
-            if let Some((score, indices)) = fuzzy_match_label(context.query, name) {
+            if let Some((score, indices)) = fuzzy_match_label(context.query(), name) {
                 initial.push(
                     CompletionItem::new(
                         id,
@@ -561,9 +586,9 @@ impl CompletionProvider for DocsMentionCompletionProvider {
             }
         }
 
-        let query_owned = context.query.to_owned();
-        let session_id = context.session_id;
-        let query_revision = context.query_revision;
+        let query_owned = context.query().to_owned();
+        let session_id = context.session_id();
+        let query_revision = context.query_revision();
         let provider_id = self.id();
         let mut remote_items = initial.clone();
 
@@ -695,13 +720,13 @@ impl CompletionProvider for RustCodeCompletionProvider {
 
         let mut items = Vec::new();
         for (label, subtitle, badge, docs) in symbols {
-            if let Some((score, indices)) = fuzzy_match_label(context.query, label) {
+            if let Some((score, indices)) = fuzzy_match_label(context.query(), label) {
                 let mut item =
                     CompletionItem::new(label, label, CompletionAccept::replace_text(label))
                         .with_subtitle(subtitle)
                         .with_badge(badge)
                         .with_match(score, indices);
-                if let Some(preview) = inline_preview_suffix(context.query, label) {
+                if let Some(preview) = inline_preview_suffix(context.query(), label) {
                     item = item.with_inline_preview(preview);
                 }
                 if let Some(description) = docs {
@@ -722,8 +747,8 @@ fn sync_selection_bubble_overlay(view: &mut RichDocumentView, cx: &mut Context<R
     let overlay_id = OverlayId::new(SELECTION_BUBBLE_OVERLAY_ID);
     let show = view.policy().editing.enabled
         && matches!(
-            &view.query(gpui_rich::model::SelectionState).selection,
-            Some(gpui_rich::model::DocumentSelection::Text { anchor, focus, .. }) if anchor != focus
+            &view.query(SelectionState).selection,
+            Some(DocumentSelection::Text { anchor, focus, .. }) if anchor != focus
         );
     if !show {
         view.remove_overlay(&overlay_id, cx);
@@ -793,10 +818,9 @@ fn sync_selection_bubble_overlay(view: &mut RichDocumentView, cx: &mut Context<R
                 .child(build_btn(
                     "bubble-highlight",
                     "Highlight",
-                    RichCommand::SetInlineStyle(InlineStyle {
-                        background: Some(RgbaColor::rgb(254, 240, 138)),
-                        ..InlineStyle::default()
-                    }),
+                    RichCommand::SetInlineStyle(
+                        InlineStyle::default().with_background(RgbaColor::rgb(254, 240, 138)),
+                    ),
                 ))
                 .into_any_element()
         },
@@ -854,10 +878,11 @@ fn show_block_grip(
             ..OverlayPlacement::default()
         })
         .with_z_layer(OverlayZLayer::Interactive)
-        .with_dismiss_policy(OverlayDismissPolicy {
-            hover_bridge: true,
-            on_document_edit: true,
-            ..OverlayDismissPolicy::default()
+        .with_dismiss_policy({
+            let mut policy = OverlayDismissPolicy::default();
+            policy.hover_bridge = true;
+            policy.on_document_edit = true;
+            policy
         }),
         cx,
     );
@@ -874,16 +899,13 @@ impl DocsViewerApp {
         let assets = MemoryAssetProvider::new();
         let document = build_sample_document(&assets);
         let document_view = cx.new(|cx| {
+            let mut chrome_metrics = BlockChromeMetrics::default();
+            chrome_metrics.code_line_number_gutter_pt = 28.0;
             let mut view = RichDocumentView::new_with_config(
                 document,
-                ViewConfig {
-                    chrome_metrics: gpui_rich::layout::BlockChromeMetrics {
-                        code_line_number_gutter_pt: 28.0,
-                        ..Default::default()
-                    },
-                    emit_hover_events: true,
-                    ..Default::default()
-                },
+                ViewConfig::default()
+                    .with_chrome_metrics(chrome_metrics)
+                    .with_emit_hover_events(true),
                 cx,
             )
             .with_asset_provider(assets)
@@ -973,6 +995,7 @@ impl DocsViewerApp {
                 }
                 RichDocumentEvent::ViewportChanged { .. } => cx.notify(),
                 RichDocumentEvent::CommandExecuted { .. } => {}
+                _ => {}
             },
         );
         Self {
@@ -1143,10 +1166,8 @@ impl Render for DocsViewerApp {
                                     cx,
                                 );
                                 view.configure(
-                                    ViewConfigPatch {
-                                        policy: ConfigChange::Set(editable_policy()),
-                                        ..ViewConfigPatch::default()
-                                    },
+                                    ViewConfigPatch::new()
+                                        .with_policy(ConfigChange::Set(editable_policy())),
                                     cx,
                                 );
                             }
@@ -1353,10 +1374,8 @@ impl Render for DocsViewerApp {
                         this.status_message = SharedString::from("Viewer");
                         this.document_view.update(cx, |view, cx| {
                             view.configure(
-                                ViewConfigPatch {
-                                    policy: ConfigChange::Set(InteractionPolicy::viewer()),
-                                    ..ViewConfigPatch::default()
-                                },
+                                ViewConfigPatch::new()
+                                    .with_policy(ConfigChange::Set(InteractionPolicy::viewer())),
                                 cx,
                             );
                             sync_selection_bubble_overlay(view, cx);
@@ -1378,10 +1397,8 @@ impl Render for DocsViewerApp {
                         this.status_message = SharedString::from("Editable");
                         this.document_view.update(cx, |view, cx| {
                             view.configure(
-                                ViewConfigPatch {
-                                    policy: ConfigChange::Set(editable_policy()),
-                                    ..ViewConfigPatch::default()
-                                },
+                                ViewConfigPatch::new()
+                                    .with_policy(ConfigChange::Set(editable_policy())),
                                 cx,
                             );
                             sync_selection_bubble_overlay(view, cx);
@@ -1403,10 +1420,9 @@ impl Render for DocsViewerApp {
                         this.status_message = SharedString::from("Static Preview");
                         this.document_view.update(cx, |view, cx| {
                             view.configure(
-                                ViewConfigPatch {
-                                    policy: ConfigChange::Set(InteractionPolicy::static_preview()),
-                                    ..ViewConfigPatch::default()
-                                },
+                                ViewConfigPatch::new().with_policy(ConfigChange::Set(
+                                    InteractionPolicy::static_preview(),
+                                )),
                                 cx,
                             );
                             sync_selection_bubble_overlay(view, cx);
@@ -1441,12 +1457,9 @@ impl Render for DocsViewerApp {
                         };
                         this.document_view.update(cx, |view, cx| {
                             view.configure(
-                                ViewConfigPatch {
-                                    theme: ConfigChange::Set(ThemeSource::Explicit(Box::new(
-                                        next_theme,
-                                    ))),
-                                    ..ViewConfigPatch::default()
-                                },
+                                ViewConfigPatch::new().with_theme(ConfigChange::Set(
+                                    ThemeSource::Explicit(Box::new(next_theme)),
+                                )),
                                 cx,
                             );
                         });
@@ -1474,7 +1487,7 @@ impl Render for DocsViewerApp {
             .bg(root_bg)
             .child(toolbar);
 
-        let mut active_font_selection: Option<SelectionValue<gpui_rich::model::SharedStr>> = None;
+        let mut active_font_selection: Option<SelectionValue<SharedStr>> = None;
 
         if policy.editing.enabled {
             let toolbar_state = self.document_view.read(cx).query(ToolbarState);
@@ -1940,7 +1953,7 @@ impl Render for DocsViewerApp {
                         || (value == ".SystemUIFont" && active.eq_ignore_ascii_case("sans-serif"))
                 });
                 let font_value = value.to_owned();
-                let preview_family = gpui_rich::gpui::resolve_font_family(value, window);
+                let preview_family = resolve_font_family(value, window);
                 list = list.child(
                     div()
                         .id(("font-generic", index))
@@ -2883,7 +2896,6 @@ fn build_sample_document(assets: &MemoryAssetProvider) -> Document {
 #[cfg(not(target_family = "wasm"))]
 fn main() {
     use gpui_kit::{Bounds, WindowBounds, WindowOptions, size};
-    use gpui_rich::gpui::register_default_keybindings;
 
     gpui_kit::application().run(|cx: &mut App| {
         gpui_kit::init(cx);

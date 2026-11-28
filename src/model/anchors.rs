@@ -55,11 +55,11 @@ pub const FOOTNOTE_REFERENCE_KIND: &str = "rich.footnote";
 /// Semantic container block kind identifier for end-of-document footnote bodies.
 pub const FOOTNOTE_BODY_KIND: &str = "rich.footnote.body";
 
-pub(crate) fn is_footnote_body(block: &crate::model::BlockNode) -> bool {
-    matches!(&block.kind, crate::model::BlockKind::Container { kind, .. } if kind.as_ref() == FOOTNOTE_BODY_KIND)
+pub(crate) fn is_footnote_body(block: &crate::model::block::BlockNode) -> bool {
+    matches!(&block.kind, crate::model::block::BlockKind::Container { kind, .. } if kind.as_ref() == FOOTNOTE_BODY_KIND)
 }
 
-impl crate::model::Document {
+impl crate::model::block::Document {
     pub fn content_end_index(&self) -> usize {
         if self.anchors.footnotes().next().is_none() {
             return self.blocks.len();
@@ -79,7 +79,7 @@ pub fn footnote_reference(id: AnchorId) -> crate::model::inline::InlineObject {
     )
 }
 
-/// Constructs a footnote body container [`crate::model::BlockKind`] wrapping `children`.
+/// Constructs a footnote body container [`crate::model::block::BlockKind`] wrapping `children`.
 pub fn footnote_body_kind(
     children: Vec<crate::model::block::BlockNode>,
 ) -> crate::model::block::BlockKind {

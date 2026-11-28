@@ -1,4 +1,20 @@
-use gpui_rich::model::*;
+use gpui_rich::model::anchors::*;
+use gpui_rich::model::block::*;
+use gpui_rich::model::clipboard::*;
+use gpui_rich::model::codec::*;
+use gpui_rich::model::command::*;
+use gpui_rich::model::components::*;
+use gpui_rich::model::decoration::*;
+use gpui_rich::model::edit::*;
+use gpui_rich::model::extensions::equation::*;
+use gpui_rich::model::extensions::mermaid::*;
+use gpui_rich::model::inline::*;
+use gpui_rich::model::navigation::*;
+use gpui_rich::model::payload::*;
+use gpui_rich::model::selection::*;
+use gpui_rich::model::style::*;
+use gpui_rich::model::sync::*;
+use gpui_rich::model::transaction::*;
 
 #[test]
 fn inline_utf8_utf16_and_object_sentinels() {
@@ -63,7 +79,7 @@ fn transaction_undo_redo_roundtrip() {
     let text = &doc
         .find_block(p_id)
         .unwrap()
-        .kind
+        .kind()
         .inline_content()
         .unwrap()
         .text;
@@ -76,10 +92,15 @@ fn transaction_undo_redo_roundtrip() {
     let orig_inline = original
         .find_block(p_id)
         .unwrap()
-        .kind
+        .kind()
         .inline_content()
         .unwrap();
-    let cur_inline = doc.find_block(p_id).unwrap().kind.inline_content().unwrap();
+    let cur_inline = doc
+        .find_block(p_id)
+        .unwrap()
+        .kind()
+        .inline_content()
+        .unwrap();
     assert_eq!(orig_inline, cur_inline);
 
     // Redo restores the edits cleanly.
@@ -88,7 +109,7 @@ fn transaction_undo_redo_roundtrip() {
     let cur_spans = &doc
         .find_block(p_id)
         .unwrap()
-        .kind
+        .kind()
         .inline_content()
         .unwrap()
         .spans;
@@ -139,7 +160,7 @@ fn document_layout_and_heading_defaults_are_reversible_metadata() {
     assert!(
         doc.find_block(heading_id)
             .unwrap()
-            .kind
+            .kind()
             .heading_data()
             .unwrap()
             .collapsed
@@ -148,7 +169,7 @@ fn document_layout_and_heading_defaults_are_reversible_metadata() {
     assert!(
         !doc.find_block(heading_id)
             .unwrap()
-            .kind
+            .kind()
             .heading_data()
             .unwrap()
             .collapsed
@@ -270,7 +291,7 @@ fn container_aware_split_merge_and_coalesced_history() {
         BlockStyle::default(),
     );
     let quote_id = doc.add_blockquote(vec![quote_child]);
-    let initial_quote_version = doc.find_block(quote_id).unwrap().version;
+    let initial_quote_version = doc.find_block(quote_id).unwrap().version();
 
     let mut history = History::default();
     let split_pos = doc.doc_pos_for_block(quote_child_id, 6).unwrap();
@@ -287,16 +308,16 @@ fn container_aware_split_merge_and_coalesced_history() {
     history.push_inverse(applied_split.inverse);
 
     // Parent blockquote version must bump so LayoutCache invalidates container layout.
-    assert!(doc.find_block(quote_id).unwrap().version > initial_quote_version);
+    assert!(doc.find_block(quote_id).unwrap().version() > initial_quote_version);
     assert!(applied_split.change_set.dirty_blocks.contains(&quote_id));
 
     let children = doc
         .container_blocks(ContainerTarget::Container(quote_id))
         .unwrap();
     assert_eq!(children.len(), 2);
-    assert_eq!(children[0].kind.inline_content().unwrap().text, "Alpha ");
-    assert_eq!(children[1].kind.inline_content().unwrap().text, "Beta");
-    let second_child_id = children[1].id;
+    assert_eq!(children[0].kind().inline_content().unwrap().text, "Alpha ");
+    assert_eq!(children[1].kind().inline_content().unwrap().text, "Beta");
+    let second_child_id = children[1].id();
 
     // Merge second child back into first child inside the same blockquote.
     let merge_pos = doc.doc_pos_for_block(second_child_id, 0).unwrap();
@@ -320,7 +341,7 @@ fn container_aware_split_merge_and_coalesced_history() {
     assert_eq!(
         doc.find_block(quote_child_id)
             .unwrap()
-            .kind
+            .kind()
             .inline_content()
             .unwrap()
             .text,
@@ -373,7 +394,7 @@ fn container_aware_split_merge_and_coalesced_history() {
     assert_eq!(
         doc.find_block(quote_child_id)
             .unwrap()
-            .kind
+            .kind()
             .inline_content()
             .unwrap()
             .text,
@@ -383,7 +404,7 @@ fn container_aware_split_merge_and_coalesced_history() {
     assert_eq!(
         doc.find_block(quote_child_id)
             .unwrap()
-            .kind
+            .kind()
             .inline_content()
             .unwrap()
             .text,
@@ -393,7 +414,7 @@ fn container_aware_split_merge_and_coalesced_history() {
     assert_eq!(
         doc.find_block(quote_child_id)
             .unwrap()
-            .kind
+            .kind()
             .inline_content()
             .unwrap()
             .text,
@@ -463,7 +484,7 @@ fn mark_toggling_and_rich_html_clipboard_roundtrip() {
     let updated_spans = document
         .find_block(paragraph_id)
         .unwrap()
-        .kind
+        .kind()
         .inline_content()
         .unwrap()
         .mapped_spans_in_range(6..10, |style| {
@@ -477,7 +498,7 @@ fn mark_toggling_and_rich_html_clipboard_roundtrip() {
         !document
             .find_block(paragraph_id)
             .unwrap()
-            .kind
+            .kind()
             .inline_content()
             .unwrap()
             .style_at(7)
@@ -488,7 +509,7 @@ fn mark_toggling_and_rich_html_clipboard_roundtrip() {
         document
             .find_block(paragraph_id)
             .unwrap()
-            .kind
+            .kind()
             .inline_content()
             .unwrap()
             .style_at(7)
@@ -500,7 +521,7 @@ fn mark_toggling_and_rich_html_clipboard_roundtrip() {
     let end_len = document
         .find_block(paragraph_id)
         .unwrap()
-        .kind
+        .kind()
         .inline_content()
         .unwrap()
         .len();
@@ -620,7 +641,7 @@ fn font_family_html_roundtrip_and_named_style_update_undo() {
     }
 
     // Verify UpdateNamedStyle bumps dependent block versions and reverses cleanly on Undo.
-    let initial_version = document.find_block(heading_id).unwrap().version;
+    let initial_version = document.find_block(heading_id).unwrap().version();
     let mut updated_heading = document.stylesheet.get(StyleId::HEADING_1).unwrap().clone();
     updated_heading.text.font_family = Some(std::sync::Arc::from("serif"));
     updated_heading.text.font_size_pt = Some(24.0);
@@ -633,7 +654,7 @@ fn font_family_html_roundtrip_and_named_style_update_undo() {
     history.push_inverse(applied.inverse);
 
     assert!(applied.change_set.dirty_blocks.contains(&heading_id));
-    assert!(document.find_block(heading_id).unwrap().version > initial_version);
+    assert!(document.find_block(heading_id).unwrap().version() > initial_version);
     assert_eq!(
         document
             .stylesheet
@@ -712,7 +733,7 @@ fn table_editing_merge_split_row_col_and_undo_roundtrip() {
     let merged = doc
         .find_block(table_id)
         .unwrap()
-        .kind
+        .kind()
         .table_block()
         .unwrap();
     assert_eq!(merged.rows[0].cells.len(), 1);
@@ -728,7 +749,7 @@ fn table_editing_merge_split_row_col_and_undo_roundtrip() {
     let after_col = doc
         .find_block(table_id)
         .unwrap()
-        .kind
+        .kind()
         .table_block()
         .unwrap();
     assert_eq!(after_col.grid_col_count(), 3);
@@ -744,7 +765,7 @@ fn table_editing_merge_split_row_col_and_undo_roundtrip() {
     let after_split = doc
         .find_block(table_id)
         .unwrap()
-        .kind
+        .kind()
         .table_block()
         .unwrap();
     assert_eq!(after_split.rows[0].cells.len(), 3);
@@ -759,7 +780,7 @@ fn table_editing_merge_split_row_col_and_undo_roundtrip() {
     let after_row = doc
         .find_block(table_id)
         .unwrap()
-        .kind
+        .kind()
         .table_block()
         .unwrap();
     assert_eq!(after_row.rows.len(), 3);
@@ -771,7 +792,7 @@ fn table_editing_merge_split_row_col_and_undo_roundtrip() {
     let restored = doc
         .find_block(table_id)
         .unwrap()
-        .kind
+        .kind()
         .table_block()
         .unwrap();
     assert_eq!(restored.rows.len(), 2);
@@ -810,7 +831,7 @@ fn checklist_toggle_and_inline_image_resize_undo_roundtrip() {
     assert_eq!(
         doc.find_block(task_id)
             .unwrap()
-            .kind
+            .kind()
             .list_item_data()
             .and_then(|item| item.checked),
         Some(true)
@@ -831,7 +852,7 @@ fn checklist_toggle_and_inline_image_resize_undo_roundtrip() {
     assert!(matches!(
         doc.find_block(para_id)
             .unwrap()
-            .kind
+            .kind()
             .inline_content()
             .unwrap()
             .object_by_id(img_id)
@@ -849,7 +870,7 @@ fn checklist_toggle_and_inline_image_resize_undo_roundtrip() {
     assert_eq!(
         doc.find_block(task_id)
             .unwrap()
-            .kind
+            .kind()
             .list_item_data()
             .and_then(|item| item.checked),
         Some(false)
@@ -857,7 +878,7 @@ fn checklist_toggle_and_inline_image_resize_undo_roundtrip() {
     assert!(matches!(
         doc.find_block(para_id)
             .unwrap()
-            .kind
+            .kind()
             .inline_content()
             .unwrap()
             .object_by_id(img_id)
@@ -895,38 +916,38 @@ fn main() {}
     let markdown_id = FormatId::new("markdown");
     let html_id = FormatId::new("html");
     let decoded = registry.decode_as(&markdown_id, source_md).unwrap();
-    assert_eq!(decoded.blocks.len(), 8);
+    assert_eq!(decoded.blocks().len(), 8);
     assert_eq!(
-        decoded.blocks[0].kind.heading_data().map(|h| h.level),
+        decoded.blocks()[0].kind().heading_data().map(|h| h.level),
         Some(1)
     );
     assert!(matches!(
-        decoded.blocks[2].kind.list_item_data(),
+        decoded.blocks()[2].kind().list_item_data(),
         Some(ListItemData {
             kind: ListKind::Checklist,
             checked: Some(true),
             ..
         })
     ));
-    assert!(decoded.blocks[4].kind.is_blockquote());
+    assert!(decoded.blocks()[4].kind().is_blockquote());
     assert_eq!(
-        decoded.blocks[5]
-            .kind
+        decoded.blocks()[5]
+            .kind()
             .code_block_data()
             .and_then(|code| code.language.clone())
             .as_deref(),
         Some("rust")
     );
-    assert!(decoded.blocks[6].kind.is_builtin_table());
-    assert!(decoded.blocks[7].kind.is_horizontal_rule());
+    assert!(decoded.blocks()[6].kind().is_builtin_table());
+    assert!(decoded.blocks()[7].kind().is_horizontal_rule());
 
     let reencoded_md = registry.encode_as(&markdown_id, &decoded).unwrap();
     let reparsed_md = registry.decode_as(&markdown_id, &reencoded_md).unwrap();
-    assert_eq!(reparsed_md.blocks.len(), decoded.blocks.len());
+    assert_eq!(reparsed_md.blocks().len(), decoded.blocks().len());
 
     let html = registry.encode_as(&html_id, &decoded).unwrap();
     let reparsed_html = registry.decode_as(&html_id, &html).unwrap();
-    assert_eq!(reparsed_html.blocks.len(), decoded.blocks.len());
+    assert_eq!(reparsed_html.blocks().len(), decoded.blocks().len());
 }
 
 #[test]
@@ -940,7 +961,7 @@ fn image_sources_round_trip_and_missing_sources_do_not_create_images() {
     let document = registry.decode_as(&markdown, &source).unwrap();
 
     let assert_image_sources = |document: &Document| {
-        let inline = document.blocks[0].kind.inline_content().unwrap();
+        let inline = document.blocks()[0].kind().inline_content().unwrap();
         let sources: Vec<_> = inline
             .objects
             .iter()
@@ -971,7 +992,7 @@ fn image_sources_round_trip_and_missing_sources_do_not_create_images() {
     let without_source = registry
         .decode_as(&html, "<p><img src=\" \" alt=\"No source\"></p>")
         .unwrap();
-    let inline = without_source.blocks[0].kind.inline_content().unwrap();
+    let inline = without_source.blocks()[0].kind().inline_content().unwrap();
     assert_eq!(inline.text, "No source");
     assert!(inline.objects.is_empty());
 }
@@ -1053,14 +1074,14 @@ fn crdt_sync_bridge_converges_out_of_order_edits() {
     assert!(bridge_b.drain_outbox().is_empty());
 
     let texts_a: Vec<&str> = doc_a
-        .blocks
+        .blocks()
         .iter()
-        .filter_map(|block| block.kind.inline_content().map(|c| c.text.as_str()))
+        .filter_map(|block| block.kind().inline_content().map(|c| c.text.as_str()))
         .collect();
     let texts_b: Vec<&str> = doc_b
-        .blocks
+        .blocks()
         .iter()
-        .filter_map(|block| block.kind.inline_content().map(|c| c.text.as_str()))
+        .filter_map(|block| block.kind().inline_content().map(|c| c.text.as_str()))
         .collect();
     assert_eq!(texts_a, texts_b);
     assert_eq!(texts_a.len(), 3);
@@ -1095,7 +1116,7 @@ fn custom_payload_typed_raw_roundtrip_and_custom_container_editing() {
     assert_eq!(
         doc.find_block(container_id)
             .unwrap()
-            .kind
+            .kind()
             .data()
             .downcast_ref::<CalloutMeta>(),
         Some(&meta)
@@ -1105,7 +1126,7 @@ fn custom_payload_typed_raw_roundtrip_and_custom_container_editing() {
     let json = doc.to_json_pretty().unwrap();
     let parsed = Document::from_json(&json).unwrap();
     assert_eq!(doc, parsed);
-    let raw_payload = parsed.find_block(container_id).unwrap().kind.data();
+    let raw_payload = parsed.find_block(container_id).unwrap().kind().data();
     assert!(!raw_payload.is_typed());
     assert_eq!(
         parsed
@@ -1118,18 +1139,18 @@ fn custom_payload_typed_raw_roundtrip_and_custom_container_editing() {
     );
 
     // Splitting a paragraph inside a custom Container updates container children and bumps ancestor version.
-    let before_version = doc.find_block(container_id).unwrap().version;
+    let before_version = doc.find_block(container_id).unwrap().version();
     let split_pos = doc.doc_pos_for_block(child_id, 6).unwrap();
     let split_tx = doc.build_split_block_transaction(&split_pos, None).unwrap();
     let applied = doc.apply(split_tx);
-    assert!(doc.find_block(container_id).unwrap().version > before_version);
+    assert!(doc.find_block(container_id).unwrap().version() > before_version);
     assert!(applied.change_set.dirty_blocks.contains(&container_id));
     let children = doc
         .container_blocks(ContainerTarget::Container(container_id))
         .unwrap();
     assert_eq!(children.len(), 2);
-    assert_eq!(children[0].kind.inline_content().unwrap().text, "First ");
-    assert_eq!(children[1].kind.inline_content().unwrap().text, "Second");
+    assert_eq!(children[0].kind().inline_content().unwrap().text, "First ");
+    assert_eq!(children[1].kind().inline_content().unwrap().text, "Second");
 }
 
 #[test]
@@ -1182,7 +1203,7 @@ fn custom_node_json_fidelity_error_classification_and_fallible_serialization() {
         reparsed
             .find_block(unknown_id)
             .unwrap()
-            .kind
+            .kind()
             .data()
             .to_json()
             .unwrap(),
@@ -1319,8 +1340,8 @@ fn nested_payload_edits_preserve_identity_update_ancestors_reject_stale_and_undo
     );
     let outer_quote_id = doc.add_blockquote(vec![inner_card]);
 
-    let outer_v0 = doc.find_block(outer_quote_id).unwrap().version;
-    let inner_v0 = doc.find_block(inner_card_id).unwrap().version;
+    let outer_v0 = doc.find_block(outer_quote_id).unwrap().version();
+    let inner_v0 = doc.find_block(inner_card_id).unwrap().version();
     let mut history = History::default();
 
     // Payload-only block edit preserves children and block ID, bumps ancestors, is non-structural.
@@ -1334,15 +1355,15 @@ fn nested_payload_edits_preserve_identity_update_ancestors_reject_stale_and_undo
     assert!(!applied.change_set.structure_changed);
     assert!(applied.change_set.dirty_blocks.contains(&inner_card_id));
     assert!(applied.change_set.dirty_blocks.contains(&outer_quote_id));
-    assert!(doc.find_block(inner_card_id).unwrap().version > inner_v0);
-    assert!(doc.find_block(outer_quote_id).unwrap().version > outer_v0);
+    assert!(doc.find_block(inner_card_id).unwrap().version() > inner_v0);
+    assert!(doc.find_block(outer_quote_id).unwrap().version() > outer_v0);
     assert_eq!(
         doc.find_block(inner_card_id)
             .unwrap()
-            .kind
+            .kind()
             .children()
             .unwrap()[0]
-            .id,
+            .id(),
         child_id
     );
     assert_eq!(
@@ -1408,7 +1429,7 @@ fn nested_payload_edits_preserve_identity_update_ancestors_reject_stale_and_undo
     assert_eq!(
         doc.find_block(child_id)
             .unwrap()
-            .kind
+            .kind()
             .inline_content()
             .unwrap()
             .object_by_id(badge_id)
@@ -1434,7 +1455,7 @@ fn nested_payload_edits_preserve_identity_update_ancestors_reject_stale_and_undo
     assert_eq!(
         doc.find_block(child_id)
             .unwrap()
-            .kind
+            .kind()
             .inline_content()
             .unwrap()
             .object_by_id(badge_id)
@@ -1666,7 +1687,7 @@ fn boundary_ergonomics_exit_and_builtin_block_commands_roundtrip() {
             BlockStyle::default(),
         ),
     ]);
-    let bookmark_id = doc.anchors.add_bookmark(
+    let bookmark_id = doc.anchors_mut().add_bookmark(
         "q".to_owned(),
         AnchorPosition {
             block_id: first_quote_child,
@@ -1680,10 +1701,10 @@ fn boundary_ergonomics_exit_and_builtin_block_commands_roundtrip() {
     let exit_tx = doc.build_split_block_transaction(&empty_pos, None).unwrap();
     let applied_exit = doc.apply(exit_tx);
     history.push_inverse(applied_exit.inverse);
-    assert_eq!(doc.blocks.len(), 2);
-    assert_eq!(doc.blocks[0].id, quote_id);
-    assert_eq!(doc.blocks[1].id, second_quote_child);
-    assert!(doc.blocks[1].kind.is_paragraph());
+    assert_eq!(doc.blocks().len(), 2);
+    assert_eq!(doc.blocks()[0].id(), quote_id);
+    assert_eq!(doc.blocks()[1].id(), second_quote_child);
+    assert!(doc.blocks()[1].kind().is_paragraph());
 
     let first_pos = doc.doc_pos_for_block(first_quote_child, 0).unwrap();
     let BoundaryDeleteOutcome::Edit(unwrap_tx) =
@@ -1694,9 +1715,9 @@ fn boundary_ergonomics_exit_and_builtin_block_commands_roundtrip() {
     let applied_unwrap = doc.apply(*unwrap_tx);
     history.push_inverse(applied_unwrap.inverse);
     assert!(doc.find_block(quote_id).is_none());
-    assert_eq!(doc.blocks[0].id, first_quote_child);
+    assert_eq!(doc.blocks()[0].id(), first_quote_child);
     assert_eq!(
-        doc.anchors.bookmark(bookmark_id).unwrap().position,
+        doc.anchors().bookmark(bookmark_id).unwrap().position,
         AnchorPosition {
             block_id: first_quote_child,
             offset: 2,
@@ -1706,7 +1727,7 @@ fn boundary_ergonomics_exit_and_builtin_block_commands_roundtrip() {
     // Undo restores the original 2-child blockquote cleanly.
     history.undo(&mut doc).unwrap();
     history.undo(&mut doc).unwrap();
-    assert_eq!(doc.blocks.len(), 1);
+    assert_eq!(doc.blocks().len(), 1);
     assert_eq!(
         doc.container_blocks(ContainerTarget::Container(quote_id))
             .unwrap()
@@ -1717,7 +1738,7 @@ fn boundary_ergonomics_exit_and_builtin_block_commands_roundtrip() {
     // Footnote bodies are never unwrapped or exited on Enter/Backspace.
     let footnote_para = doc.alloc_block_id();
     let footnote_body = doc.alloc_block_id();
-    let footnote_id = doc.anchors.add_footnote_block(footnote_body);
+    let footnote_id = doc.anchors_mut().add_footnote_block(footnote_body);
     doc.push_block(BlockNode::new(
         footnote_body,
         footnote_body_kind(vec![BlockNode::new(
@@ -1734,7 +1755,7 @@ fn boundary_ergonomics_exit_and_builtin_block_commands_roundtrip() {
     );
     assert!(doc.plan_exit_block(&footnote_pos, None).is_none());
     assert_eq!(
-        doc.anchors.footnote(footnote_id).unwrap().block_id,
+        doc.anchors().footnote(footnote_id).unwrap().block_id,
         footnote_body
     );
 
@@ -1810,7 +1831,7 @@ fn boundary_ergonomics_exit_and_builtin_block_commands_roundtrip() {
         panic!("expected ExitBlock at document end to insert trailing paragraph");
     };
     doc.apply(*insert_after_tx);
-    assert!(doc.blocks.last().unwrap().kind.is_paragraph());
+    assert!(doc.blocks().last().unwrap().kind().is_paragraph());
 
     let BoundaryDeleteOutcome::Edit(convert_empty_code_tx) = doc
         .plan_backward_boundary_delete(&empty_code_pos, None)
@@ -1819,7 +1840,7 @@ fn boundary_ergonomics_exit_and_builtin_block_commands_roundtrip() {
         panic!("expected empty code block to convert to paragraph");
     };
     doc.apply(*convert_empty_code_tx);
-    assert!(doc.find_block(empty_code_id).unwrap().kind.is_paragraph());
+    assert!(doc.find_block(empty_code_id).unwrap().kind().is_paragraph());
 
     // 3. Built-in block commands: ToggleBlockquote, ToggleCodeBlock, SetCodeBlockLanguage,
     // InsertHorizontalRule, InsertTable, and InteractionPolicy gating.
@@ -1837,26 +1858,29 @@ fn boundary_ergonomics_exit_and_builtin_block_commands_roundtrip() {
         .build_toggle_blockquote_transaction(&[p1, p2], sel)
         .unwrap();
     doc.apply(wrap_tx);
-    assert_eq!(doc.blocks.len(), 1);
-    assert_eq!(doc.blocks[0].kind.semantic_kind(), block_kinds::BLOCKQUOTE);
+    assert_eq!(doc.blocks().len(), 1);
+    assert_eq!(
+        doc.blocks()[0].kind().semantic_kind(),
+        block_kinds::BLOCKQUOTE
+    );
 
     let unwrap_tx = doc
         .build_toggle_blockquote_transaction(&[p1, p2], None)
         .unwrap();
     doc.apply(unwrap_tx);
-    assert_eq!(doc.blocks.len(), 2);
-    assert_eq!(doc.blocks[0].id, p1);
-    assert_eq!(doc.blocks[1].id, p2);
+    assert_eq!(doc.blocks().len(), 2);
+    assert_eq!(doc.blocks()[0].id(), p1);
+    assert_eq!(doc.blocks()[1].id(), p2);
 
     let code_tx = doc
         .build_toggle_code_block_transaction(&[p1, p2], None)
         .unwrap();
     doc.apply(code_tx);
-    assert_eq!(doc.blocks.len(), 1);
+    assert_eq!(doc.blocks().len(), 1);
     assert_eq!(
         doc.find_block(p1)
             .unwrap()
-            .kind
+            .kind()
             .inline_content()
             .unwrap()
             .text,
@@ -1870,7 +1894,7 @@ fn boundary_ergonomics_exit_and_builtin_block_commands_roundtrip() {
     assert_eq!(
         doc.find_block(p1)
             .unwrap()
-            .kind
+            .kind()
             .code_block_data()
             .unwrap()
             .language
@@ -1882,34 +1906,43 @@ fn boundary_ergonomics_exit_and_builtin_block_commands_roundtrip() {
         .build_toggle_code_block_transaction(&[p1], None)
         .unwrap();
     doc.apply(uncode_tx);
-    assert_eq!(doc.blocks.len(), 2);
-    assert_eq!(doc.blocks[0].kind.inline_content().unwrap().text, "Line 1");
-    assert_eq!(doc.blocks[1].kind.inline_content().unwrap().text, "Line 2");
+    assert_eq!(doc.blocks().len(), 2);
+    assert_eq!(
+        doc.blocks()[0].kind().inline_content().unwrap().text,
+        "Line 1"
+    );
+    assert_eq!(
+        doc.blocks()[1].kind().inline_content().unwrap().text,
+        "Line 2"
+    );
 
     let split_hr_pos = doc.doc_pos_for_block(p1, 4).unwrap();
     let hr_tx = doc
         .build_insert_horizontal_rule_transaction(&split_hr_pos, None)
         .unwrap();
     doc.apply(hr_tx);
-    assert!(doc.blocks[1].kind.is_horizontal_rule());
-    assert_eq!(doc.blocks[0].kind.inline_content().unwrap().text, "Line");
-    assert_eq!(doc.blocks[2].kind.inline_content().unwrap().text, " 1");
+    assert!(doc.blocks()[1].kind().is_horizontal_rule());
+    assert_eq!(
+        doc.blocks()[0].kind().inline_content().unwrap().text,
+        "Line"
+    );
+    assert_eq!(doc.blocks()[2].kind().inline_content().unwrap().text, " 1");
 
     let table_pos = doc
-        .doc_pos_for_block(doc.blocks.last().unwrap().id, 6)
+        .doc_pos_for_block(doc.blocks().last().unwrap().id(), 6)
         .unwrap();
     let table_tx = doc
         .build_insert_table_transaction(&table_pos, 2, 2, true, None)
         .unwrap();
     doc.apply(table_tx);
     let table_index = doc
-        .blocks
+        .blocks()
         .iter()
-        .position(|block| block.kind.table_block().is_some())
+        .position(|block| block.kind().table_block().is_some())
         .unwrap();
-    let table_id = doc.blocks[table_index].id;
-    let after_table_id = doc.blocks[table_index + 1].id;
-    assert!(doc.blocks[table_index + 1].kind.is_paragraph());
+    let table_id = doc.blocks()[table_index].id();
+    let after_table_id = doc.blocks()[table_index + 1].id();
+    assert!(doc.blocks()[table_index + 1].kind().is_paragraph());
     let after_table_pos = doc.doc_pos_for_block(after_table_id, 0).unwrap();
     let BoundaryDeleteOutcome::MoveSelection(entered_table) = doc
         .plan_backward_boundary_delete(&after_table_pos, None)
@@ -1964,19 +1997,15 @@ fn boundary_ergonomics_exit_and_builtin_block_commands_roundtrip() {
 
 #[test]
 fn mermaid_spec_markdown_roundtrip_and_svg_dimensions() {
-    use gpui_rich::model::{
-        MarkdownCodecConfig, MermaidData, MermaidSpec, parse_svg_intrinsic_size,
-    };
-
     let markdown = "# Architecture\n\n```mermaid\nflowchart LR\n    A[Start] --> B[End]\n```\n\n```rust\nfn main() {}\n```";
     let decoded = MarkdownCodec.decode_raw(markdown).expect("decode markdown");
-    assert_eq!(decoded.blocks.len(), 3);
-    let mermaid = decoded.blocks[1]
-        .kind
+    assert_eq!(decoded.blocks().len(), 3);
+    let mermaid = decoded.blocks()[1]
+        .kind()
         .read_data::<MermaidSpec>()
         .expect("fenced mermaid block must decode into MermaidSpec");
     assert_eq!(mermaid.source, "flowchart LR\n    A[Start] --> B[End]");
-    assert!(decoded.blocks[2].kind.code_block_data().is_some());
+    assert!(decoded.blocks()[2].kind().code_block_data().is_some());
 
     let encoded = MarkdownCodec.encode(&decoded).expect("encode markdown");
     assert!(
@@ -1986,8 +2015,8 @@ fn mermaid_spec_markdown_roundtrip_and_svg_dimensions() {
     );
     let roundtripped = MarkdownCodec.decode(&encoded).expect("re-decode markdown");
     assert_eq!(
-        roundtripped.blocks[1]
-            .kind
+        roundtripped.blocks()[1]
+            .kind()
             .read_data::<MermaidSpec>()
             .expect("roundtripped MermaidSpec")
             .source,
@@ -2003,8 +2032,8 @@ fn mermaid_spec_markdown_roundtrip_and_svg_dimensions() {
         .decode_raw(markdown)
         .expect("decode markdown without mermaid fences");
     assert_eq!(
-        plain_doc.blocks[1]
-            .kind
+        plain_doc.blocks()[1]
+            .kind()
             .code_block_data()
             .and_then(|code| code.language.clone())
             .as_deref(),
@@ -2020,8 +2049,8 @@ fn mermaid_spec_markdown_roundtrip_and_svg_dimensions() {
     );
     let json = JsonCodec.encode(&doc).expect("encode json");
     let json_doc = JsonCodec.decode(&json).expect("decode json");
-    let restored = json_doc.blocks[0]
-        .kind
+    let restored = json_doc.blocks()[0]
+        .kind()
         .read_data::<MermaidSpec>()
         .expect("restored MermaidSpec");
     assert_eq!(restored.caption.as_deref(), Some("Ping flow"));
@@ -2134,18 +2163,16 @@ fn mermaid_spec_markdown_roundtrip_and_svg_dimensions() {
 
 #[test]
 fn markdown_codec_roundtrips_equations_and_preserves_currency() {
-    use gpui_rich::model::{
-        DocumentCodec, EncodedDocument, EquationBlockData, EquationBlockSpec, InlineEquationData,
-        InlineEquationSpec, MarkdownCodec, MarkdownCodecConfig, MarkdownFormat,
-    };
-
     let markdown = "Euler's identity $e^{i\\pi} + 1 = 0$ costs $5 and $10.\n\n$$\n\\int_0^1 x^2\\,dx = \\frac{1}{3}\n$$\n\n```math\n\\sum_{k=1}^n k\n```";
     let decoded = MarkdownCodec
         .decode(&EncodedDocument::<MarkdownFormat>::from_raw(markdown))
         .expect("decode markdown with math");
-    assert_eq!(decoded.blocks.len(), 3);
+    assert_eq!(decoded.blocks().len(), 3);
 
-    let first_inline = decoded.blocks[0].kind.inline_content().expect("paragraph");
+    let first_inline = decoded.blocks()[0]
+        .kind()
+        .inline_content()
+        .expect("paragraph");
     assert_eq!(first_inline.objects.len(), 1);
     let inline_data = first_inline.objects[0]
         .object
@@ -2154,32 +2181,32 @@ fn markdown_codec_roundtrips_equations_and_preserves_currency() {
     assert_eq!(inline_data.source, r"e^{i\pi} + 1 = 0");
     assert!(first_inline.text.contains("costs $5 and $10."));
 
-    let display_data = decoded.blocks[1]
-        .kind
+    let display_data = decoded.blocks()[1]
+        .kind()
         .read_data::<EquationBlockSpec>()
         .expect("display equation block");
     assert_eq!(display_data.source, r"\int_0^1 x^2\,dx = \frac{1}{3}");
 
-    let fenced_math = decoded.blocks[2]
-        .kind
+    let fenced_math = decoded.blocks()[2]
+        .kind()
         .read_data::<EquationBlockSpec>()
         .expect("fenced math block");
     assert_eq!(fenced_math.source, r"\sum_{k=1}^n k");
 
     let encoded = MarkdownCodec.encode(&decoded).expect("encode markdown");
     let redecoded = MarkdownCodec.decode(&encoded).expect("redecode markdown");
-    assert_eq!(redecoded.blocks.len(), 3);
+    assert_eq!(redecoded.blocks().len(), 3);
     assert_eq!(
-        redecoded.blocks[1]
-            .kind
+        redecoded.blocks()[1]
+            .kind()
             .read_data::<EquationBlockSpec>()
             .expect("roundtripped display block")
             .source,
         r"\int_0^1 x^2\,dx = \frac{1}{3}"
     );
     assert_eq!(
-        redecoded.blocks[0]
-            .kind
+        redecoded.blocks()[0]
+            .kind()
             .inline_content()
             .expect("roundtripped para")
             .objects[0]
@@ -2201,8 +2228,8 @@ fn markdown_codec_roundtrips_equations_and_preserves_currency() {
         ))
         .expect("decode without math");
     assert!(
-        plain.blocks[0]
-            .kind
+        plain.blocks()[0]
+            .kind()
             .inline_content()
             .unwrap()
             .objects
@@ -2274,8 +2301,6 @@ fn builtin_ratex_backend_renders_resvg_safe_svg_and_metrics() {
 
 #[test]
 fn paragraph_navigation_targets_only_paragraph_blocks() {
-    use gpui_rich::model::{NavigationTarget, navigate_target};
-
     let mut document = Document::new();
     let heading_1 = document.add_heading(1, InlineContent::plain("Title"));
     let para_1 = document.add_paragraph(InlineContent::plain("First"), BlockStyle::default());
@@ -2383,7 +2408,6 @@ fn paragraph_navigation_targets_only_paragraph_blocks() {
 
 #[test]
 fn history_savepoint_tracks_clean_and_dirty_across_undo_redo_coalescing_and_branching() {
-    use gpui_rich::model::HistoryInstant;
     use std::time::Duration;
 
     let mut document = Document::new();
@@ -2462,18 +2486,17 @@ fn history_savepoint_tracks_clean_and_dirty_across_undo_redo_coalescing_and_bran
 
 #[test]
 fn table_grid_properties_duplication_targeting_and_selection_invariants() {
-    use gpui_rich::model::{CellVAlign, GridCommand, PlaceholderKind, RgbaColor, TableTarget};
     use std::collections::HashSet;
 
     let mut document = Document::new();
     let outside_para =
         document.add_paragraph(InlineContent::plain("Outside"), BlockStyle::default());
-    let mut table_blocks = ClipboardFragment::from_html(
+    let table_blocks = ClipboardFragment::from_html(
         "<table><tr><td>A1</td><td>B1</td></tr><tr><td>A2</td><td>B2</td></tr></table>",
     )
     .to_block_nodes(&mut document);
-    let table_id = table_blocks[0].id;
-    document.blocks.append(&mut table_blocks);
+    let table_id = table_blocks[0].id();
+    document.extend_blocks(table_blocks);
 
     let outside_selection = DocumentSelection::caret(
         document.doc_pos_for_block(outside_para, 3).unwrap(),
@@ -2498,7 +2521,7 @@ fn table_grid_properties_duplication_targeting_and_selection_invariants() {
         document
             .find_block(table_id)
             .unwrap()
-            .kind
+            .kind()
             .table_block()
             .unwrap()
             .rows[0]
@@ -2553,7 +2576,7 @@ fn table_grid_properties_duplication_targeting_and_selection_invariants() {
         let table = document
             .find_block(table_id)
             .unwrap()
-            .kind
+            .kind()
             .table_block()
             .unwrap();
         assert_eq!(table.grid_col_count(), 3);
@@ -2579,7 +2602,7 @@ fn table_grid_properties_duplication_targeting_and_selection_invariants() {
         let table = document
             .find_block(table_id)
             .unwrap()
-            .kind
+            .kind()
             .table_block()
             .unwrap();
         assert_eq!(table.rows.len(), 3);
@@ -2588,7 +2611,7 @@ fn table_grid_properties_duplication_targeting_and_selection_invariants() {
             for cell in &row.cells {
                 assert!(seen_ids.insert(cell.id), "duplicate TableCell BlockId");
                 for block in &cell.blocks {
-                    assert!(seen_ids.insert(block.id), "duplicate cell inner BlockId");
+                    assert!(seen_ids.insert(block.id()), "duplicate cell inner BlockId");
                 }
             }
         }
@@ -2656,7 +2679,7 @@ fn table_grid_properties_duplication_targeting_and_selection_invariants() {
     let table = document
         .find_block(table_id)
         .unwrap()
-        .kind
+        .kind()
         .table_block()
         .unwrap();
     assert_eq!((table.rows.len(), table.grid_col_count()), (2, 2));

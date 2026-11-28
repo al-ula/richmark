@@ -1,15 +1,18 @@
 //! Layer A: unified anchored overlay system for caret menus, selection bubble toolbars,
 //! hover previews, and inline-object popovers.
 //!
-//! Overlays resolve their anchor geometry inside [`crate::gpui::RichDocumentElement`]'s prepaint
+//! Overlays resolve their anchor geometry inside [`crate::gpui::element::RichDocumentElement`]'s prepaint
 //! pass for zero-lag scroll and zoom tracking, measure their intrinsic size via GPUI layout,
 //! auto-flip and clamp to bounds, and paint in GPUI's deferred draw pass outside the document
 //! viewport clip mask.
 
 use crate::gpui::theme::RichTheme;
 use crate::gpui::view::RichDocumentView;
-use crate::layout::{Point, Rect, Size};
-use crate::model::{Affinity, BlockId, DocPos, InlineObjectId, SharedStr};
+use crate::layout::geometry::{Point, Rect, Size};
+use crate::model::block::BlockId;
+use crate::model::inline::InlineObjectId;
+use crate::model::selection::{Affinity, DocPos};
+use crate::model::style::SharedStr;
 use gpui_kit::{AnyElement, App, Bounds, Context, Entity, Pixels, Window};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -53,6 +56,7 @@ impl From<String> for OverlayId {
 
 /// Stacking layer for anchored overlays painted above the document canvas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum OverlayZLayer {
     /// Passive popovers, hover cards, link previews, and inline smart-chip popovers.
     Passive,
@@ -75,6 +79,7 @@ impl OverlayZLayer {
 
 /// Document geometry target that an anchored overlay tracks each frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OverlayAnchor {
     /// Tracks the active caret (or selection focus edge).
     Caret,
@@ -103,6 +108,7 @@ pub enum OverlayAnchor {
 
 /// Preferred side relative to the anchor rectangle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OverlaySide {
     Below,
     Above,
@@ -112,6 +118,7 @@ pub enum OverlaySide {
 
 /// Alignment on the axis parallel to the anchor edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OverlayAlign {
     Start,
     Center,
@@ -120,6 +127,7 @@ pub enum OverlayAlign {
 
 /// Behavior when an overlay's anchor scrolls outside the visible document viewport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OverlayOffscreenBehavior {
     /// Hide while offscreen and reappear automatically when scrolled back into view.
     Hide,
@@ -193,6 +201,7 @@ impl OverlayPlacement {
 
 /// Lifecycle hooks describing which user interactions automatically dismiss an overlay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct OverlayDismissPolicy {
     pub on_outside_click: bool,
     pub on_blur: bool,

@@ -1,4 +1,4 @@
-//! Structural and table-grid editing operations over [`crate::model::Document`].
+//! Structural and table-grid editing operations over [`crate::model::block::Document`].
 
 pub mod structure;
 pub mod table;

@@ -2,13 +2,14 @@
 //! [`ModelQuery`] types and view/layout-level [`ViewQuery`] snapshots.
 
 use super::*;
-use crate::model::{
+use crate::model::navigation::SearchState;
+use crate::model::query::{
     ActiveTableContext, ExtensionQuery, FormattingSnapshot, FormattingState, ModelQuery,
-    ModelQueryContext, QueryError, SearchState,
+    ModelQueryContext, QueryError,
 };
 use serde::{Deserialize, Serialize};
 
-pub use crate::layout::{HitTarget, HitTargetKind, HoverTarget, TableBoundaryKind};
+pub use crate::layout::flow::{HitTarget, HitTargetKind, HoverTarget, TableBoundaryKind};
 /// Read-only query evaluated against [`RichDocumentView`] via [`RichDocumentView::query`].
 ///
 /// Every pure-model [`ModelQuery`] automatically implements [`ViewQuery`] and receives the view's
@@ -47,6 +48,7 @@ impl<Q: ModelQuery> ViewQuery for Q {
 
 /// Combined formatting, table, history, and policy snapshot for host toolbars.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolbarSnapshot {
     pub formatting: FormattingSnapshot,
     pub table: Option<ActiveTableContext>,
@@ -83,6 +85,7 @@ impl ViewQuery for ToolbarState {
 
 /// Snapshot of view-level viewport, scroll, zoom, layout, and policy state.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ViewSnapshot {
     pub zoom: f32,
     pub horizontal_layout: HorizontalLayout,

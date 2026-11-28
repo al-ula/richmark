@@ -1,10 +1,10 @@
 //! Source-backed editing integration on [`RichDocumentView`].
 
 use super::*;
-use crate::model::{
+use crate::model::inline::StyleSpan;
+use crate::model::source::{
     SourceBias, SourceBuffer, SourceChangeSet, SourceEdit, SourceEditError,
     SourceInlinePresentation, SourceLinePresentation, SourcePresentation, SourceRichPresentation,
-    StyleSpan,
 };
 
 #[derive(Clone, Copy)]
@@ -370,8 +370,8 @@ impl RichDocumentView {
     pub(super) fn map_source_canvas_hit(
         &self,
         canvas_y: f32,
-        hit: Option<crate::layout::CanvasHitResult>,
-    ) -> Option<crate::layout::CanvasHitResult> {
+        hit: Option<crate::layout::flow::CanvasHitResult>,
+    ) -> Option<crate::layout::flow::CanvasHitResult> {
         let Some(source) = self
             .source
             .as_ref()
@@ -397,10 +397,10 @@ impl RichDocumentView {
         {
             return hit;
         }
-        Some(crate::layout::CanvasHitResult {
+        Some(crate::layout::flow::CanvasHitResult {
             pos: DocPos::top_level(self.document.blocks[index].id, 0),
             affinity: Affinity::Downstream,
-            hit: crate::layout::HitResult {
+            hit: crate::layout::line::HitResult {
                 offset: 0,
                 affinity: Affinity::Downstream,
                 inline_object: None,

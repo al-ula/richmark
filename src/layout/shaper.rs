@@ -2,10 +2,10 @@
 //! [`MockShaper`] for pure-Rust tests.
 
 use crate::layout::geometry::{Insets, Size, pt_to_px};
-use crate::model::{
-    BlockId, BlockShapeKind, CustomPayload, FontWeight, InlineObject, InlineObjectId, InlineVAlign,
-    ResolvedTextStyle, RgbaColor, SharedStr, UnderlineKind,
-};
+use crate::model::block::{BlockId, BlockShapeKind};
+use crate::model::inline::{InlineObject, InlineObjectId, InlineVAlign};
+use crate::model::payload::CustomPayload;
+use crate::model::style::{FontWeight, ResolvedTextStyle, RgbaColor, SharedStr, UnderlineKind};
 use std::fmt::Debug;
 use std::hash::Hash;
 
@@ -213,7 +213,7 @@ pub trait TextShaper {
 
     fn set_footnote_numbers(
         &mut self,
-        _numbers: &std::sync::Arc<std::collections::HashMap<crate::model::AnchorId, u32>>,
+        _numbers: &std::sync::Arc<std::collections::HashMap<crate::model::anchors::AnchorId, u32>>,
     ) {
     }
 

@@ -27,6 +27,7 @@ pub type HistoryInstant = web_time::Instant;
 
 /// Atomic, reversible document mutation step.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Step {
     InsertText {
         block_id: BlockId,
