@@ -31,6 +31,16 @@ impl<Q: ModelQuery> ViewQuery for Q {
         let formatter = clipboard::ComponentClipboardFormatter::new(view);
         let context = ModelQueryContext::new(&view.document, view.selection.as_ref())
             .with_clipboard_formatter(&formatter);
+        if let Some(source) = view.source_buffer() {
+            let selection_text = || {
+                let range = view.source_selection()?;
+                if range.is_empty() {
+                    return None;
+                }
+                source.text().get(range)
+            };
+            return self.execute(&context.with_exact_selection_text(&selection_text));
+        }
         self.execute(&context)
     }
 }
@@ -56,13 +66,16 @@ impl ViewQuery for ToolbarState {
     type Output = ToolbarSnapshot;
 
     fn execute(self, view: &RichDocumentView) -> Self::Output {
+        let (undo_len, redo_len) = view
+            .source_history_lengths()
+            .unwrap_or_else(|| (view.history.undo_len(), view.history.redo_len()));
         ToolbarSnapshot {
             formatting: view.query(FormattingState),
             table: view.active_table_context(),
-            can_undo: view.history.can_undo(),
-            can_redo: view.history.can_redo(),
-            undo_len: view.history.undo_len(),
-            redo_len: view.history.redo_len(),
+            can_undo: undo_len != 0,
+            can_redo: redo_len != 0,
+            undo_len,
+            redo_len,
             policy: view.policy(),
         }
     }
@@ -300,20 +313,19 @@ impl ViewQuery for ExtensionDiagnostics {
     }
 }
 
-/// Query checking whether a user-initiated [`RichCommand`] passes registry resolution and
-/// [`InteractionPolicy`] checks without dispatching it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CanExecute(pub RichCommand);
+/// Query checking whether a borrowed user-initiated command passes registry and policy checks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CommandAllowed<'a>(pub &'a RichCommand);
 
-impl ViewQuery for CanExecute {
-    const ID: &'static str = "rich.query.can_execute";
+impl ViewQuery for CommandAllowed<'_> {
+    const ID: &'static str = "rich.query.command_allowed";
     type Output = bool;
 
     fn execute(self, view: &RichDocumentView) -> Self::Output {
-        match view.extensions.resolve_command(&self.0) {
+        match view.extensions.resolve_command(self.0) {
             CommandResolution::BuiltIn | CommandResolution::RegisteredExtension => view
                 .policy
-                .check_command(&self.0, CommandSource::User)
+                .check_command(self.0, CommandSource::User)
                 .is_none(),
             CommandResolution::UnregisteredExtension | CommandResolution::MismatchedExtension => {
                 false
@@ -322,12 +334,27 @@ impl ViewQuery for CanExecute {
     }
 }
 
-impl RichDocumentView {
-    /// Executes a built-in [`ViewQuery`] or pure-model [`ModelQuery`] against this view.
-    pub fn query<Q: ViewQuery>(&self, query: Q) -> Q::Output {
-        query.execute(self)
-    }
+/// Executes a registered typed extension query through the unified view query API.
+#[derive(Clone, Copy, Debug)]
+pub struct ExtensionRequest<'a, Q: ExtensionQuery>(pub &'a Q);
 
+impl<Q: ExtensionQuery> ViewQuery for ExtensionRequest<'_, Q> {
+    const ID: &'static str = Q::ID;
+    type Output = Result<Q::Output, QueryError>;
+
+    fn execute(self, view: &RichDocumentView) -> Self::Output {
+        let context = QueryContext::new(
+            &view.document,
+            view.selection.as_ref(),
+            view.policy,
+            view.search_state(),
+            view.active_table_context(),
+        );
+        view.extensions.execute_extension_query(self.0, &context)
+    }
+}
+
+impl RichDocumentView {
     /// Registers a typed read-only [`ExtensionQuery`] handler on this view.
     pub fn register_query<Q: ExtensionQuery>(
         &mut self,
@@ -340,16 +367,11 @@ impl RichDocumentView {
     pub fn unregister_query<Q: ExtensionQuery>(&mut self) -> bool {
         self.extensions.unregister_query::<Q>()
     }
+}
 
-    /// Executes a registered typed [`ExtensionQuery`] against this view.
-    pub fn query_extension<Q: ExtensionQuery>(&self, query: &Q) -> Result<Q::Output, QueryError> {
-        let context = QueryContext::new(
-            &self.document,
-            self.selection.as_ref(),
-            self.policy,
-            self.search_state(),
-            self.active_table_context(),
-        );
-        self.extensions.execute_extension_query(query, &context)
+impl RichDocumentView {
+    /// Executes a built-in [`ViewQuery`] or pure-model [`ModelQuery`] against this view.
+    pub fn query<Q: ViewQuery>(&self, query: Q) -> Q::Output {
+        query.execute(self)
     }
 }

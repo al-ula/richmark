@@ -1096,7 +1096,7 @@ impl ExtensionRegistry {
             key,
             RegisteredCommand {
                 type_id: TypeId::of::<C>(),
-                effect: CommandEffectKind::ReadOnly,
+                effect: CommandEffectKind::NonDocument,
                 handler: RegisteredCommandHandler::Read(erased),
             },
         );

@@ -2,7 +2,7 @@
 //! policy gating, theming, host events, keyboard navigation, IME input, and core editing.
 
 use crate::gpui::asset::{AssetProvider, LoadedAsset, decode_bundled_image, decode_image_asset};
-use crate::gpui::completion::CompletionManager;
+use crate::gpui::completion::{CompletionManager, CompletionMenuConfig, CompletionMenuRenderer};
 use crate::gpui::element::{RichDocumentElement, TablePaintCache};
 use crate::gpui::extension::{
     BlockRenderer, CommandExecutionResult, EditCommandContext, ExtensionDiagnostic,
@@ -22,14 +22,13 @@ use crate::model::{
     Affinity, BlockId, BlockKind, BlockNode, BlockSpec, BlockStyle, BoundaryDeleteOutcome,
     ChangeSet, ChipKind, ClipboardBlock, ClipboardFragment, CodecError, ColumnSpec,
     CommandDecision, CommandEffectKind, CommandMiddleware, CommandOutcome, CommandResolution,
-    CommandSource, CrdtSyncBridge, DecorationProvider, DocPos, Document, DocumentCodec,
-    DocumentSelection, DynamicDocumentCodec, Edges, Edit, EncodedDocument, ExtensionCommand,
-    ExtensionInvocation, History, HistoryMergeGroup, HorizontalLayout, ImageAssetId,
-    ImageAssetSource, InlineContent, InlineObject, InlineObjectId, InlineSpec, InlineStyle,
-    InteractionPolicy, LinkTarget, ListKind, MarkKind, MiddlewareContext, MoveDirection, MoveUnit,
-    NamedStyle, NumberStyle, OBJECT_REPLACEMENT_UTF8_LEN, PathSegment, ReadOnly, ResolvedCommand,
-    ResolvedTextStyle, RgbaColor, RichCommand, SelectionValue, SharedStr, Step, StyleId,
-    StyleSheet, SyncDelta, TextAlign, Transaction, block_kinds,
+    CommandSource, CrdtSyncBridge, DecorationProvider, DocPos, Document, DocumentSelection,
+    DynamicDocumentCodec, Edges, Edit, ExtensionCommand, ExtensionInvocation, History,
+    HistoryMergeGroup, HorizontalLayout, ImageAssetId, ImageAssetSource, InlineContent,
+    InlineObject, InlineObjectId, InlineSpec, InlineStyle, InteractionPolicy, LinkTarget, ListKind,
+    MarkKind, MiddlewareContext, MoveDirection, MoveUnit, NamedStyle, NumberStyle,
+    OBJECT_REPLACEMENT_UTF8_LEN, PathSegment, ReadOnly, ResolvedCommand, RgbaColor, RichCommand,
+    Step, StyleId, StyleSheet, SyncDelta, TextAlign, Transaction,
 };
 use gpui_kit::{
     AnyElement, App, Bounds, ClipboardItem, Context, Element, ElementId, Entity,
@@ -79,8 +78,90 @@ const MAX_LIST_INDENT_LEVEL: u8 = 6;
 const CLIPBOARD_HTML_METADATA_KEY: &str = "gpui_rich_html";
 const CLIPBOARD_FRAGMENT_METADATA_KEY: &str = "gpui_rich_fragment_v1";
 
+/// Theme resolution policy used when a view is initialized or configured.
+#[derive(Clone)]
+pub enum ThemeSource {
+    Explicit(Box<RichTheme>),
+    FollowApp,
+}
+
+/// Initial host-facing configuration for a rich document view.
+#[derive(Clone)]
+pub struct ViewConfig {
+    pub policy: InteractionPolicy,
+    pub theme: ThemeSource,
+    pub style_override: Option<StyleSheet>,
+    pub chrome_metrics: BlockChromeMetrics,
+    pub completion: CompletionMenuConfig,
+    pub completion_renderer: Option<CompletionMenuRenderer>,
+    pub emit_hover_events: bool,
+    pub open_external_links: bool,
+}
+
+impl Default for ViewConfig {
+    fn default() -> Self {
+        Self {
+            policy: InteractionPolicy::viewer(),
+            theme: ThemeSource::Explicit(Box::default()),
+            style_override: None,
+            chrome_metrics: BlockChromeMetrics::default(),
+            completion: CompletionMenuConfig::default(),
+            completion_renderer: None,
+            emit_hover_events: false,
+            open_external_links: true,
+        }
+    }
+}
+
+/// A field operation in a [`ViewConfigPatch`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum ConfigChange<T> {
+    #[default]
+    Keep,
+    Set(T),
+    Clear,
+}
+
+impl<T> ConfigChange<T> {
+    fn resolve(self, default: impl FnOnce() -> T) -> Option<T> {
+        match self {
+            Self::Keep => None,
+            Self::Set(value) => Some(value),
+            Self::Clear => Some(default()),
+        }
+    }
+
+    fn optional(self) -> Option<Option<T>> {
+        match self {
+            Self::Keep => None,
+            Self::Set(value) => Some(Some(value)),
+            Self::Clear => Some(None),
+        }
+    }
+}
+
+/// Partial update to host-facing view configuration. `Clear` restores that setting's default.
+#[derive(Clone, Default)]
+pub struct ViewConfigPatch {
+    pub policy: ConfigChange<InteractionPolicy>,
+    pub theme: ConfigChange<ThemeSource>,
+    pub style_override: ConfigChange<StyleSheet>,
+    pub chrome_metrics: ConfigChange<BlockChromeMetrics>,
+    pub completion: ConfigChange<CompletionMenuConfig>,
+    pub completion_renderer: ConfigChange<CompletionMenuRenderer>,
+    pub emit_hover_events: ConfigChange<bool>,
+    pub open_external_links: ConfigChange<bool>,
+}
+
+/// Result of applying a configuration patch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigOutcome {
+    Unchanged,
+    Changed,
+}
+
 /// Optional host callback applied on top of the resolved [`RichTheme`] (including live
-/// `gpui-kit` theme updates when [`RichDocumentView::follow_app_theme`] is enabled).
+/// `gpui-kit` theme updates when [`ThemeSource::FollowApp`] is configured).
 pub type ThemeCustomizer = Rc<dyn Fn(&mut RichTheme, &App)>;
 
 /// Context passed to a custom [`SmartChipPopoverRenderer`].
@@ -112,20 +193,20 @@ pub type SmartChipPopoverRenderer =
 
 /// Interactive viewer and rich text editor host for a non-paginated document.
 pub struct RichDocumentView {
-    pub document: Document,
+    pub(crate) document: Document,
     source: Option<Box<source::SourceView>>,
-    pub history: History,
-    pub flow: FlowLayout<GpuiGlyphBackend>,
+    pub(crate) history: History,
+    pub(crate) flow: FlowLayout<GpuiGlyphBackend>,
     pub(super) table_paint_cache: TablePaintCache,
-    pub selection: Option<DocumentSelection>,
+    pub(crate) selection: Option<DocumentSelection>,
     pub focus_handle: FocusHandle,
-    pub scroll_x: f32,
-    pub scroll_y: f32,
-    pub zoom: f32,
-    pub debug_overlay: bool,
+    pub(crate) scroll_x: f32,
+    pub(crate) scroll_y: f32,
+    pub(crate) zoom: f32,
+    pub(crate) debug_overlay: bool,
     policy: InteractionPolicy,
-    pub theme: RichTheme,
-    pub follow_app_theme: bool,
+    theme: RichTheme,
+    follow_app_theme: bool,
     theme_customizer: Option<ThemeCustomizer>,
     pub(crate) last_ui_font_family: gpui_kit::SharedString,
     pub(crate) placeholder: Option<gpui_kit::SharedString>,
@@ -190,7 +271,12 @@ impl RichDocumentView {
     /// Creates a new interactive viewer wrapping `document` with [`InteractionPolicy::viewer`]
     /// and [`RichTheme::light`].
     pub fn new(document: Document, cx: &mut Context<Self>) -> Self {
-        Self {
+        Self::new_with_config(document, ViewConfig::default(), cx)
+    }
+
+    /// Creates a view with host configuration applied before it is first rendered.
+    pub fn new_with_config(document: Document, config: ViewConfig, cx: &mut Context<Self>) -> Self {
+        let mut view = Self {
             document,
             source: None,
             history: History::default(),
@@ -261,26 +347,106 @@ impl RichDocumentView {
             pending_link: None,
             pending_chip: None,
             pending_footnote: None,
+        };
+        view.policy = config.policy;
+        view.open_external_links = config.open_external_links;
+        view.flow.configure_presentation(
+            Some(config.style_override),
+            Some(config.chrome_metrics),
+            false,
+        );
+        match config.theme {
+            ThemeSource::Explicit(theme) => {
+                view.last_ui_font_family = theme.ui.font_family.clone();
+                view.theme = *theme;
+            }
+            ThemeSource::FollowApp => view.follow_app_theme = true,
+        }
+        view.configure_completion_menu(
+            Some(config.completion),
+            Some(config.completion_renderer),
+            cx,
+        );
+        view.emit_hover_events = config.emit_hover_events;
+        view
+    }
+
+    /// Applies a partial host configuration. `Clear` restores the corresponding default.
+    pub fn configure(&mut self, patch: ViewConfigPatch, cx: &mut Context<Self>) -> ConfigOutcome {
+        let theme_changed = match patch
+            .theme
+            .resolve(|| ThemeSource::Explicit(Box::default()))
+        {
+            Some(ThemeSource::Explicit(theme)) if self.follow_app_theme || self.theme != *theme => {
+                self.theme = *theme;
+                self.follow_app_theme = false;
+                true
+            }
+            Some(ThemeSource::FollowApp) if !self.follow_app_theme => {
+                self.follow_app_theme = true;
+                true
+            }
+            _ => false,
+        };
+        let font_changed = if theme_changed {
+            let font = self.active_theme(cx).ui.font_family;
+            let changed = font != self.last_ui_font_family;
+            self.last_ui_font_family = font;
+            changed
+        } else {
+            false
+        };
+        let mut changed = theme_changed;
+        changed |= self.flow.configure_presentation(
+            patch.style_override.optional(),
+            patch.chrome_metrics.resolve(BlockChromeMetrics::default),
+            font_changed,
+        );
+        if let Some(enabled) = patch
+            .emit_hover_events
+            .resolve(|| false)
+            .filter(|value| *value != self.emit_hover_events)
+        {
+            self.emit_hover_events = enabled;
+            changed = true;
+        }
+        if let Some(enabled) = patch
+            .open_external_links
+            .resolve(|| true)
+            .filter(|value| *value != self.open_external_links)
+        {
+            self.open_external_links = enabled;
+            changed = true;
+        }
+        if let Some(policy) = patch
+            .policy
+            .resolve(InteractionPolicy::viewer)
+            .filter(|value| *value != self.policy)
+        {
+            self.apply_policy(policy, cx);
+            changed = true;
+        }
+        changed |= self.configure_completion_menu(
+            patch.completion.resolve(CompletionMenuConfig::default),
+            patch.completion_renderer.optional(),
+            cx,
+        );
+        if changed {
+            cx.notify();
+            ConfigOutcome::Changed
+        } else {
+            ConfigOutcome::Unchanged
         }
     }
 
-    /// Builder method configuring the initial [`InteractionPolicy`].
-    pub fn with_policy(mut self, policy: InteractionPolicy) -> Self {
-        self.policy = policy;
-        self
+    /// Returns the hosted document without permitting mutation outside view commands.
+    pub fn document(&self) -> &Document {
+        &self.document
     }
 
     /// Returns the configured switches, including children currently masked by a parent.
     pub const fn policy(&self) -> InteractionPolicy {
         self.policy
-    }
-
-    /// Builder method configuring an explicit [`RichTheme`].
-    pub fn with_theme(mut self, theme: RichTheme) -> Self {
-        self.last_ui_font_family = theme.ui.font_family.clone();
-        self.theme = theme;
-        self.follow_app_theme = false;
-        self
     }
 
     /// Configures the host resolver for linked inline images. Bundled images need no provider.
@@ -449,7 +615,7 @@ impl RichDocumentView {
             return (!range.is_empty())
                 .then(|| ClipboardItem::new_string(source.text()[range].to_owned()));
         }
-        let fragment = self.selected_fragment()?;
+        let fragment = self.query(crate::model::SelectedFragment)?;
         let formatter = clipboard::ComponentClipboardFormatter::new(self);
         let plain_text = fragment.to_plain_text_with(&formatter);
         let html = fragment.to_html_with(&formatter);
@@ -549,14 +715,6 @@ impl RichDocumentView {
         });
     }
 
-    /// Encodes the current [`Document`] using a format-typed [`DocumentCodec`].
-    pub fn export_document<C: DocumentCodec>(
-        &self,
-        codec: &C,
-    ) -> Result<EncodedDocument<C::Format>, CodecError> {
-        codec.encode(&self.document)
-    }
-
     /// Encodes the current [`Document`] using a dynamically looked-up [`DynamicDocumentCodec`].
     pub fn export_document_dynamic(
         &self,
@@ -573,6 +731,7 @@ impl RichDocumentView {
         self._paste_task = Task::ready(());
         self.history = History::default();
         self.flow.cache.clear();
+        self.flow.clear_heading_collapsed_overrides();
         self.extensions.clear_resolved_caches();
         self.extension_diagnostics.clear();
         self.scroll_x = 0.0;
@@ -641,12 +800,6 @@ impl RichDocumentView {
         cx.notify();
     }
 
-    /// Builder method enabling or disabling live synchronization with [`gpui_kit::base::Theme`].
-    pub fn with_follow_app_theme(mut self, follow: bool) -> Self {
-        self.follow_app_theme = follow;
-        self
-    }
-
     /// Builder method attaching a [`ThemeCustomizer`] applied after resolving the active theme.
     pub fn with_theme_customizer(
         mut self,
@@ -710,20 +863,6 @@ impl RichDocumentView {
         cx.notify();
     }
 
-    /// Builder method configuring a view-only [`StyleSheet`] overlay applied on top of
-    /// [`Document::stylesheet`] during layout without mutating the document.
-    pub fn with_style_override(mut self, overlay: StyleSheet) -> Self {
-        self.flow.set_style_override(Some(overlay));
-        self
-    }
-
-    /// Replaces or clears the view-only [`StyleSheet`] overlay, invalidating cached layouts.
-    pub fn set_style_override(&mut self, overlay: Option<StyleSheet>, cx: &mut Context<Self>) {
-        if self.flow.set_style_override(overlay) {
-            cx.notify();
-        }
-    }
-
     /// Returns the active view-only [`StyleSheet`] overlay, if any.
     pub fn style_override(&self) -> Option<&StyleSheet> {
         self.flow.style_override()
@@ -733,19 +872,6 @@ impl RichDocumentView {
     /// view-level overlay onto [`Document::stylesheet`].
     pub fn effective_stylesheet(&self) -> std::borrow::Cow<'_, StyleSheet> {
         self.flow.effective_stylesheet(&self.document.stylesheet)
-    }
-
-    /// Builder method configuring pure-Rust [`BlockChromeMetrics`] for built-in block chrome.
-    pub fn with_chrome_metrics(mut self, metrics: BlockChromeMetrics) -> Self {
-        self.flow.set_chrome_metrics(metrics);
-        self
-    }
-
-    /// Updates pure-Rust [`BlockChromeMetrics`] and invalidates cached layouts when changed.
-    pub fn set_chrome_metrics(&mut self, metrics: BlockChromeMetrics, cx: &mut Context<Self>) {
-        if self.flow.set_chrome_metrics(metrics) {
-            cx.notify();
-        }
     }
 
     /// Returns the active [`BlockChromeMetrics`] used by this view's layout engine.
@@ -815,7 +941,7 @@ impl RichDocumentView {
 
     /// Returns validation diagnostics collected for visible registered custom nodes on the most
     /// recent prepaint pass.
-    pub fn extension_diagnostics(&self) -> &[ExtensionDiagnostic] {
+    pub(super) fn extension_diagnostics(&self) -> &[ExtensionDiagnostic] {
         &self.extension_diagnostics
     }
 
@@ -933,10 +1059,7 @@ impl RichDocumentView {
     }
 
     /// Applies feature switches and cancels transient interactions that are no longer enabled.
-    pub fn set_policy(&mut self, policy: InteractionPolicy, cx: &mut Context<Self>) {
-        if self.policy == policy {
-            return;
-        }
+    fn apply_policy(&mut self, policy: InteractionPolicy, cx: &mut Context<Self>) {
         self.policy = policy;
         if !self.canvas_drag_allowed() {
             self.cancel_canvas_drag(cx);
@@ -992,33 +1115,6 @@ impl RichDocumentView {
         } else if !policy.should_show_caret() {
             self.stop_caret_blink();
         }
-        cx.notify();
-    }
-
-    /// Applies an explicit [`RichTheme`] and disables automatic `gpui-kit` theme syncing.
-    pub fn set_theme(&mut self, theme: RichTheme, cx: &mut Context<Self>) {
-        if self.last_ui_font_family != theme.ui.font_family {
-            self.last_ui_font_family = theme.ui.font_family.clone();
-            self.flow.invalidate_all();
-        }
-        self.theme = theme;
-        self.follow_app_theme = false;
-        cx.notify();
-    }
-
-    /// Enables or disables live synchronization with [`gpui_kit::base::Theme`].
-    pub fn set_follow_app_theme(&mut self, follow: bool, cx: &mut Context<Self>) {
-        if self.follow_app_theme == follow {
-            return;
-        }
-        self.follow_app_theme = follow;
-        cx.notify();
-    }
-
-    /// Copies the current [`gpui_kit::base::Theme`] global into [`Self::theme`].
-    pub fn sync_theme_from_gpui(&mut self, cx: &mut Context<Self>) {
-        self.theme = RichTheme::from_app(cx);
-        cx.notify();
     }
 
     /// Replaces or clears the [`ThemeCustomizer`] applied after resolving the active theme.
@@ -1190,7 +1286,7 @@ impl RichDocumentView {
 
     /// Returns the last painted window-space bounds of the document viewport, or `None` before
     /// the first layout pass.
-    pub fn viewport_bounds(&self) -> Option<Bounds<Pixels>> {
+    pub(super) fn viewport_bounds(&self) -> Option<Bounds<Pixels>> {
         let width: f32 = self.last_viewport_bounds.size.width.into();
         let height: f32 = self.last_viewport_bounds.size.height.into();
         (width > 1.0 && height > 1.0).then_some(self.last_viewport_bounds)
@@ -1198,7 +1294,7 @@ impl RichDocumentView {
 
     /// Returns the window-space bounds of the active caret (or focus edge of a range selection)
     /// using the latest cached block layout, suitable for anchoring popovers or slash menus.
-    pub fn caret_bounds(&self) -> Option<Bounds<Pixels>> {
+    fn caret_bounds(&self) -> Option<Bounds<Pixels>> {
         let viewport = self.viewport_bounds()?;
         let viewport_width: f32 = viewport.size.width.into();
         let (focus, affinity) = match self.selection.as_ref()? {
@@ -1226,7 +1322,7 @@ impl RichDocumentView {
 
     /// Returns window-space rectangles covering the active text or table-cell selection using
     /// the latest cached block layouts.
-    pub fn selection_rects(&self) -> Vec<Bounds<Pixels>> {
+    fn selection_rects(&self) -> Vec<Bounds<Pixels>> {
         let Some(viewport) = self.viewport_bounds() else {
             return Vec::new();
         };
@@ -1243,7 +1339,7 @@ impl RichDocumentView {
 
     /// Returns the window-space bounding box of the active selection (falling back to
     /// [`Self::caret_bounds`] when collapsed), suitable for anchoring floating toolbars.
-    pub fn selection_bounds(&self) -> Option<Bounds<Pixels>> {
+    fn selection_bounds(&self) -> Option<Bounds<Pixels>> {
         let rects = self.selection_rects();
         let Some(first) = rects.first() else {
             return self.caret_bounds();

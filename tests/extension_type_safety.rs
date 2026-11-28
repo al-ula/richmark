@@ -5,11 +5,12 @@ use gpui_kit::{
     px, size,
 };
 use gpui_rich::gpui::{
-    BlockBounds, BlockRenderContext, BlockRenderer, CanvasDragSource, CurrentHoverTarget,
-    CustomRenderOutput, ExtensionDiagnosticKind, ExtensionNamespace, ExtensionNodeTarget,
-    ExtensionRegistrationError, HoverTarget, ImageAssetError, Indent, InlineRenderContext,
-    InlineRenderer, LoadedAsset, MemoryAssetProvider, PageDown, PageUp, ReadCommandOutcome,
-    RichDocumentEvent, RichDocumentView, register_default_keybindings,
+    BlockBounds, BlockRenderContext, BlockRenderer, CanvasDragSource, ConfigChange,
+    CurrentHoverTarget, CustomRenderOutput, ExtensionDiagnosticKind, ExtensionNamespace,
+    ExtensionNodeTarget, ExtensionRegistrationError, HoverTarget, ImageAssetError, Indent,
+    InlineRenderContext, InlineRenderer, LoadedAsset, MemoryAssetProvider, PageDown, PageUp,
+    ReadCommandOutcome, RichDocumentEvent, RichDocumentView, ToolbarState, ViewConfigPatch,
+    register_default_keybindings,
 };
 use gpui_rich::layout::{InlineBoxMetrics, Insets, Size};
 use gpui_rich::model::{
@@ -529,7 +530,13 @@ fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut App) {
         move |_window, cx| {
             let view = cx.new(|cx| {
                 let mut view = RichDocumentView::new(source_doc, cx);
-                view.set_policy(InteractionPolicy::editable(), cx);
+                view.configure(
+                    ViewConfigPatch {
+                        policy: ConfigChange::Set(InteractionPolicy::editable()),
+                        ..ViewConfigPatch::default()
+                    },
+                    cx,
+                );
                 view.register_inline_renderer(StatusBadgeRenderer, cx)
                     .expect("register StatusBadgeRenderer");
                 view.register_inline_renderer(TagPillRenderer, cx)
@@ -604,7 +611,7 @@ fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut App) {
     // Insert a StatusBadgeSpec inline object at the end of the first paragraph and render it.
     let badge_object_id = view_one.update(cx, |view, cx| {
         let end_offset = view
-            .document
+            .document()
             .find_block(paragraph_id)
             .and_then(|block| block.kind.inline_content())
             .map(|inline| inline.len())
@@ -627,7 +634,7 @@ fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut App) {
             cx,
         );
         assert_eq!(insert_outcome, CommandOutcome::Executed);
-        find_first_badge(&view.document)
+        find_first_badge(view.document())
             .expect("inserted status badge")
             .1
     });
@@ -647,7 +654,7 @@ fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut App) {
 
     let (renamed_label, renamed_id) = {
         let view = view_one.read(cx);
-        let (_, id, data) = find_first_badge(&view.document).expect("renamed badge");
+        let (_, id, data) = find_first_badge(view.document()).expect("renamed badge");
         (data.label, id)
     };
     assert_eq!(renamed_label, "Approved");
@@ -662,7 +669,7 @@ fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut App) {
         );
     });
     assert_eq!(
-        find_first_badge(&view_one.read(cx).document)
+        find_first_badge(view_one.read(cx).document())
             .expect("undone badge")
             .2
             .label,
@@ -676,7 +683,7 @@ fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut App) {
         );
     });
     assert_eq!(
-        find_first_badge(&view_one.read(cx).document)
+        find_first_badge(view_one.read(cx).document())
             .expect("redone badge")
             .2
             .label,
@@ -723,7 +730,13 @@ fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut App) {
     // Read-only mode blocks edit commands BEFORE invoking the planner, even when a ReadOnly
     // command is replaced with an Edit command by middleware.
     view_one.update(cx, |view, cx| {
-        view.set_policy(InteractionPolicy::viewer(), cx);
+        view.configure(
+            ViewConfigPatch {
+                policy: ConfigChange::Set(InteractionPolicy::viewer()),
+                ..ViewConfigPatch::default()
+            },
+            cx,
+        );
         let direct_outcome = view.dispatch_extension_command(
             RenameBadge {
                 block_id: paragraph_id,
@@ -762,7 +775,13 @@ fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut App) {
     // Copy from View 1 and paste into View 2; HTML formatter has no markers, so the structured
     // clipboard fragment must preserve the badge, callout, tag pill, and same-name leaf block.
     let copied_item = view_one.update(cx, |view, cx| {
-        view.set_policy(InteractionPolicy::editable(), cx);
+        view.configure(
+            ViewConfigPatch {
+                policy: ConfigChange::Set(InteractionPolicy::editable()),
+                ..ViewConfigPatch::default()
+            },
+            cx,
+        );
         assert_eq!(
             view.dispatch_command(RichCommand::SelectAll, cx),
             CommandOutcome::Executed
@@ -798,7 +817,13 @@ fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut App) {
         move |_window, cx| {
             cx.new(|cx| {
                 let mut view = RichDocumentView::new(dest_doc, cx);
-                view.set_policy(InteractionPolicy::editable(), cx);
+                view.configure(
+                    ViewConfigPatch {
+                        policy: ConfigChange::Set(InteractionPolicy::editable()),
+                        ..ViewConfigPatch::default()
+                    },
+                    cx,
+                );
                 view.register_inline_renderer(StatusBadgeRenderer, cx)
                     .expect("register StatusBadgeRenderer on view two");
                 view.register_inline_renderer(TagPillRenderer, cx)
@@ -829,13 +854,13 @@ fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut App) {
     draw_window(window_two, cx);
 
     let view_two_ref = view_two.read(cx);
-    let (_, _, pasted_badge) = find_first_badge(&view_two_ref.document)
+    let (_, _, pasted_badge) = find_first_badge(view_two_ref.document())
         .expect("structured paste preserved status badge despite stripped HTML");
     assert_eq!(pasted_badge.label, "Approved");
     assert_eq!(pasted_badge.tone, "info");
     assert!(
         view_two_ref
-            .document
+            .document()
             .blocks
             .iter()
             .any(|block| block.read_data::<CalloutSpec>().is_ok()),
@@ -843,7 +868,7 @@ fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut App) {
     );
     assert!(
         view_two_ref
-            .document
+            .document()
             .blocks
             .iter()
             .any(|block| block.read_data::<SameNameBlockSpec>().is_ok()),
@@ -859,7 +884,13 @@ fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut App) {
         move |_window, cx| {
             cx.new(|cx| {
                 let mut view = RichDocumentView::new(plain_doc, cx);
-                view.set_policy(InteractionPolicy::editable(), cx);
+                view.configure(
+                    ViewConfigPatch {
+                        policy: ConfigChange::Set(InteractionPolicy::editable()),
+                        ..ViewConfigPatch::default()
+                    },
+                    cx,
+                );
                 view
             })
         },
@@ -882,7 +913,7 @@ fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut App) {
     draw_window(window_three, cx);
 
     assert!(
-        find_first_badge(&view_three.read(cx).document).is_none(),
+        find_first_badge(view_three.read(cx).document()).is_none(),
         "plain-text paste must ignore private structured clipboard metadata"
     );
 }
@@ -957,7 +988,7 @@ fn verify_payload_cache_unknown_fields_and_diagnostics(cx: &mut App) {
 
     let view_ref = view.read(cx);
     let block = view_ref
-        .document
+        .document()
         .find_block(valid_raw_id)
         .expect("valid block");
     let BlockKind::Leaf { kind, data } = &block.kind else {
@@ -972,10 +1003,12 @@ fn verify_payload_cache_unknown_fields_and_diagnostics(cx: &mut App) {
     // attempted decode once and cached its error. Wrong-shape block never decoded.
     assert_eq!(DECODE_COUNTER.load(Ordering::SeqCst), 2);
 
-    let exported = view_ref.export_document(&JsonCodec).expect("export json");
+    let exported = view_ref
+        .query(gpui_rich::model::ExportDocument(&JsonCodec))
+        .expect("export json");
     assert!(exported.as_str().contains("\"unknown_future_field\": 42"));
 
-    let diagnostics = view_ref.extension_diagnostics();
+    let diagnostics = view_ref.query(gpui_rich::gpui::ExtensionDiagnostics);
     assert!(
         !diagnostics.iter().any(|diagnostic| matches!(
             diagnostic.target,
@@ -1113,7 +1146,13 @@ fn verify_mermaid_extension_commands_and_policy(cx: &mut App) {
         move |_window, cx| {
             let view = cx.new(|cx| {
                 let mut view = RichDocumentView::new(document, cx);
-                view.set_policy(InteractionPolicy::editable(), cx);
+                view.configure(
+                    ViewConfigPatch {
+                        policy: ConfigChange::Set(InteractionPolicy::editable()),
+                        ..ViewConfigPatch::default()
+                    },
+                    cx,
+                );
                 view.install_mermaid_with(MermaidExtension::with_backend(StubMermaidBackend), cx)
                     .expect("install mermaid extension");
                 view
@@ -1134,37 +1173,42 @@ fn verify_mermaid_extension_commands_and_policy(cx: &mut App) {
             ),
             CommandOutcome::Executed
         );
-        assert_eq!(view.document.blocks.len(), 2);
-        view.document.blocks[1].id
+        assert_eq!(view.document().blocks.len(), 2);
+        view.document().blocks[1].id
     });
 
     draw_window(window, cx);
 
     // Toggle view mode is ReadOnly and must not mutate document or add undo history.
     let snapshot_before_toggle = JsonCodec
-        .encode(&view.read(cx).document)
+        .encode(view.read(cx).document())
         .expect("json before toggle")
         .into_string();
-    let history_can_undo_before = view.read(cx).history.can_undo();
+    let history_can_undo_before = view.read(cx).query(ToolbarState).can_undo;
     view.update(cx, |view, cx| {
         assert_eq!(
             view.dispatch_extension_command(ToggleMermaidViewMode { block_id }, cx),
             CommandOutcome::Executed
         );
         let status = view
-            .query_extension(&MermaidBlockStatusQuery { block_id })
+            .query(gpui_rich::gpui::ExtensionRequest(
+                &MermaidBlockStatusQuery { block_id },
+            ))
             .expect("mermaid status query")
             .expect("status present");
         assert_eq!(status.mode, MermaidViewMode::Source);
     });
     assert_eq!(
         JsonCodec
-            .encode(&view.read(cx).document)
+            .encode(view.read(cx).document())
             .expect("json after toggle")
             .into_string(),
         snapshot_before_toggle
     );
-    assert_eq!(view.read(cx).history.can_undo(), history_can_undo_before);
+    assert_eq!(
+        view.read(cx).query(ToolbarState).can_undo,
+        history_can_undo_before
+    );
 
     draw_window(window, cx);
 
@@ -1181,7 +1225,9 @@ fn verify_mermaid_extension_commands_and_policy(cx: &mut App) {
             CommandOutcome::Executed
         );
         let status = view
-            .query_extension(&MermaidBlockStatusQuery { block_id })
+            .query(gpui_rich::gpui::ExtensionRequest(
+                &MermaidBlockStatusQuery { block_id },
+            ))
             .expect("mermaid status query in split mode")
             .expect("status present");
         assert_eq!(status.mode, MermaidViewMode::Split);
@@ -1189,12 +1235,15 @@ fn verify_mermaid_extension_commands_and_policy(cx: &mut App) {
     draw_window(window, cx);
     assert_eq!(
         JsonCodec
-            .encode(&view.read(cx).document)
+            .encode(view.read(cx).document())
             .expect("json after split mode")
             .into_string(),
         snapshot_before_toggle
     );
-    assert_eq!(view.read(cx).history.can_undo(), history_can_undo_before);
+    assert_eq!(
+        view.read(cx).query(ToolbarState).can_undo,
+        history_can_undo_before
+    );
 
     // Update source & caption, then verify Undo restores the previous source cleanly.
     view.update(cx, |view, cx| {
@@ -1219,7 +1268,7 @@ fn verify_mermaid_extension_commands_and_policy(cx: &mut App) {
             CommandOutcome::Executed
         );
         let updated = view
-            .document
+            .document()
             .find_block(block_id)
             .expect("updated block")
             .kind
@@ -1237,7 +1286,7 @@ fn verify_mermaid_extension_commands_and_policy(cx: &mut App) {
             CommandOutcome::Executed
         );
         let restored = view
-            .document
+            .document()
             .find_block(block_id)
             .expect("restored block")
             .kind
@@ -1249,7 +1298,13 @@ fn verify_mermaid_extension_commands_and_policy(cx: &mut App) {
 
     // Viewer policy blocks UpdateMermaidSource while permitting SetMermaidViewMode.
     view.update(cx, |view, cx| {
-        view.set_policy(InteractionPolicy::viewer(), cx);
+        view.configure(
+            ViewConfigPatch {
+                policy: ConfigChange::Set(InteractionPolicy::viewer()),
+                ..ViewConfigPatch::default()
+            },
+            cx,
+        );
         assert_eq!(
             view.dispatch_extension_command(
                 UpdateMermaidSource {
@@ -1300,7 +1355,10 @@ fn verify_source_preserving_editing(cx: &mut App) {
 
         let first_break = original.find('\r').unwrap();
         view.select_source(first_break, first_break + 2, cx);
-        assert_eq!(view.selected_plain_text().as_deref(), Some("\r\n"));
+        assert_eq!(
+            view.query(gpui_rich::model::SelectedPlainText).as_deref(),
+            Some("\r\n")
+        );
         assert_eq!(
             view.dispatch_command(RichCommand::PasteText("\r\nnew\r".into()), cx),
             CommandOutcome::Executed
@@ -1408,8 +1466,7 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
             },
             move |_window, cx| {
                 let view = cx.new(|cx| {
-                    let mut view = RichDocumentView::new(document, cx)
-                        .with_policy(InteractionPolicy::viewer());
+                    let mut view = RichDocumentView::new(document, cx);
                     view.add_middleware(Phase4Middleware {
                         cancel_chips: cancel_for_build,
                         observed: observed_for_build,
@@ -1434,7 +1491,7 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
 
     // 1. Read-only Tab navigation inside a table never mutates document or history.
     view.update(cx, |view, cx| {
-        let pos = view.document.doc_pos_for_block(cell_0_para, 0).unwrap();
+        let pos = view.document().doc_pos_for_block(cell_0_para, 0).unwrap();
         view.dispatch_command(
             RichCommand::SetSelection(Some(Box::new(DocumentSelection::caret(
                 pos,
@@ -1451,10 +1508,12 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
         .expect("focus and tab in read-only table");
     view.read_with(cx, |view, _| {
         assert_eq!(
-            view.selection.as_ref().and_then(|sel| match sel {
-                DocumentSelection::Text { focus, .. } => focus.leaf_block_id(),
-                DocumentSelection::TableCells { .. } => None,
-            }),
+            view.query(gpui_rich::model::SelectionState)
+                .selection
+                .and_then(|sel| match sel {
+                    DocumentSelection::Text { focus, .. } => focus.leaf_block_id(),
+                    DocumentSelection::TableCells { .. } => None,
+                }),
             Some(cell_1_para)
         );
     });
@@ -1466,7 +1525,7 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
         .expect("tab at boundary in read-only table");
     view.read_with(cx, |view, _| {
         let rows = view
-            .document
+            .document()
             .find_block(table_id)
             .unwrap()
             .kind
@@ -1475,18 +1534,24 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
             .rows
             .len();
         assert_eq!(rows, 1);
-        assert!(!view.history.can_undo());
+        assert!(!view.query(ToolbarState).can_undo);
     });
 
     // 2. Editable mode: NavigateTableCell at last cell is still non-mutating NoOp,
     //    while Tab action resolves to a distinct undoable InsertTableRow command.
     view.update(cx, |view, cx| {
-        view.set_policy(InteractionPolicy::editable(), cx);
+        view.configure(
+            ViewConfigPatch {
+                policy: ConfigChange::Set(InteractionPolicy::editable()),
+                ..ViewConfigPatch::default()
+            },
+            cx,
+        );
         assert_eq!(
             view.dispatch_command(RichCommand::NavigateTableCell { forward: true }, cx),
             CommandOutcome::NoOp
         );
-        assert!(!view.history.can_undo());
+        assert!(!view.query(ToolbarState).can_undo);
     });
     observed.borrow_mut().clear();
     window
@@ -1503,7 +1568,7 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
     );
     view.update(cx, |view, cx| {
         let rows = view
-            .document
+            .document()
             .find_block(table_id)
             .unwrap()
             .kind
@@ -1512,13 +1577,13 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
             .rows
             .len();
         assert_eq!(rows, 2);
-        assert!(view.history.can_undo());
+        assert!(view.query(ToolbarState).can_undo);
         assert_eq!(
             view.dispatch_command(RichCommand::Undo, cx),
             CommandOutcome::Executed
         );
         let rows_after_undo = view
-            .document
+            .document()
             .find_block(table_id)
             .unwrap()
             .kind
@@ -1531,7 +1596,13 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
 
     // 3. Static preview blocks smart-chip popovers and events; middleware can cancel activation.
     view.update(cx, |view, cx| {
-        view.set_policy(InteractionPolicy::static_preview(), cx);
+        view.configure(
+            ViewConfigPatch {
+                policy: ConfigChange::Set(InteractionPolicy::static_preview()),
+                ..ViewConfigPatch::default()
+            },
+            cx,
+        );
         observed.borrow_mut().clear();
         assert_eq!(
             view.dispatch_command(
@@ -1549,7 +1620,13 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
         );
         assert_eq!(*chip_events.borrow(), 0);
 
-        view.set_policy(InteractionPolicy::viewer(), cx);
+        view.configure(
+            ViewConfigPatch {
+                policy: ConfigChange::Set(InteractionPolicy::viewer()),
+                ..ViewConfigPatch::default()
+            },
+            cx,
+        );
         *cancel_chips.borrow_mut() = true;
         assert_eq!(
             view.dispatch_command(
@@ -1584,7 +1661,7 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
             window.dispatch_action(Box::new(PageDown), cx);
         })
         .expect("page down");
-    let scrolled_y = view.read(cx).scroll_y;
+    let scrolled_y = view.read(cx).query(gpui_rich::gpui::ViewState).scroll_y;
     assert!(
         scrolled_y > 0.0,
         "PageDown must scroll down by viewport height"
@@ -1595,7 +1672,7 @@ fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
         })
         .expect("page up");
     assert!(
-        view.read(cx).scroll_y < scrolled_y,
+        view.read(cx).query(gpui_rich::gpui::ViewState).scroll_y < scrolled_y,
         "PageUp must scroll back up"
     );
 }
@@ -1606,10 +1683,15 @@ fn verify_canvas_reorder_and_native_drop(cx: &mut App) {
     let second = document.add_paragraph(InlineContent::plain("Two"), BlockStyle::default());
     let (handle, view) = gpui_kit::open_window(fixed_window_options(420.0, 260.0), cx, |_, cx| {
         cx.new(|cx| {
-            let mut view =
-                RichDocumentView::new(document, cx).with_policy(InteractionPolicy::editable());
-            view.set_hover_events_enabled(true);
-            view
+            RichDocumentView::new_with_config(
+                document,
+                gpui_rich::gpui::ViewConfig {
+                    policy: InteractionPolicy::editable(),
+                    emit_hover_events: true,
+                    ..Default::default()
+                },
+                cx,
+            )
         })
     })
     .expect("open canvas");
@@ -1686,9 +1768,12 @@ fn verify_canvas_reorder_and_native_drop(cx: &mut App) {
         })
         .expect("dispatch canvas input");
     let view_state = view.read(cx);
-    assert_eq!(view_state.document.blocks[0].id, second);
+    assert_eq!(view_state.document().blocks[0].id, second);
     assert!(
-        view_state.selection.is_none(),
+        view_state
+            .query(gpui_rich::model::SelectionState)
+            .selection
+            .is_none(),
         "reorder must not start text selection"
     );
     view.update(cx, |view, cx| {
@@ -1767,9 +1852,9 @@ fn verify_canvas_reorder_and_native_drop(cx: &mut App) {
         1
     );
     let view_state = view.read(cx);
-    assert_eq!(view_state.document.blocks[0].id, first);
+    assert_eq!(view_state.document().blocks[0].id, first);
     assert!(
-        !view_state.history.can_undo(),
+        !view_state.query(ToolbarState).can_undo,
         "file drop must not edit the document"
     );
 }
@@ -1825,8 +1910,21 @@ fn verify_reversible_input_rules(cx: &mut App) {
         policy.editing.input_rules = true;
         policy.editing.formatting.lists = false;
         let view = cx.new(|cx| {
-            let mut view = RichDocumentView::new(document, cx).with_policy(policy);
-            view.selection = Some(DocumentSelection::caret(position, Affinity::Downstream));
+            let mut view = RichDocumentView::new_with_config(
+                document,
+                gpui_rich::gpui::ViewConfig {
+                    policy,
+                    ..Default::default()
+                },
+                cx,
+            );
+            view.dispatch_command(
+                RichCommand::SetSelection(Some(Box::new(DocumentSelection::caret(
+                    position,
+                    Affinity::Downstream,
+                )))),
+                cx,
+            );
             view.register_markdown_input_rules();
             view.register_input_rule(ArrowRule);
             view
@@ -1845,7 +1943,7 @@ fn verify_reversible_input_rules(cx: &mut App) {
                 view.dispatch_command(RichCommand::InsertText(typed.into()), cx),
                 CommandOutcome::Executed
             );
-            let formatted = inline(&view.document);
+            let formatted = inline(view.document());
             assert_eq!(formatted.text, converted);
             if bold {
                 assert_eq!(
@@ -1857,12 +1955,12 @@ fn verify_reversible_input_rules(cx: &mut App) {
                 view.dispatch_command(backspace.clone(), cx),
                 CommandOutcome::Executed
             );
-            let restored = inline(&view.document);
+            let restored = inline(view.document());
             assert_eq!(restored.text, literal);
             assert_eq!(restored.style_at_caret(literal.len()).weight, None);
             assert_eq!(
-                view.selection,
-                view.document
+                view.query(gpui_rich::model::SelectionState).selection,
+                view.document()
                     .doc_pos_for_block(id, literal.len())
                     .map(|pos| DocumentSelection::caret(pos, Affinity::Downstream))
             );
@@ -1870,9 +1968,179 @@ fn verify_reversible_input_rules(cx: &mut App) {
                 view.dispatch_command(backspace.clone(), cx),
                 CommandOutcome::Executed
             );
-            assert_eq!(inline(&view.document).text, prefix);
+            assert_eq!(inline(view.document()).text, prefix);
         });
     }
+}
+
+fn verify_range_commits_are_atomic(cx: &mut App) {
+    use gpui_rich::gpui::{
+        CompletionAccept, CompletionItem, CompletionProvider, CompletionQueryContext,
+        CompletionQueryResult, CompletionTrigger, Enter, ToolbarState, ViewConfig, ViewState,
+    };
+    use gpui_rich::model::SelectionState;
+    use std::cell::Cell;
+
+    struct HeadingCompletion([CompletionTrigger; 1]);
+    impl CompletionProvider for HeadingCompletion {
+        fn id(&self) -> &'static str {
+            "acme.test.heading"
+        }
+
+        fn triggers(&self) -> &[CompletionTrigger] {
+            &self.0
+        }
+
+        fn query(
+            &self,
+            _: &CompletionQueryContext<'_>,
+            _: gpui_kit::WeakEntity<RichDocumentView>,
+            _: &mut App,
+        ) -> CompletionQueryResult {
+            CompletionQueryResult::Ready(vec![CompletionItem::new(
+                "heading",
+                "Heading",
+                CompletionAccept::command(RichCommand::SetHeading(Some(1))),
+            )])
+        }
+    }
+
+    struct CancelRangeCommit(Rc<Cell<bool>>);
+    impl CommandMiddleware for CancelRangeCommit {
+        fn before_command(
+            &mut self,
+            command: &ResolvedCommand<'_>,
+            _: &MiddlewareContext<'_>,
+        ) -> CommandDecision {
+            if self.0.get()
+                && matches!(
+                    command.command(),
+                    RichCommand::SetHeading(_) | RichCommand::ReplaceText { .. }
+                )
+            {
+                CommandDecision::Cancel
+            } else {
+                CommandDecision::Continue
+            }
+        }
+    }
+
+    let mut document = Document::new();
+    let block = document.add_paragraph(InlineContent::plain("/head rest"), BlockStyle::default());
+    let cancel = Rc::new(Cell::new(true));
+    let cancel_for_middleware = cancel.clone();
+    let (handle, view) =
+        gpui_kit::open_window(fixed_window_options(420.0, 260.0), cx, move |_, cx| {
+            cx.new(|cx| {
+                let mut view = RichDocumentView::new_with_config(
+                    document,
+                    ViewConfig {
+                        policy: InteractionPolicy::editable(),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                view.add_middleware(CancelRangeCommit(cancel_for_middleware));
+                view.register_completion_provider(HeadingCompletion([CompletionTrigger::prefix(
+                    "/",
+                )]))
+                .expect("register heading completion");
+                view
+            })
+        })
+        .expect("open completion view");
+    let selection = DocumentSelection::caret(DocPos::top_level(block, 5), Affinity::Downstream);
+    view.update(cx, |view, cx| {
+        view.dispatch_command(
+            RichCommand::SetSelection(Some(Box::new(selection.clone()))),
+            cx,
+        );
+    });
+    let revision = view.read(cx).query(ViewState).document_revision;
+    let accept = |cx: &mut App| {
+        handle
+            .update(cx, |_, window, cx| {
+                let focus = view.read(cx).focus_handle.clone();
+                window.focus(&focus, cx);
+                view.update(cx, |view, cx| assert!(view.trigger_completion(cx)));
+                window.draw(cx).clear(cx);
+                focus.dispatch_action(&Enter, window, cx);
+            })
+            .expect("accept heading completion");
+    };
+    let inline = |view: &RichDocumentView| {
+        view.document()
+            .find_block(block)
+            .and_then(|block| block.kind.inline_content())
+            .expect("text block")
+            .text
+            .clone()
+    };
+
+    accept(cx);
+    assert_eq!(inline(view.read(cx)), "/head rest");
+    assert_eq!(
+        view.read(cx).query(SelectionState).selection,
+        Some(selection.clone())
+    );
+    assert_eq!(view.read(cx).query(ViewState).document_revision, revision);
+    assert!(!view.read(cx).query(ToolbarState).can_undo);
+
+    cancel.set(false);
+    accept(cx);
+    assert_eq!(inline(view.read(cx)), " rest");
+    assert_eq!(
+        view.read(cx)
+            .document()
+            .find_block(block)
+            .and_then(|block| block.kind.heading_data())
+            .map(|heading| heading.level),
+        Some(1),
+    );
+    assert_eq!(
+        view.read(cx).query(ViewState).document_revision,
+        revision + 1
+    );
+    assert_eq!(view.read(cx).query(ToolbarState).undo_len, 1);
+    view.update(cx, |view, cx| {
+        assert_eq!(
+            view.dispatch_command(RichCommand::Undo, cx),
+            CommandOutcome::Executed
+        );
+        assert_eq!(
+            view.query(SelectionState).selection,
+            Some(selection.clone())
+        );
+    });
+    assert_eq!(inline(view.read(cx)), "/head rest");
+
+    cancel.set(true);
+    let replace_from_ime = |cx: &mut App| {
+        handle
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    gpui_kit::EntityInputHandler::replace_text_in_range(
+                        view,
+                        Some(5..10),
+                        " ending",
+                        window,
+                        cx,
+                    );
+                });
+            })
+            .expect("replace text through IME");
+    };
+    replace_from_ime(cx);
+    assert_eq!(inline(view.read(cx)), "/head rest");
+    assert_eq!(
+        view.read(cx).query(SelectionState).selection,
+        Some(selection)
+    );
+    assert!(!view.read(cx).query(ToolbarState).can_undo);
+    cancel.set(false);
+    replace_from_ime(cx);
+    assert_eq!(inline(view.read(cx)), "/head ending");
+    assert_eq!(view.read(cx).query(ToolbarState).undo_len, 1);
 }
 
 #[test]
@@ -1895,6 +2163,7 @@ fn gpui_extension_type_safety_end_to_end() {
             verify_phase4_table_tab_smart_chip_and_policy_middleware(cx);
             verify_canvas_reorder_and_native_drop(cx);
             verify_reversible_input_rules(cx);
+            verify_range_commits_are_atomic(cx);
         }));
         if let Err(payload) = sync_result {
             let message = payload
@@ -2037,11 +2306,11 @@ fn gpui_extension_type_safety_end_to_end() {
                             if error.source().is_some()
                     ));
                     assert!(
-                        !view.history.can_undo(),
+                        !view.query(ToolbarState).can_undo,
                         "asset loading must not add history"
                     );
                     let after_snapshot = JsonCodec
-                        .encode(&view.document)
+                        .encode(view.document())
                         .expect("after json")
                         .into_string();
                     assert_eq!(

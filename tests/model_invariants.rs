@@ -111,6 +111,51 @@ fn document_json_serialization_roundtrip() {
 }
 
 #[test]
+fn document_layout_and_heading_defaults_are_reversible_metadata() {
+    let mut doc = Document::new();
+    let heading_id = doc.add_heading(1, InlineContent::plain("Section"));
+    let original_config = doc.config.clone();
+    let mut updated_config = original_config.clone();
+    updated_config.set_active_margins_pt(Edges::all(18.0));
+
+    let applied = doc.apply(Transaction::new(vec![Step::SetDocumentLayout(Box::new(
+        updated_config.clone(),
+    ))]));
+    assert!(applied.change_set.layout_changed);
+    assert!(applied.change_set.document_changed());
+    assert!(!applied.change_set.structure_changed);
+    assert_eq!(doc.config, updated_config);
+    let saved = Document::from_json(&doc.to_json_pretty().unwrap()).unwrap();
+    assert_eq!(saved.config, updated_config);
+    let undo = doc.apply(applied.inverse);
+    assert_eq!(doc.config, original_config);
+
+    let applied = doc.apply(Transaction::new(vec![Step::SetHeadingCollapseDefault {
+        block_id: heading_id,
+        collapsed: true,
+    }]));
+    assert!(applied.change_set.document_changed());
+    assert!(!applied.change_set.structure_changed);
+    assert!(
+        doc.find_block(heading_id)
+            .unwrap()
+            .kind
+            .heading_data()
+            .unwrap()
+            .collapsed
+    );
+    doc.apply(applied.inverse);
+    assert!(
+        !doc.find_block(heading_id)
+            .unwrap()
+            .kind
+            .heading_data()
+            .unwrap()
+            .collapsed
+    );
+    assert!(undo.change_set.document_changed());
+}
+#[test]
 fn interaction_policy_gates_user_commands_while_allowing_programmatic() {
     let heading_id = BlockId(1);
     let insert = RichCommand::InsertText("hello".into());

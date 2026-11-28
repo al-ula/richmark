@@ -374,7 +374,7 @@ pub(super) fn execute_component_command(
             steps.push(Step::SetComponents { components });
         }
         C::CaptureSelectionAsBuildingBlock { id, name } => {
-            let Some(fragment) = view.selected_fragment() else {
+            let Some(fragment) = view.query(crate::model::SelectedFragment) else {
                 return CommandOutcome::NoOp;
             };
             let blocks = fragment.to_block_nodes(&mut Document::new());

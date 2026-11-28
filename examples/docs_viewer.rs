@@ -8,11 +8,12 @@ use gpui_kit::{
 use gpui_rich::gpui::{
     BlockRenderContext, BlockRenderer, CanvasDragSource, CompletionAccept, CompletionAcceptKeys,
     CompletionBlockScope, CompletionDetail, CompletionItem, CompletionProvider,
-    CompletionQueryContext, CompletionQueryResult, CompletionTrigger, CustomRenderOutput,
-    HoverTarget, InlineRenderContext, InlineRenderer, MemoryAssetProvider, OverlayAlign,
-    OverlayAnchor, OverlayDismissPolicy, OverlayId, OverlayPlacement, OverlaySide, OverlaySpec,
-    OverlayZLayer, RichDocumentEvent, RichDocumentView, RichEditor, RichTheme, ToolbarState,
-    ViewState, fuzzy_match_label, inline_preview_suffix,
+    CompletionQueryContext, CompletionQueryResult, CompletionTrigger, ConfigChange,
+    CustomRenderOutput, HoverTarget, InlineRenderContext, InlineRenderer, MemoryAssetProvider,
+    OverlayAlign, OverlayAnchor, OverlayDismissPolicy, OverlayId, OverlayPlacement, OverlaySide,
+    OverlaySpec, OverlayZLayer, RichDocumentEvent, RichDocumentView, RichEditor, RichTheme,
+    ThemeSource, ToolbarState, ViewConfig, ViewConfigPatch, ViewState, fuzzy_match_label,
+    inline_preview_suffix,
 };
 use gpui_rich::layout::{InlineBoxMetrics, Insets, pt_to_px};
 use gpui_rich::model::{
@@ -757,7 +758,7 @@ fn sync_selection_bubble_overlay(view: &mut RichDocumentView, cx: &mut Context<R
     let overlay_id = OverlayId::new(SELECTION_BUBBLE_OVERLAY_ID);
     let show = view.policy().editing.enabled
         && matches!(
-            &view.selection,
+            &view.query(gpui_rich::model::SelectionState).selection,
             Some(gpui_rich::model::DocumentSelection::Text { anchor, focus, .. }) if anchor != focus
         );
     if !show {
@@ -909,15 +910,21 @@ impl DocsViewerApp {
         let assets = MemoryAssetProvider::new();
         let document = build_sample_document(&assets);
         let document_view = cx.new(|cx| {
-            let mut view = RichDocumentView::new(document, cx)
-                .with_asset_provider(assets)
-                .with_decoration_provider(RustSyntaxDecorationProvider)
-                .with_chrome_metrics(gpui_rich::layout::BlockChromeMetrics {
-                    code_line_number_gutter_pt: 28.0,
+            let mut view = RichDocumentView::new_with_config(
+                document,
+                ViewConfig {
+                    chrome_metrics: gpui_rich::layout::BlockChromeMetrics {
+                        code_line_number_gutter_pt: 28.0,
+                        ..Default::default()
+                    },
+                    emit_hover_events: true,
                     ..Default::default()
-                });
+                },
+                cx,
+            )
+            .with_asset_provider(assets)
+            .with_decoration_provider(RustSyntaxDecorationProvider);
             view.register_markdown_input_rules();
-            view.set_hover_events_enabled(true);
             if let Err(error) = view.register_block_renderer(CalloutBlockRenderer, cx) {
                 eprintln!("docs_viewer: failed to register callout renderer: {error}");
             }
@@ -1043,7 +1050,7 @@ impl DocsViewerApp {
         if matches!(
             self.document_view
                 .read(cx)
-                .document
+                .document()
                 .config
                 .horizontal_layout,
             HorizontalLayout::Paper(_)
@@ -1170,7 +1177,13 @@ impl Render for DocsViewerApp {
                                     Some(Box::new(SourceDemoPresentation)),
                                     cx,
                                 );
-                                view.set_policy(editable_policy(), cx);
+                                view.configure(
+                                    ViewConfigPatch {
+                                        policy: ConfigChange::Set(editable_policy()),
+                                        ..ViewConfigPatch::default()
+                                    },
+                                    cx,
+                                );
                             }
                         });
                         cx.notify();
@@ -1374,7 +1387,13 @@ impl Render for DocsViewerApp {
                     cx.listener(|this, _event, _window, cx| {
                         this.status_message = SharedString::from("Viewer");
                         this.document_view.update(cx, |view, cx| {
-                            view.set_policy(InteractionPolicy::viewer(), cx);
+                            view.configure(
+                                ViewConfigPatch {
+                                    policy: ConfigChange::Set(InteractionPolicy::viewer()),
+                                    ..ViewConfigPatch::default()
+                                },
+                                cx,
+                            );
                             sync_selection_bubble_overlay(view, cx);
                         });
                         cx.notify();
@@ -1393,7 +1412,13 @@ impl Render for DocsViewerApp {
                     cx.listener(|this, _event, _window, cx| {
                         this.status_message = SharedString::from("Editable");
                         this.document_view.update(cx, |view, cx| {
-                            view.set_policy(editable_policy(), cx);
+                            view.configure(
+                                ViewConfigPatch {
+                                    policy: ConfigChange::Set(editable_policy()),
+                                    ..ViewConfigPatch::default()
+                                },
+                                cx,
+                            );
                             sync_selection_bubble_overlay(view, cx);
                         });
                         cx.notify();
@@ -1412,7 +1437,13 @@ impl Render for DocsViewerApp {
                     cx.listener(|this, _event, _window, cx| {
                         this.status_message = SharedString::from("Static Preview");
                         this.document_view.update(cx, |view, cx| {
-                            view.set_policy(InteractionPolicy::static_preview(), cx);
+                            view.configure(
+                                ViewConfigPatch {
+                                    policy: ConfigChange::Set(InteractionPolicy::static_preview()),
+                                    ..ViewConfigPatch::default()
+                                },
+                                cx,
+                            );
                             sync_selection_bubble_overlay(view, cx);
                         });
                         cx.notify();
@@ -1444,7 +1475,15 @@ impl Render for DocsViewerApp {
                             RichTheme::light()
                         };
                         this.document_view.update(cx, |view, cx| {
-                            view.set_theme(next_theme, cx);
+                            view.configure(
+                                ViewConfigPatch {
+                                    theme: ConfigChange::Set(ThemeSource::Explicit(Box::new(
+                                        next_theme,
+                                    ))),
+                                    ..ViewConfigPatch::default()
+                                },
+                                cx,
+                            );
                         });
                         cx.notify();
                     }),

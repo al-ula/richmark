@@ -127,7 +127,12 @@ pub(super) fn paint_block_chrome(
             if !controls.heading_chevrons {
                 return;
             }
-            let symbol = if *collapsed { "▸" } else { "▾" };
+            let collapsed = controls
+                .heading_collapse_overrides
+                .get(&layout.id)
+                .copied()
+                .unwrap_or(*collapsed);
+            let symbol = if collapsed { "▸" } else { "▾" };
             let glyph_origin = to_window(
                 block_x + chevron_rect.x + pt_to_px(2.0, zoom),
                 block_y + chevron_rect.y + pt_to_px(1.0, zoom),

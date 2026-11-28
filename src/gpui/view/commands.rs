@@ -3,22 +3,13 @@
 use super::*;
 
 impl RichDocumentView {
-    /// Sets document or paper margins through [`RichCommand::SetMargins`].
-    pub fn set_margins(&mut self, margins_pt: Edges, cx: &mut Context<Self>) -> CommandOutcome {
-        self.dispatch_command_with_source(
-            RichCommand::SetMargins(margins_pt),
-            CommandSource::Programmatic,
-            cx,
-        )
-    }
-
     /// Dispatches a user-initiated [`RichCommand`] through middleware, policy checks, and events.
     pub fn dispatch_command(
         &mut self,
         command: RichCommand,
         cx: &mut Context<Self>,
     ) -> CommandOutcome {
-        self.dispatch_command_with_source(command, CommandSource::User, cx)
+        self.dispatch_command_using(command, CommandSource::User, cx, Self::execute_command)
     }
 
     /// Dispatches a programmatic [`RichCommand`] bypassing user-only [`InteractionPolicy`] gates
@@ -28,16 +19,25 @@ impl RichDocumentView {
         command: RichCommand,
         cx: &mut Context<Self>,
     ) -> CommandOutcome {
-        self.dispatch_command_with_source(command, CommandSource::Programmatic, cx)
+        self.dispatch_command_using(
+            command,
+            CommandSource::Programmatic,
+            cx,
+            Self::execute_command,
+        )
     }
 
-    /// Central command execution seam for toolbars, GPUI actions, mouse interactions,
-    /// command palettes, programmatic APIs, editing mutations, and typed extension commands.
-    pub fn dispatch_command_with_source(
+    fn dispatch_command_using(
         &mut self,
         command: RichCommand,
         source: CommandSource,
         cx: &mut Context<Self>,
+        execute: impl FnOnce(
+            &mut Self,
+            &RichCommand,
+            CommandSource,
+            &mut Context<Self>,
+        ) -> CommandOutcome,
     ) -> CommandOutcome {
         let mut current_command = command;
         let mut resolution = self.extensions.resolve_command(&current_command);
@@ -121,10 +121,12 @@ impl RichDocumentView {
         {
             self.pending_input_rule_undo = None;
         }
-        let outcome = self.execute_command(&current_command, source, cx);
+        let outcome = execute(self, &current_command, source, cx);
         if source == CommandSource::User {
             match &current_command {
                 RichCommand::InsertText(_)
+                | RichCommand::ReplaceText { .. }
+                | RichCommand::ReplaceWithInlineObject { .. }
                 | RichCommand::Delete {
                     direction: MoveDirection::Backward,
                     unit: MoveUnit::Grapheme,
@@ -156,8 +158,8 @@ impl RichDocumentView {
         outcome
     }
 
-    /// Applies `transaction` to the document, synchronizes scroll-anchored layout, updates history
-    /// when requested, invokes `after_transaction` middleware, and emits host events.
+    /// Applies a trusted host transaction directly. This bypasses user command policy and
+    /// `before_command`; it still synchronizes layout, runs `after_transaction`, and emits events.
     pub fn apply_transaction(
         &mut self,
         transaction: Transaction,
@@ -176,7 +178,7 @@ impl RichDocumentView {
     }
 
     /// Applies `transaction` with an optional [`HistoryMergeGroup`] for typing/deletion coalescing.
-    pub fn apply_transaction_grouped(
+    pub(super) fn apply_transaction_grouped(
         &mut self,
         transaction: Transaction,
         history_group: Option<HistoryMergeGroup>,
@@ -204,7 +206,7 @@ impl RichDocumentView {
         let anchor = self.flow.capture_anchor(self.scroll_y);
         let next_selection = transaction.selection_after.clone();
         let applied = self.document.apply(transaction);
-        if applied.change_set.dirty_blocks.is_empty() && !applied.change_set.structure_changed {
+        if !applied.change_set.document_changed() {
             return applied.change_set;
         }
 
@@ -222,6 +224,7 @@ impl RichDocumentView {
 
         if !text_only
             || applied.change_set.structure_changed
+            || applied.change_set.layout_changed
             || !self.flow.mark_text_edits(
                 &self.document,
                 self.last_viewport_bounds.size.width.into(),
@@ -241,6 +244,166 @@ impl RichDocumentView {
         applied.change_set
     }
 
+    pub(crate) fn dispatch_completion_command(
+        &mut self,
+        command: RichCommand,
+        range: &Range<DocPos>,
+        cx: &mut Context<Self>,
+    ) -> CommandOutcome {
+        self.dispatch_command_using(
+            command,
+            CommandSource::User,
+            cx,
+            |view, command, source, cx| {
+                if !view.policy.editing.enabled {
+                    return CommandOutcome::RejectedReadOnly;
+                }
+                if !command.is_document_mutation() {
+                    let deletion = RichCommand::ReplaceText {
+                        range: Box::new(range.clone()),
+                        text: String::new(),
+                    };
+                    let outcome = view.execute_command(&deletion, source, cx);
+                    return if outcome == CommandOutcome::Executed {
+                        view.execute_command(command, source, cx)
+                    } else {
+                        outcome
+                    };
+                }
+                view.execute_completion_edit(command, range, source, cx)
+            },
+        )
+    }
+
+    fn execute_completion_edit(
+        &mut self,
+        command: &RichCommand,
+        range: &Range<DocPos>,
+        source: CommandSource,
+        cx: &mut Context<Self>,
+    ) -> CommandOutcome {
+        if let RichCommand::InsertText(text) = command {
+            return self.execute_command(
+                &RichCommand::ReplaceText {
+                    range: Box::new(range.clone()),
+                    text: text.clone(),
+                },
+                source,
+                cx,
+            );
+        }
+        if self.source.is_some() {
+            return CommandOutcome::Unsupported;
+        }
+        if let RichCommand::InsertInlineObject(object) = command {
+            return self.execute_insert_inline_object(Some(range), object.clone(), cx);
+        }
+        let Some((start, end, _)) = self.replacement_selection(Some(range)) else {
+            return CommandOutcome::NoOp;
+        };
+        let Some(block_id) = start.leaf_block_id() else {
+            return CommandOutcome::NoOp;
+        };
+        if end.leaf_block_id() != Some(block_id) || start.offset >= end.offset {
+            return CommandOutcome::NoOp;
+        }
+        let offsets = start.offset..end.offset;
+        let Some(inline) = self
+            .document
+            .find_block_mut(block_id)
+            .and_then(|block| block.kind.inline_content_mut())
+        else {
+            return CommandOutcome::NoOp;
+        };
+        // Planners inspect post-trigger text without publishing changes to the live editor.
+        let mut staged = inline.clone();
+        drop(staged.delete_range(offsets.clone()));
+        let original = std::mem::replace(inline, staged);
+        let caret = DocumentSelection::caret(start.clone(), Affinity::Downstream);
+        let plan = self.plan_completion_edit(command, block_id, &start, &caret);
+        if let Some(inline) = self
+            .document
+            .find_block_mut(block_id)
+            .and_then(|block| block.kind.inline_content_mut())
+        {
+            *inline = original;
+        }
+        let mut transaction = match plan {
+            Ok(Some(transaction)) => transaction,
+            Ok(None) => return CommandOutcome::NoOp,
+            Err(outcome) => return outcome,
+        };
+        transaction.steps.insert(
+            0,
+            Step::DeleteRange {
+                block_id,
+                range: offsets,
+            },
+        );
+        transaction.selection_before = self.selection.clone();
+        if transaction.selection_after.is_none() {
+            transaction.selection_after = Some(caret);
+        }
+        self.ime_preedit = None;
+        self.commit_atomic(transaction, cx)
+    }
+
+    fn plan_completion_edit(
+        &mut self,
+        command: &RichCommand,
+        block_id: BlockId,
+        pos: &DocPos,
+        caret: &DocumentSelection,
+    ) -> Result<Option<Transaction>, CommandOutcome> {
+        let transaction = match command {
+            RichCommand::SetHeading(level) => {
+                let steps = self.heading_steps(*level, vec![block_id]);
+                (!steps.is_empty()).then(|| Transaction::new(steps))
+            }
+            RichCommand::ToggleList(kind) => {
+                let steps = self.list_steps(*kind, vec![block_id]);
+                (!steps.is_empty()).then(|| Transaction::new(steps))
+            }
+            RichCommand::ToggleBlockquote => self
+                .document
+                .build_toggle_blockquote_transaction(&[block_id], Some(caret.clone())),
+            RichCommand::ToggleCodeBlock => self
+                .document
+                .build_toggle_code_block_transaction(&[block_id], Some(caret.clone())),
+            RichCommand::InsertHorizontalRule => self
+                .document
+                .build_insert_horizontal_rule_transaction(pos, Some(caret.clone())),
+            RichCommand::InsertTable {
+                rows,
+                columns,
+                with_header,
+            } => self.document.build_insert_table_transaction(
+                pos,
+                *rows,
+                *columns,
+                *with_header,
+                Some(caret.clone()),
+            ),
+            RichCommand::Extension(invocation) => match self.extensions.execute_extension_command(
+                invocation,
+                &self.document,
+                Some(caret),
+            ) {
+                CommandExecutionResult::Edit {
+                    transaction: Some(transaction),
+                    next_block_id,
+                    ..
+                } if !transaction.steps.is_empty() => {
+                    self.document.reserve_block_ids_up_to(next_block_id);
+                    Some(*transaction)
+                }
+                _ => None,
+            },
+            _ => return Err(CommandOutcome::Unsupported),
+        };
+        Ok(transaction)
+    }
+
     fn execute_command(
         &mut self,
         command: &RichCommand,
@@ -252,26 +415,14 @@ impl RichDocumentView {
         }
         match command {
             RichCommand::SetHorizontalLayout(layout) => {
-                if self.document.config.horizontal_layout == *layout {
-                    return CommandOutcome::NoOp;
-                }
-                let anchor = self.flow.capture_anchor(self.scroll_y);
-                self.document.config.horizontal_layout = *layout;
-                self.scroll_x = 0.0;
-                self.resync_layout_with_anchor(anchor);
-                cx.notify();
-                CommandOutcome::Executed
+                let mut config = self.document.config.clone();
+                config.horizontal_layout = *layout;
+                self.execute_document_layout(config, cx)
             }
             RichCommand::SetMargins(margins) => {
-                let clamped = margins.clamped_non_negative();
-                if self.document.config.active_margins_pt() == clamped {
-                    return CommandOutcome::NoOp;
-                }
-                let anchor = self.flow.capture_anchor(self.scroll_y);
-                self.document.config.set_active_margins_pt(clamped);
-                self.resync_layout_with_anchor(anchor);
-                cx.notify();
-                CommandOutcome::Executed
+                let mut config = self.document.config.clone();
+                config.set_active_margins_pt(*margins);
+                self.execute_document_layout(config, cx)
             }
             RichCommand::SetZoom(target_zoom) => self.apply_zoom(*target_zoom, cx),
             RichCommand::AdjustZoom(delta) => self.apply_zoom(self.zoom + *delta, cx),
@@ -426,17 +577,30 @@ impl RichDocumentView {
                 object_id,
             } => self.execute_activate_smart_chip(*block_id, *object_id, cx),
             RichCommand::ToggleHeadingCollapsed(heading_id) => {
-                let change_set = self.apply_transaction(
-                    Transaction::new(vec![Step::ToggleHeadingCollapsed {
-                        block_id: *heading_id,
-                    }]),
-                    false,
-                    cx,
-                );
-                if change_set.dirty_blocks.is_empty() && !change_set.structure_changed {
+                let Some(block) = self.document.find_block(*heading_id) else {
+                    return CommandOutcome::NoOp;
+                };
+                if block.kind.heading_data().is_none() {
                     return CommandOutcome::NoOp;
                 }
+                let collapsed = !self.flow.heading_collapsed(block);
+                let anchor = self.flow.capture_anchor(self.scroll_y);
+                self.flow
+                    .set_heading_collapsed_override(*heading_id, collapsed);
+                self.resync_layout_with_anchor(anchor);
+                self.refresh_search_matches();
+                cx.notify();
                 CommandOutcome::Executed
+            }
+            RichCommand::SetHeadingCollapseDefault {
+                block_id,
+                collapsed,
+            } => {
+                let transaction = Transaction::new(vec![Step::SetHeadingCollapseDefault {
+                    block_id: *block_id,
+                    collapsed: *collapsed,
+                }]);
+                self.commit_atomic(transaction, cx)
             }
             RichCommand::Undo => {
                 self.ime_preedit = None;
@@ -479,8 +643,14 @@ impl RichDocumentView {
                     self.execute_insert_text_inner(text, cx)
                 }
             }
+            RichCommand::ReplaceText { range, text } => {
+                self.execute_replace_text(Some(range), text, cx)
+            }
             RichCommand::InsertInlineObject(object) => {
-                self.execute_insert_inline_object(object.clone(), cx)
+                self.execute_insert_inline_object(None, object.clone(), cx)
+            }
+            RichCommand::ReplaceWithInlineObject { range, object } => {
+                self.execute_insert_inline_object(Some(range), object.clone(), cx)
             }
             RichCommand::ToggleChecklistItem(block_id) => {
                 self.execute_toggle_checklist_item(*block_id, cx)
@@ -568,6 +738,32 @@ impl RichDocumentView {
         }
     }
 
+    fn execute_document_layout(
+        &mut self,
+        config: crate::model::DocumentLayoutConfig,
+        cx: &mut Context<Self>,
+    ) -> CommandOutcome {
+        self.commit_atomic(
+            Transaction::new(vec![Step::SetDocumentLayout(Box::new(config))]),
+            cx,
+        )
+    }
+
+    fn commit_atomic(
+        &mut self,
+        transaction: Transaction,
+        cx: &mut Context<Self>,
+    ) -> CommandOutcome {
+        if self
+            .apply_transaction(transaction, true, cx)
+            .document_changed()
+        {
+            CommandOutcome::Executed
+        } else {
+            CommandOutcome::NoOp
+        }
+    }
+
     fn execute_move_caret(
         &mut self,
         direction: MoveDirection,
@@ -578,7 +774,7 @@ impl RichDocumentView {
         self.ime_preedit = None;
         self.history.break_coalescing();
 
-        let visible_leaves = self.document.collect_visible_leaf_blocks();
+        let visible_leaves = self.flow.visible_leaf_blocks(&self.document);
         if visible_leaves.is_empty() {
             return CommandOutcome::NoOp;
         }
@@ -795,12 +991,20 @@ impl RichDocumentView {
         raw_text: &str,
         cx: &mut Context<Self>,
     ) -> CommandOutcome {
-        let normalized = raw_text.replace("\r\n", "\n").replace('\r', "\n");
-        let Some((anchor, focus, stored_marks)) = self.active_text_selection() else {
+        self.execute_replace_text(None, raw_text, cx)
+    }
+
+    fn execute_replace_text(
+        &mut self,
+        range: Option<&Range<DocPos>>,
+        raw_text: &str,
+        cx: &mut Context<Self>,
+    ) -> CommandOutcome {
+        let Some((anchor, focus, stored_marks)) = self.replacement_selection(range) else {
             return CommandOutcome::NoOp;
         };
         let selection_before = self.selection.clone();
-        let was_collapsed = anchor == focus;
+        let was_collapsed = range.is_none() && anchor == focus;
 
         let Some((mut steps, caret_pos)) = self.document.delete_selection_steps(&anchor, &focus)
         else {
@@ -808,6 +1012,11 @@ impl RichDocumentView {
         };
         let Some(block_id) = caret_pos.leaf_block_id() else {
             return CommandOutcome::NoOp;
+        };
+        let normalized = if raw_text.contains('\r') {
+            std::borrow::Cow::Owned(raw_text.replace("\r\n", "\n").replace('\r', "\n"))
+        } else {
+            std::borrow::Cow::Borrowed(raw_text)
         };
 
         if normalized.is_empty() {
@@ -818,10 +1027,11 @@ impl RichDocumentView {
                 selection_before,
                 Some(DocumentSelection::caret(caret_pos, Affinity::Downstream)),
             );
-            self.apply_transaction_grouped(transaction, Some(HistoryMergeGroup::Atomic), cx);
-            return CommandOutcome::Executed;
+            self.ime_preedit = None;
+            return self.commit_atomic(transaction, cx);
         }
 
+        self.ime_preedit = None;
         let is_code_block = self
             .document
             .find_block(block_id)
@@ -848,7 +1058,7 @@ impl RichDocumentView {
         steps.push(Step::InsertText {
             block_id,
             offset: caret_pos.offset,
-            text: normalized,
+            text: normalized.into_owned(),
             style: stored_marks,
         });
 
@@ -871,11 +1081,35 @@ impl RichDocumentView {
         CommandOutcome::Executed
     }
 
+    fn replacement_selection(
+        &self,
+        range: Option<&Range<DocPos>>,
+    ) -> Option<(DocPos, DocPos, Option<InlineStyle>)> {
+        match range {
+            None => self.active_text_selection(),
+            Some(range) => {
+                let resolve = |position: &DocPos| {
+                    let block_id = position.leaf_block_id()?;
+                    let content = self.document.find_block(block_id)?.kind.inline_content()?;
+                    content
+                        .text
+                        .is_char_boundary(position.offset)
+                        .then_some(())?;
+                    self.document.doc_pos_for_block(block_id, position.offset)
+                };
+                let start = resolve(&range.start)?;
+                let end = resolve(&range.end)?;
+                let marks = self.active_text_selection().and_then(|(_, _, marks)| marks);
+                Some((start, end, marks))
+            }
+        }
+    }
+
     fn execute_insert_multiline_text(
         &mut self,
         normalized: &str,
-        initial_delete_steps: Vec<Step>,
-        caret_pos: DocPos,
+        mut steps: Vec<Step>,
+        mut caret_pos: DocPos,
         stored_marks: Option<crate::model::InlineStyle>,
         selection_before: Option<DocumentSelection>,
         cx: &mut Context<Self>,
@@ -886,69 +1120,65 @@ impl RichDocumentView {
         let Some((target, start_index)) = self.document.locate_block(first_block_id) else {
             return CommandOutcome::NoOp;
         };
-        let Some(first_block) = self.document.find_block(first_block_id).cloned() else {
-            return CommandOutcome::NoOp;
-        };
-        let Some(first_inline) = first_block.kind.inline_content() else {
-            return CommandOutcome::NoOp;
-        };
-
-        let anchor_scroll = self.flow.capture_anchor(self.scroll_y);
-        let mut combined_inverse_steps = Vec::new();
-        let mut combined_change_set = ChangeSet::default();
-
-        // Apply any selection deletion first so offsets on `first_block_id` are exact.
-        if !initial_delete_steps.is_empty() {
-            let applied_del = self.document.apply(Transaction::new(initial_delete_steps));
-            combined_inverse_steps.extend(applied_del.inverse.steps);
-            combined_change_set.structure_changed |= applied_del.change_set.structure_changed;
-            for dirty in applied_del.change_set.dirty_blocks {
-                if !combined_change_set.dirty_blocks.contains(&dirty) {
-                    combined_change_set.dirty_blocks.push(dirty);
-                }
-            }
-        }
-
-        let current_inline = self
+        let Some(first_inline) = self
             .document
             .find_block(first_block_id)
             .and_then(|block| block.kind.inline_content())
-            .cloned()
-            .unwrap_or_else(|| first_inline.clone());
-        let split_offset = caret_pos.offset.min(current_inline.len());
-        let trailing_after_caret = current_inline.slice(split_offset..current_inline.len());
-
-        let lines: Vec<&str> = normalized.split('\n').collect();
-        let mut steps = Vec::new();
-        if split_offset < current_inline.len() {
+        else {
+            return CommandOutcome::NoOp;
+        };
+        let split_offset = caret_pos.offset.min(first_inline.len());
+        let trailing = steps
+            .iter()
+            .rev()
+            .find_map(|step| match step {
+                Step::InsertContent {
+                    block_id,
+                    offset,
+                    content,
+                } if *block_id == first_block_id && *offset == split_offset => {
+                    Some(content.clone())
+                }
+                Step::DeleteRange { block_id, range }
+                    if *block_id == first_block_id && range.start == split_offset =>
+                {
+                    Some(first_inline.slice(range.end..first_inline.len()))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| first_inline.slice(split_offset..first_inline.len()));
+        if !trailing.is_empty() {
             steps.push(Step::DeleteRange {
                 block_id: first_block_id,
-                range: split_offset..current_inline.len(),
+                range: split_offset..split_offset + trailing.len(),
             });
         }
-        if let Some(first_line) = lines.first()
-            && !first_line.is_empty()
-        {
+        let mut lines = normalized.split('\n').enumerate().peekable();
+        let Some((_, first_line)) = lines.next() else {
+            return CommandOutcome::NoOp;
+        };
+        if !first_line.is_empty() {
             steps.push(Step::InsertText {
                 block_id: first_block_id,
                 offset: split_offset,
-                text: (*first_line).to_string(),
+                text: first_line.to_owned(),
                 style: stored_marks.clone(),
             });
         }
 
-        let mut last_block_id = first_block_id;
-        let mut last_offset = split_offset + lines.first().map(|s| s.len()).unwrap_or(0);
-
-        for (line_offset, line_text) in lines.iter().enumerate().skip(1) {
+        let Some(PathSegment::Block(last_block_id)) = caret_pos.path.last_mut() else {
+            return CommandOutcome::NoOp;
+        };
+        caret_pos.offset = split_offset + first_line.len();
+        while let Some((line_offset, line_text)) = lines.next() {
             let new_id = self.document.alloc_block_id();
             let mut content = InlineContent::empty();
             if !line_text.is_empty() {
                 content.push_text(line_text, stored_marks.clone().unwrap_or_default());
             }
             let caret_in_line = content.len();
-            if line_offset + 1 == lines.len() && !trailing_after_caret.is_empty() {
-                content.insert_content(caret_in_line, &trailing_after_caret);
+            if lines.peek().is_none() && !trailing.is_empty() {
+                content.insert_content(caret_in_line, &trailing);
             }
             let new_block = crate::model::BlockNode::new(
                 new_id,
@@ -960,42 +1190,15 @@ impl RichDocumentView {
                 index: start_index + line_offset,
                 block: new_block,
             });
-            last_block_id = new_id;
-            last_offset = caret_in_line;
+            *last_block_id = new_id;
+            caret_pos.offset = caret_in_line;
         }
 
-        let applied_paste = self.document.apply(Transaction::new(steps));
-        let mut merged_inverse = applied_paste.inverse.steps;
-        merged_inverse.extend(combined_inverse_steps);
-        combined_change_set.structure_changed |= applied_paste.change_set.structure_changed;
-        for dirty in applied_paste.change_set.dirty_blocks {
-            if !combined_change_set.dirty_blocks.contains(&dirty) {
-                combined_change_set.dirty_blocks.push(dirty);
-            }
-        }
-
-        let next_selection = self
-            .document
-            .doc_pos_for_block(last_block_id, last_offset)
-            .map(|pos| DocumentSelection::caret(pos, Affinity::Downstream));
-
-        self.history.push_inverse_grouped(
-            Transaction {
-                steps: merged_inverse,
-                selection_before: next_selection.clone(),
-                selection_after: selection_before,
-            },
-            HistoryMergeGroup::Atomic,
+        let transaction = Transaction::new(steps).with_selections(
+            selection_before,
+            Some(DocumentSelection::caret(caret_pos, Affinity::Downstream)),
         );
-        if let Some(selection) = next_selection {
-            self.update_selection(Some(selection), cx);
-        }
-        self.resync_layout_with_anchor(anchor_scroll);
-        self.notify_transaction_applied(combined_change_set, cx);
-        self.reset_caret_blink(cx);
-        self.ensure_caret_visible();
-        cx.notify();
-        CommandOutcome::Executed
+        self.commit_atomic(transaction, cx)
     }
 
     fn execute_delete(
@@ -1507,12 +1710,13 @@ impl RichDocumentView {
 
     fn execute_insert_inline_object(
         &mut self,
+        range: Option<&Range<DocPos>>,
         object: InlineObject,
         cx: &mut Context<Self>,
     ) -> CommandOutcome {
         self.ime_preedit = None;
         self.history.break_coalescing();
-        let Some((anchor, focus, stored_marks)) = self.active_text_selection() else {
+        let Some((anchor, focus, stored_marks)) = self.replacement_selection(range) else {
             return CommandOutcome::NoOp;
         };
         let selection_before = self.selection.clone();
@@ -1802,10 +2006,28 @@ impl RichDocumentView {
     ) -> CommandOutcome {
         self.ime_preedit = None;
         self.history.break_coalescing();
-        let block_ids = self.selected_leaf_block_ids();
-        if block_ids.is_empty() {
+        let steps = self.heading_steps(target_level, self.selected_leaf_block_ids());
+        if steps.is_empty() {
             return CommandOutcome::NoOp;
         }
+        let selection_before = self.selection.clone();
+        let selection_after = selection_before.clone().map(|mut selection| {
+            if let DocumentSelection::Text {
+                stored_marks: Some(marks),
+                ..
+            } = &mut selection
+            {
+                marks.font_size_pt = None;
+            }
+            selection
+        });
+        self.commit_atomic(
+            Transaction::new(steps).with_selections(selection_before, selection_after),
+            cx,
+        )
+    }
+
+    fn heading_steps(&self, target_level: Option<u8>, block_ids: Vec<BlockId>) -> Vec<Step> {
         let clamped_level = target_level.map(|level| level.clamp(1, 6));
         let mut steps = Vec::new();
 
@@ -1851,7 +2073,14 @@ impl RichDocumentView {
 
             let (next_kind, next_style) = match clamped_level {
                 Some(level) => (
-                    BlockKind::heading(level, false, content),
+                    BlockKind::heading(
+                        level,
+                        block
+                            .kind
+                            .heading_data()
+                            .is_some_and(|heading| heading.collapsed),
+                        content,
+                    ),
                     BlockStyle::named(StyleId::heading(level)).with_align(align),
                 ),
                 None => (
@@ -1869,35 +2098,7 @@ impl RichDocumentView {
             });
         }
 
-        if steps.is_empty() {
-            return CommandOutcome::NoOp;
-        }
-        let selection_before = self.selection.clone();
-        let selection_after = selection_before.clone().map(|selection| match selection {
-            DocumentSelection::Text {
-                anchor,
-                focus,
-                affinity,
-                goal_x,
-                mut stored_marks,
-            } => {
-                if let Some(marks) = stored_marks.as_mut() {
-                    marks.font_size_pt = None;
-                }
-                DocumentSelection::Text {
-                    anchor,
-                    focus,
-                    affinity,
-                    goal_x,
-                    stored_marks,
-                }
-            }
-            other => other,
-        });
-        let transaction =
-            Transaction::new(steps).with_selections(selection_before, selection_after);
-        self.apply_transaction_grouped(transaction, Some(HistoryMergeGroup::Atomic), cx);
-        CommandOutcome::Executed
+        steps
     }
 
     fn execute_toggle_list(
@@ -1907,7 +2108,18 @@ impl RichDocumentView {
     ) -> CommandOutcome {
         self.ime_preedit = None;
         self.history.break_coalescing();
-        let block_ids = self.selected_leaf_block_ids();
+        let steps = self.list_steps(target_kind, self.selected_leaf_block_ids());
+        if steps.is_empty() {
+            return CommandOutcome::NoOp;
+        }
+        let selection = self.selection.clone();
+        self.commit_atomic(
+            Transaction::new(steps).with_selections(selection.clone(), selection),
+            cx,
+        )
+    }
+
+    fn list_steps(&self, target_kind: ListKind, block_ids: Vec<BlockId>) -> Vec<Step> {
         let convertible: Vec<BlockId> = block_ids
             .into_iter()
             .filter(|block_id| {
@@ -1917,7 +2129,7 @@ impl RichDocumentView {
             })
             .collect();
         if convertible.is_empty() {
-            return CommandOutcome::NoOp;
+            return Vec::new();
         }
 
         let all_already_target = convertible.iter().all(|block_id| {
@@ -1988,14 +2200,7 @@ impl RichDocumentView {
             });
         }
 
-        if steps.is_empty() {
-            return CommandOutcome::NoOp;
-        }
-        let selection_snapshot = self.selection.clone();
-        let transaction =
-            Transaction::new(steps).with_selections(selection_snapshot.clone(), selection_snapshot);
-        self.apply_transaction_grouped(transaction, Some(HistoryMergeGroup::Atomic), cx);
-        CommandOutcome::Executed
+        steps
     }
 
     fn execute_paste_html(
@@ -2443,7 +2648,7 @@ impl RichDocumentView {
                 self.document.reserve_block_ids_up_to(next_block_id);
                 let change_set =
                     self.apply_transaction_grouped(*transaction, Some(history_group), cx);
-                if change_set.dirty_blocks.is_empty() && !change_set.structure_changed {
+                if !change_set.document_changed() {
                     CommandOutcome::NoOp
                 } else {
                     CommandOutcome::Executed
@@ -2692,119 +2897,6 @@ impl RichDocumentView {
         None
     }
 
-    /// Returns the resolved inline text style at the active caret or selection start,
-    /// incorporating `stored_marks` when set.
-    pub fn active_inline_style(&self) -> Option<ResolvedTextStyle> {
-        let (anchor, focus, stored_marks) = self.active_text_selection()?;
-        let is_collapsed = anchor == focus;
-        let pos = if is_collapsed {
-            focus
-        } else {
-            self.ordered_positions(&anchor, &focus).0
-        };
-        let block_id = pos.leaf_block_id()?;
-        let block = self.document.find_block(block_id)?;
-        let inline = block.kind.inline_content()?;
-        let base_style = block.style.resolved_base_text(
-            &self.document.stylesheet,
-            &self.document.config.default_style,
-        );
-        let local_style = if is_collapsed {
-            stored_marks.unwrap_or_else(|| inline.style_at_caret(pos.offset))
-        } else {
-            inline.style_at(pos.offset)
-        };
-        Some(local_style.resolve(&base_style))
-    }
-
-    /// Returns true when `mark` is active across the active selection or at the collapsed caret.
-    pub fn is_mark_active(&self, mark: MarkKind) -> bool {
-        let Some((anchor, focus, stored_marks)) = self.active_text_selection() else {
-            return false;
-        };
-        if anchor == focus {
-            let Some(block_id) = focus.leaf_block_id() else {
-                return false;
-            };
-            let Some(block) = self.document.find_block(block_id) else {
-                return false;
-            };
-            let Some(inline) = block.kind.inline_content() else {
-                return false;
-            };
-            let base_style = block.style.resolved_base_text(
-                &self.document.stylesheet,
-                &self.document.config.default_style,
-            );
-            let style = stored_marks.unwrap_or_else(|| inline.style_at_caret(focus.offset));
-            return style.is_mark_active(mark, &base_style);
-        }
-        let covered = self.covered_leaf_ranges(&anchor, &focus);
-        self.all_ranges_have_mark(&covered, mark)
-    }
-
-    /// Returns the hyperlink active at the caret or selection start, if any.
-    pub fn active_link(&self) -> Option<LinkTarget> {
-        self.active_inline_style().and_then(|style| style.link)
-    }
-
-    /// Returns the active paragraph alignment for the focused block.
-    pub fn active_text_align(&self) -> Option<TextAlign> {
-        let (_, focus, _) = self.active_text_selection()?;
-        let block_id = focus.leaf_block_id()?;
-        Some(self.document.find_block(block_id)?.style.align)
-    }
-
-    /// Returns `Some(1..=6)` when the focused block is a heading, or `None` otherwise.
-    pub fn active_heading_level(&self) -> Option<u8> {
-        let (_, focus, _) = self.active_text_selection()?;
-        let block_id = focus.leaf_block_id()?;
-        self.document
-            .find_block(block_id)?
-            .kind
-            .heading_data()
-            .map(|heading| heading.level)
-    }
-
-    /// Returns the [`ListKind`] when the focused block is a list item, or `None` otherwise.
-    pub fn active_list_kind(&self) -> Option<ListKind> {
-        let (_, focus, _) = self.active_text_selection()?;
-        let block_id = focus.leaf_block_id()?;
-        self.document
-            .find_block(block_id)?
-            .kind
-            .list_item_data()
-            .map(|item| item.kind)
-    }
-
-    /// Returns `true` when the focused block is nested inside a blockquote container.
-    pub fn is_in_blockquote(&self) -> bool {
-        let Some((_, focus, _)) = self.active_text_selection() else {
-            return false;
-        };
-        focus
-            .path
-            .iter()
-            .rev()
-            .skip(1)
-            .any(|segment| match *segment {
-                PathSegment::Block(id) => self
-                    .document
-                    .find_block(id)
-                    .is_some_and(|block| block.kind.semantic_kind() == block_kinds::BLOCKQUOTE),
-                PathSegment::TableCell { .. } => false,
-            })
-    }
-
-    /// Returns the active code block's ID and optional language tag when the focus is inside a
-    /// code block.
-    pub fn active_code_block(&self) -> Option<(BlockId, Option<String>)> {
-        let (_, focus, _) = self.active_text_selection()?;
-        let block_id = focus.leaf_block_id()?;
-        let code = self.document.find_block(block_id)?.kind.code_block_data()?;
-        Some((block_id, code.language.clone()))
-    }
-
     fn execute_clear_formatting(&mut self, cx: &mut Context<Self>) -> CommandOutcome {
         self.ime_preedit = None;
         self.history.break_coalescing();
@@ -2960,159 +3052,6 @@ impl RichDocumentView {
         CommandOutcome::Executed
     }
 
-    fn collect_selection_resolved_styles(&self) -> Option<Vec<ResolvedTextStyle>> {
-        let (anchor, focus, stored_marks) = self.active_text_selection()?;
-        if anchor == focus {
-            let block_id = focus.leaf_block_id()?;
-            let block = self.document.find_block(block_id)?;
-            let inline = block.kind.inline_content()?;
-            let base_style = block.style.resolved_base_text(
-                &self.document.stylesheet,
-                &self.document.config.default_style,
-            );
-            let local = stored_marks.unwrap_or_else(|| inline.style_at_caret(focus.offset));
-            return Some(vec![local.resolve(&base_style)]);
-        }
-
-        let covered = self.covered_leaf_ranges(&anchor, &focus);
-        let mut styles = Vec::new();
-        for (block_id, range) in covered {
-            if range.is_empty() {
-                continue;
-            }
-            let Some(block) = self.document.find_block(block_id) else {
-                continue;
-            };
-            let Some(inline) = block.kind.inline_content() else {
-                continue;
-            };
-            let base_style = block.style.resolved_base_text(
-                &self.document.stylesheet,
-                &self.document.config.default_style,
-            );
-            for span in &inline.spans {
-                if span.range.end <= range.start || span.range.start >= range.end {
-                    continue;
-                }
-                styles.push(span.style.resolve(&base_style));
-            }
-        }
-        if styles.is_empty() {
-            self.active_inline_style().map(|style| vec![style])
-        } else {
-            Some(styles)
-        }
-    }
-
-    /// Returns whether the active selection has one uniform font family or spans multiple families.
-    pub fn selected_font_family(&self) -> Option<SelectionValue<SharedStr>> {
-        let styles = self.collect_selection_resolved_styles()?;
-        let first = styles.first()?.font_family.clone();
-        if styles.iter().all(|style| style.font_family == first) {
-            Some(SelectionValue::Uniform(first))
-        } else {
-            Some(SelectionValue::Mixed)
-        }
-    }
-
-    /// Returns whether the active selection has one uniform font size (in pt) or spans multiple sizes.
-    pub fn selected_font_size_pt(&self) -> Option<SelectionValue<f32>> {
-        let styles = self.collect_selection_resolved_styles()?;
-        let first = styles.first()?.font_size_pt;
-        if styles
-            .iter()
-            .all(|style| (style.font_size_pt - first).abs() < 0.05)
-        {
-            Some(SelectionValue::Uniform(first))
-        } else {
-            Some(SelectionValue::Mixed)
-        }
-    }
-
-    /// Returns whether the active selection has one uniform text color or spans multiple colors.
-    pub fn selected_text_color(&self) -> Option<SelectionValue<RgbaColor>> {
-        let styles = self.collect_selection_resolved_styles()?;
-        let first = styles.first()?.color;
-        if styles.iter().all(|style| style.color == first) {
-            Some(SelectionValue::Uniform(first))
-        } else {
-            Some(SelectionValue::Mixed)
-        }
-    }
-
-    /// Returns whether `mark` is uniformly on, uniformly off, or mixed across the active selection.
-    pub fn selected_mark_state(&self, mark: MarkKind) -> Option<SelectionValue<bool>> {
-        let styles = self.collect_selection_resolved_styles()?;
-        let first = styles.first()?.is_mark_active(mark);
-        if styles
-            .iter()
-            .all(|style| style.is_mark_active(mark) == first)
-        {
-            Some(SelectionValue::Uniform(first))
-        } else {
-            Some(SelectionValue::Mixed)
-        }
-    }
-
-    /// Returns whether all selected blocks share one [`TextAlign`] or mix multiple alignments.
-    pub fn selected_text_align(&self) -> Option<SelectionValue<TextAlign>> {
-        let block_ids = self.selected_leaf_block_ids();
-        let first_id = *block_ids.first()?;
-        let first_align = self.document.find_block(first_id)?.style.align;
-        for block_id in block_ids.into_iter().skip(1) {
-            if let Some(block) = self.document.find_block(block_id)
-                && block.style.align != first_align
-            {
-                return Some(SelectionValue::Mixed);
-            }
-        }
-        Some(SelectionValue::Uniform(first_align))
-    }
-
-    /// Returns whether all selected blocks share one heading level (`Some(1..=6)` / `None`) or mix levels.
-    pub fn selected_heading_level(&self) -> Option<SelectionValue<Option<u8>>> {
-        let block_ids = self.selected_leaf_block_ids();
-        let first_id = *block_ids.first()?;
-        let heading_of = |block_id: BlockId| {
-            let block = self.document.find_block(block_id)?;
-            Some(block.kind.heading_data().map(|heading| heading.level))
-        };
-        let first_level = heading_of(first_id)?;
-        for block_id in block_ids.into_iter().skip(1) {
-            if let Some(level) = heading_of(block_id)
-                && level != first_level
-            {
-                return Some(SelectionValue::Mixed);
-            }
-        }
-        Some(SelectionValue::Uniform(first_level))
-    }
-
-    /// Returns whether all selected blocks are inside a blockquote (`Uniform(true)` / `Uniform(false)`)
-    /// or span both quoted and unquoted blocks (`Mixed`).
-    pub fn selected_in_blockquote(&self) -> Option<SelectionValue<bool>> {
-        let block_ids = self.selected_leaf_block_ids();
-        let first_id = *block_ids.first()?;
-        let in_quote = |block_id: BlockId| {
-            self.document.path_for_block(block_id).is_some_and(|path| {
-                path.iter().rev().skip(1).any(|segment| match *segment {
-                    PathSegment::Block(id) => self
-                        .document
-                        .find_block(id)
-                        .is_some_and(|block| block.kind.semantic_kind() == block_kinds::BLOCKQUOTE),
-                    PathSegment::TableCell { .. } => false,
-                })
-            })
-        };
-        let first = in_quote(first_id);
-        for block_id in block_ids.into_iter().skip(1) {
-            if in_quote(block_id) != first {
-                return Some(SelectionValue::Mixed);
-            }
-        }
-        Some(SelectionValue::Uniform(first))
-    }
-
     pub(super) fn active_text_selection(
         &self,
     ) -> Option<(DocPos, DocPos, Option<crate::model::InlineStyle>)> {
@@ -3195,7 +3134,7 @@ impl RichDocumentView {
                     next.offset = next_offset;
                     Some(next)
                 } else {
-                    let visible_leaves = self.document.collect_visible_leaf_blocks();
+                    let visible_leaves = self.flow.visible_leaf_blocks(&self.document);
                     let current_index = visible_leaves
                         .iter()
                         .position(|block| block.id == leaf_id)?;
@@ -3219,7 +3158,7 @@ impl RichDocumentView {
                     next.offset = next_offset;
                     Some(next)
                 } else {
-                    let visible_leaves = self.document.collect_visible_leaf_blocks();
+                    let visible_leaves = self.flow.visible_leaf_blocks(&self.document);
                     let current_index = visible_leaves
                         .iter()
                         .position(|block| block.id == leaf_id)?;
@@ -3294,46 +3233,5 @@ impl RichDocumentView {
             middleware.after_transaction(&change_set, &self.document, self.selection.as_ref());
         }
         cx.emit(RichDocumentEvent::DocumentMutated { change_set });
-    }
-
-    /// Convenience wrapper dispatching [`RichCommand::SetZoom`].
-    pub fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) -> CommandOutcome {
-        self.dispatch_command(RichCommand::SetZoom(zoom), cx)
-    }
-
-    /// Convenience wrapper dispatching [`RichCommand::SetHorizontalLayout`].
-    pub fn set_horizontal_layout(
-        &mut self,
-        layout: HorizontalLayout,
-        cx: &mut Context<Self>,
-    ) -> CommandOutcome {
-        self.dispatch_command(RichCommand::SetHorizontalLayout(layout), cx)
-    }
-
-    /// Convenience wrapper dispatching [`RichCommand::ToggleDebugOverlay`].
-    pub fn toggle_debug_overlay(&mut self, cx: &mut Context<Self>) -> CommandOutcome {
-        self.dispatch_command(RichCommand::ToggleDebugOverlay, cx)
-    }
-
-    /// Extracts the rich [`ClipboardFragment`] covered by the current selection.
-    pub fn selected_fragment(&self) -> Option<ClipboardFragment> {
-        let selection = self.selection.as_ref()?;
-        self.document.extract_selection_fragment(selection)
-    }
-
-    /// Extracts the plain UTF-8 text covered by the current selection (TSV for multi-cell table selections).
-    pub fn selected_plain_text(&self) -> Option<String> {
-        if let Some(source) = self.source_buffer() {
-            let range = self.source_selection()?;
-            return (!range.is_empty()).then(|| source.text()[range].to_owned());
-        }
-        let fragment = self.selected_fragment()?;
-        Some(fragment.to_plain_text_with(&clipboard::ComponentClipboardFormatter::new(self)))
-    }
-
-    /// Extracts normalized semantic HTML (`text/html`) covering the current selection.
-    pub fn selected_html(&self) -> Option<String> {
-        let fragment = self.selected_fragment()?;
-        Some(fragment.to_html_with(&clipboard::ComponentClipboardFormatter::new(self)))
     }
 }

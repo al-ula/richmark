@@ -470,7 +470,11 @@ impl CommandMiddleware for CrdtSyncBridge {
         document: &Document,
         _selection: Option<&DocumentSelection>,
     ) {
-        if self.applying_remote {
+        if self.applying_remote
+            || (change_set.layout_changed
+                && !change_set.structure_changed
+                && change_set.dirty_blocks.is_empty())
+        {
             return;
         }
         self.record_local_document_diff(change_set, document);

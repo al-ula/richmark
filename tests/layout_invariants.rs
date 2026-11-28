@@ -113,11 +113,15 @@ fn fenwick_height_index_collapsible_headings_and_scroll_anchor() {
     let anchor = flow.capture_anchor(scroll_at_h2).unwrap();
     assert_eq!(anchor.block_id, h2);
 
-    doc.toggle_heading_collapsed(h1);
+    flow.set_heading_collapsed_override(h1, true);
     flow.sync_document(&doc, 400.0, 1.0);
     assert!(!flow.is_visible(doc.top_level_index(p1).unwrap()));
     assert!(!flow.is_visible(doc.top_level_index(p2).unwrap()));
     assert!(flow.is_visible(doc.top_level_index(h2).unwrap()));
+    let mut second_view = FlowLayout::<MockBackend>::default();
+    second_view.sync_document(&doc, 400.0, 1.0);
+    assert!(second_view.is_visible(doc.top_level_index(p1).unwrap()));
+    assert!(!second_view.heading_collapsed(doc.find_block(h1).unwrap()));
 
     let h2_y_after = flow.block_y_by_id(h2).unwrap();
     assert!(h2_y_after < h2_y_before);

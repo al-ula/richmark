@@ -28,6 +28,7 @@ pub(super) struct SemanticNode {
 struct Projection<'a> {
     document: &'a Document,
     table_cells: &'a TablePaintCells,
+    heading_collapse_overrides: &'a HashMap<BlockId, bool>,
     viewport: Rect,
     window_origin: Point,
     scale: f32,
@@ -39,6 +40,7 @@ pub(super) fn collect_visible_nodes(
     document: &Document,
     visible_blocks: &[VisibleBlock<GpuiGlyphBackend>],
     table_cells: &TablePaintCells,
+    heading_collapse_overrides: &HashMap<BlockId, bool>,
     viewport: Bounds<Pixels>,
     scroll: Point,
     scale: f32,
@@ -46,6 +48,7 @@ pub(super) fn collect_visible_nodes(
     let mut projection = Projection {
         document,
         table_cells,
+        heading_collapse_overrides,
         viewport: Rect::new(
             scroll.x,
             scroll.y,
@@ -187,6 +190,11 @@ impl Projection<'_> {
                 } => {
                     let mut node = Node::new(Role::Heading);
                     node.set_level(usize::from(*level));
+                    let collapsed = self
+                        .heading_collapse_overrides
+                        .get(&layout.id)
+                        .copied()
+                        .unwrap_or(*collapsed);
                     node.set_expanded(!collapsed);
                     node
                 }

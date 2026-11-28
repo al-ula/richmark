@@ -114,7 +114,14 @@ impl RichDocumentView {
     /// Opens exact UTF-8 text in the document editor. Save with `source_buffer().text()` rather
     /// than exporting the derived rich document. Start with plain text or attach a presentation.
     pub fn new_source(source: SourceBuffer, cx: &mut Context<Self>) -> Self {
-        let mut view = Self::new(Document::new(), cx).with_policy(InteractionPolicy::editable());
+        let mut view = Self::new_with_config(
+            Document::new(),
+            ViewConfig {
+                policy: InteractionPolicy::editable(),
+                ..ViewConfig::default()
+            },
+            cx,
+        );
         view.set_source_buffer(source, cx);
         view
     }
@@ -142,6 +149,11 @@ impl RichDocumentView {
     /// Authoritative file text and edit revision; the rich block tree is a derived display only.
     pub fn source_buffer(&self) -> Option<&SourceBuffer> {
         self.source.as_ref().map(|source| &source.buffer)
+    }
+
+    pub(super) fn source_history_lengths(&self) -> Option<(usize, usize)> {
+        let source = self.source.as_ref()?;
+        Some((source.undo.len(), source.redo.len()))
     }
 
     /// Installs a presentation provider without editing the source or affecting its history.
@@ -511,6 +523,15 @@ impl RichDocumentView {
             RichCommand::Redo => self.source_history(true, cx),
             RichCommand::InsertText(text) | RichCommand::PasteText(text) => {
                 self.source_replace(revision, selection_range(), text.clone(), cx)
+            }
+            RichCommand::ReplaceText { range, text } => {
+                let Some(start) = self.source_offset(&range.start) else {
+                    return Some(CommandOutcome::NoOp);
+                };
+                let Some(end) = self.source_offset(&range.end) else {
+                    return Some(CommandOutcome::NoOp);
+                };
+                self.source_replace(revision, start.min(end)..start.max(end), text.clone(), cx)
             }
             RichCommand::PasteHtml { html, plain_text } => {
                 let text = plain_text

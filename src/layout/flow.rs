@@ -293,6 +293,13 @@ pub fn compute_visibility_mask(doc: &Document) -> Vec<bool> {
     doc.top_level_visibility().collect()
 }
 
+fn effective_visibility_mask(doc: &Document, overrides: &HashMap<BlockId, bool>) -> Vec<bool> {
+    doc.top_level_visibility_with(|block, default| {
+        overrides.get(&block.id).copied().unwrap_or(default)
+    })
+    .collect()
+}
+
 /// Precomputes display markers (`•`, `1.`, `a.`, `☐`, `☑`) for top-level list items.
 pub fn compute_list_markers(doc: &Document) -> Vec<Option<String>> {
     let mut markers = vec![None; doc.blocks.len()];
@@ -331,6 +338,7 @@ pub struct FlowLayout<B: GlyphBackend> {
     height_index: HeightIndex,
     metrics: Vec<BlockMetrics>,
     visibility: Vec<bool>,
+    heading_collapse_overrides: Arc<HashMap<BlockId, bool>>,
     list_markers: Vec<Option<String>>,
     block_ids: Vec<BlockId>,
     id_to_index: HashMap<BlockId, usize>,
@@ -365,12 +373,46 @@ impl<B: GlyphBackend> Default for FlowLayout<B> {
             last_horizontal_layout: HorizontalLayout::default(),
             last_margins_pt: DocumentLayoutConfig::default().active_margins_pt(),
             style_override: None,
+            heading_collapse_overrides: Arc::default(),
             presentation_dirty: false,
         }
     }
 }
 
 impl<B: GlyphBackend> FlowLayout<B> {
+    /// Returns the effective heading collapse state, using the document value as the default.
+    pub fn heading_collapsed(&self, heading: &BlockNode) -> bool {
+        self.heading_collapse_overrides
+            .get(&heading.id)
+            .copied()
+            .or_else(|| heading.kind.heading_data().map(|data| data.collapsed))
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn visible_leaf_blocks<'document>(
+        &self,
+        doc: &'document Document,
+    ) -> Vec<&'document BlockNode> {
+        doc.collect_visible_leaf_blocks_with(|block, _| self.heading_collapsed(block))
+    }
+
+    /// Sets a per-view heading collapse override without mutating document state.
+    pub fn set_heading_collapsed_override(&mut self, block_id: BlockId, collapsed: bool) {
+        Arc::make_mut(&mut self.heading_collapse_overrides).insert(block_id, collapsed);
+    }
+
+    /// Clears all per-view heading collapse overrides.
+    pub fn clear_heading_collapsed_overrides(&mut self) {
+        if !self.heading_collapse_overrides.is_empty() {
+            self.heading_collapse_overrides = Arc::default();
+        }
+    }
+
+    #[cfg(feature = "gpui")]
+    pub(crate) fn heading_collapse_overrides(&self) -> &Arc<HashMap<BlockId, bool>> {
+        &self.heading_collapse_overrides
+    }
+
     /// Returns the view-level [`StyleSheet`] overlay applied on top of [`Document::stylesheet`].
     pub fn style_override(&self) -> Option<&StyleSheet> {
         self.style_override.as_ref()
@@ -378,13 +420,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
 
     /// Replaces or clears the view-level [`StyleSheet`] overlay without mutating [`Document`].
     pub fn set_style_override(&mut self, overlay: Option<StyleSheet>) -> bool {
-        if self.style_override == overlay {
-            return false;
-        }
-        self.style_override = overlay;
-        self.cache.invalidate_all_layouts();
-        self.presentation_dirty = true;
-        true
+        self.configure_presentation(Some(overlay), None, false)
     }
 
     /// Resolves the effective [`StyleSheet`] by merging any view-level overlay onto `base`.
@@ -402,11 +438,29 @@ impl<B: GlyphBackend> FlowLayout<B> {
 
     /// Updates [`BlockChromeMetrics`] and invalidates cached block layouts when values change.
     pub fn set_chrome_metrics(&mut self, metrics: BlockChromeMetrics) -> bool {
-        if !self.cache.set_chrome_metrics(metrics) {
-            return false;
+        self.configure_presentation(None, Some(metrics), false)
+    }
+
+    pub(crate) fn configure_presentation(
+        &mut self,
+        stylesheet: Option<Option<StyleSheet>>,
+        metrics: Option<BlockChromeMetrics>,
+        font_changed: bool,
+    ) -> bool {
+        let style_changed =
+            if let Some(stylesheet) = stylesheet.filter(|value| *value != self.style_override) {
+                self.style_override = stylesheet;
+                true
+            } else {
+                false
+            };
+        let metrics_changed = metrics.is_some_and(|metrics| self.cache.set_chrome_metrics(metrics));
+        if (style_changed || font_changed) && !metrics_changed {
+            self.cache.invalidate_all_layouts();
         }
-        self.presentation_dirty = true;
-        true
+        let changed = style_changed || metrics_changed || font_changed;
+        self.presentation_dirty |= changed;
+        changed
     }
     pub fn total_height(&self) -> f32 {
         (self.top_padding_px + self.height_index.total_height() + self.bottom_padding_px)
@@ -507,7 +561,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
             .zip(self.metrics.iter().copied())
             .collect();
 
-        self.visibility = compute_visibility_mask(doc);
+        self.visibility = effective_visibility_mask(doc, &self.heading_collapse_overrides);
         self.cache.sync_ordered_markers(doc);
         self.list_markers = compute_list_markers(doc);
         self.block_ids = doc.blocks.iter().map(|b| b.id).collect();
@@ -1043,7 +1097,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
                     .blocks
                     .iter()
                     .enumerate()
-                    .zip(doc.top_level_visibility())
+                    .zip(self.visibility.iter().copied())
                 {
                     if !visible {
                         continue;
@@ -1282,7 +1336,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
                 parallel_slot_children(&layout, leaf_id, block_x)
                     .map(|(children, _)| children.len())
             });
-        let visible_leaves = doc.collect_visible_leaf_blocks();
+        let visible_leaves = self.visible_leaf_blocks(doc);
         let current_leaf_index = visible_leaves
             .iter()
             .position(|block| block.id == leaf_id)?;
@@ -2144,9 +2198,7 @@ fn hit_test_block_chrome<B: GlyphBackend>(
         link: None,
     };
     match &layout.kind {
-        crate::layout::block::BlockLayoutKind::Heading { chevron_rect, .. }
-            if chevron_rect.contains(local) =>
-        {
+        BlockLayoutKind::Heading { chevron_rect, .. } if chevron_rect.contains(local) => {
             Some(CanvasHitResult {
                 pos: DocPos::top_level(block_id, 0),
                 affinity: Affinity::Downstream,

@@ -128,6 +128,15 @@ pub fn navigate_target(
     target: &NavigationTarget,
     current: Option<&DocPos>,
 ) -> Option<DocPos> {
+    navigate_target_with_visibility(document, target, current, |_, collapsed| collapsed)
+}
+
+pub(crate) fn navigate_target_with_visibility(
+    document: &Document,
+    target: &NavigationTarget,
+    current: Option<&DocPos>,
+    collapsed: impl Fn(&BlockNode, bool) -> bool,
+) -> Option<DocPos> {
     match target {
         NavigationTarget::Exact(position) => return validate_doc_pos(document, position),
         NavigationTarget::Heading(id) => {
@@ -148,7 +157,7 @@ pub fn navigate_target(
         _ => {}
     }
     let visible: HashSet<_> = document
-        .collect_visible_leaf_blocks()
+        .collect_visible_leaf_blocks_with(collapsed)
         .into_iter()
         .map(|block| block.id)
         .collect();
@@ -248,6 +257,15 @@ fn first_text_leaf(nodes: &[BlockNode]) -> Option<BlockId> {
 }
 
 pub fn find_matches(document: &Document, query: &str, options: SearchOptions) -> Vec<SearchMatch> {
+    find_matches_with_visibility(document, query, options, |_, collapsed| collapsed)
+}
+
+pub(crate) fn find_matches_with_visibility(
+    document: &Document,
+    query: &str,
+    options: SearchOptions,
+    collapsed: impl Fn(&BlockNode, bool) -> bool,
+) -> Vec<SearchMatch> {
     if query.is_empty() {
         return Vec::new();
     }
@@ -270,7 +288,7 @@ pub fn find_matches(document: &Document, query: &str, options: SearchOptions) ->
         Some(regex)
     };
     let leaves = if options.visible_only {
-        document.collect_visible_leaf_blocks()
+        document.collect_visible_leaf_blocks_with(collapsed)
     } else {
         document.collect_leaf_blocks()
     };

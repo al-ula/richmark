@@ -57,6 +57,7 @@ pub struct ModelQueryContext<'document> {
     document: &'document Document,
     selection: Option<&'document DocumentSelection>,
     clipboard_formatter: Option<&'document dyn ClipboardCustomFormatter>,
+    exact_selection_text: Option<&'document dyn Fn() -> Option<&'document str>>,
 }
 
 impl<'document> ModelQueryContext<'document> {
@@ -69,6 +70,7 @@ impl<'document> ModelQueryContext<'document> {
             document,
             selection,
             clipboard_formatter: None,
+            exact_selection_text: None,
         }
     }
 
@@ -78,6 +80,15 @@ impl<'document> ModelQueryContext<'document> {
         formatter: &'document dyn ClipboardCustomFormatter,
     ) -> Self {
         self.clipboard_formatter = Some(formatter);
+        self
+    }
+
+    #[cfg(feature = "gpui")]
+    pub(crate) fn with_exact_selection_text(
+        mut self,
+        selection_text: &'document dyn Fn() -> Option<&'document str>,
+    ) -> Self {
+        self.exact_selection_text = Some(selection_text);
         self
     }
 
@@ -273,6 +284,9 @@ impl ModelQuery for SelectedPlainText {
     type Output = Option<String>;
 
     fn execute(self, context: &ModelQueryContext<'_>) -> Self::Output {
+        if let Some(selection_text) = context.exact_selection_text {
+            return selection_text().map(str::to_owned);
+        }
         let fragment = SelectedFragment.execute(context)?;
         if let Some(formatter) = context.clipboard_formatter() {
             Some(fragment.to_plain_text_with(formatter))

@@ -10,7 +10,7 @@
 | :--- | :--- | :--- |
 | **Horizontal Canvas Modes** | `HorizontalLayout::Fill` (edge-to-edge responsive reflow) and `HorizontalLayout::Paper(PaperSpec)` (continuous infinite-length paper sheet with fixed typographic width, centered on a neutral desk backdrop, horizontal scroll when narrower or zoomed in). | `src/model/style.rs`, `src/layout/flow.rs`, `src/gpui/element.rs` |
 | **Document Model** | Hierarchical `BlockNode` tree with monotonic `BlockId` + `version`, structural `BlockKind::{Text, Container, Grid, Leaf}` with open semantic `kind` strings and typed `CustomPayload`, normalized contiguous `StyleSpan`s, `\u{FFFC}` inline object sentinels, cached UTF-8/UTF-16 offsets, `DocPos` + `Affinity`, `DocumentSelection` (`Text` and `TableCells`), and `Transaction` / `Step` + coalesced `History`. | `src/model/block.rs`, `src/model/inline.rs`, `src/model/selection.rs`, `src/model/transaction.rs` |
-| **Command & Query Pipeline** | Viewer and editor interactions flow through `RichCommand` dispatched at `RichDocumentView::dispatch_command_with_source`, backed by `gpui_kit::actions!` (`rich_document::*`), `"RichDocument"` key context, `register_default_keybindings`, `InteractionPolicy` + `CommandSource` gating, `CommandMiddleware`, `EventEmitter<RichDocumentEvent>`, and read-only CQRS `ModelQuery` / `ViewQuery` snapshots. | `src/model/command.rs`, `src/model/query.rs`, `src/gpui/view/commands.rs`, `src/gpui/view/queries.rs` |
+| **Command & Query Pipeline** | `RichDocumentView` owns user/programmatic command dispatch, host configuration, and typed reads. GPUI actions use the `"RichDocument"` key context. `CommandMiddleware`, `InteractionPolicy`, and `RichDocumentEvent` govern and report command execution; `ModelQuery` and `ViewQuery` do not execute actions. | `src/model/command.rs`, `src/model/query.rs`, `src/gpui/view/commands.rs`, `src/gpui/view/queries.rs` |
 | **Text Shaping & BiDi** | Run-segmented line composer over `WindowTextSystem::shape_line`, decoupled behind `GlyphBackend` and `TextShaper`. Headless tests use `MockShaper`; GPUI uses `GpuiShaper` with native font fallback, full Unicode BiDi (UAX #9 L1/L2 reordering), `theme.ui.font_family`-aligned inline object measurement, shared `rgba_to_hsla` / `hsla_to_rgba` conversion, `OnceLock`-cached font resolution, and Linux COLRv1 emoji rasterization (`skrifa` + `tiny-skia`). | `src/layout/shaper.rs`, `src/gpui/shaper.rs`, `src/gpui/emoji/colrv1.rs` |
 | **Line Composition & Virtualization** | Mixed-baseline line composer with UAX #14 wrapping, UAX #29 emergency grapheme breaking, glyph cluster slicing, tab stops, alignment/justification, incremental `LayoutCache` keyed by `(BlockId, version, width, zoom)`, Fenwick tree `HeightIndex` (`O(log N)` prefix sum and `index_at_y`), margin collapsing, collapsible headings, `(BlockId, local_y_offset)` scroll anchoring, and view-only `StyleSheet` overlays + `BlockChromeMetrics`. | `src/layout/line.rs`, `src/layout/block.rs`, `src/layout/flow.rs` |
 | **GPUI Canvas, Overlays & Input** | Single unified `RichDocumentElement` painting 6 strict z-order layers plus deferred anchored overlays (Layer A) and caret completion menus (Layer B). `RichDocumentView` hosts `EntityInputHandler` (UTF-16 IME + ephemeral preedit), scrolling, anchored zoom, selection, clipboard, and table/image interactions; `RichEditor` provides a `Styled`, `Disableable`, and `FocusableExt` framing wrapper. | `src/gpui/element.rs`, `src/gpui/element/paint.rs`, `src/gpui/view.rs`, `src/gpui/overlay.rs`, `src/gpui/completion.rs` |
@@ -75,30 +75,24 @@ flowchart TD
 `gpui-rich` owns core document commands, layout, rendering, and GPUI actions while keeping application chrome, keymap policy, and host workflows decoupled:
 
 * **Owned by `gpui-rich`**:
-  * Unified `RichCommand` enum (`src/model/command.rs`) with stable dot-namespaced `command_id()` values, `is_document_mutation()` guards, and `CommandSource` (`User` vs. `Programmatic`).
-  * `InteractionPolicy` grouping per-view runtime switches under `reading` and `editing` (including `editing.formatting` and `editing.tables`). Parent switches mask children without resetting them; start from `viewer()`, `static_preview()`, or `editable()`.
-  * `RichDocumentView::dispatch_command` routing commands through middleware, policy checks (for `CommandSource::User`), `Transaction`, coalesced `History`, layout synchronization, and `RichDocumentEvent`.
-  * Three-layer editing input model:
-    * `gpui_kit::actions!` (`rich_document::*`) scoped to `"RichDocument"`, plus an opt-in `register_default_keybindings(cx)` helper.
-    * `EntityInputHandler` for text entry and IME. Uncommitted composition preedit stays ephemeral on the view; committed text dispatches `RichCommand::InsertText` with `CommandSource::User`.
-    * `History` coalescing grouping sequential typing bursts into single undo entries.
+  * `dispatch_command` and `dispatch_programmatic_command` share a `RichCommand` dispatcher with middleware, stable command IDs, and `RichDocumentEvent`. Only user commands are subject to `InteractionPolicy`; the programmatic path is for trusted hosts, not user-facing toolbar buttons.
+  * `ViewConfig` initializes host-owned settings. `configure(ViewConfigPatch, cx)` updates them without document history, revision, or sync. Policy groups `reading` and `editing` switches; parents mask their children without resetting them.
+  * `query(...)` reads typed model and view state. `ExtensionRequest(&query)` runs a registered extension query; `CommandAllowed(&command)` checks registration and user policy, not applicability or middleware.
+  * `gpui_kit::actions!` (`rich_document::*`) are scoped to `"RichDocument"`; `register_default_keybindings(cx)` is opt-in. IME preedit stays ephemeral, while committed range replacements dispatch `RichCommand::ReplaceText`. Typing bursts coalesce; explicit replacements commit atomically.
 * **Owned by the consuming host app**:
   * Application chrome (toolbars, menus, find bar UI, outline sidebar, command palette, custom floating handles) built with `gpui-kit` / `gpui-component` and dispatching `RichCommand` or GPUI actions.
   * Keymap customization (using `register_default_keybindings(cx)` or binding custom app keymaps / modal modes to `gpui_rich::gpui::*` actions).
   * App-level workflows (file open/save, export, comments, AI actions, asset fetching) composed over `RichCommand`, `ViewQuery`, `AssetProvider`, and `Transaction`.
 
 ```rust
-let mut policy = InteractionPolicy::editable();
-policy.editing.input_rules = true;
-policy.editing.formatting.rich_styles = false;
-policy.editing.rich_paste = false;
-policy.editing.tables.enabled = false;
-view.set_policy(policy, cx);
+use gpui_rich::gpui::{ConfigChange, ViewConfigPatch, ViewState};
 
-// Switch this view to read-only while retaining editor settings.
-let mut policy = view.policy();
+let mut policy = view.query(ViewState).policy;
 policy.editing.enabled = false;
-view.set_policy(policy, cx);
+view.configure(
+    ViewConfigPatch { policy: ConfigChange::Set(policy), ..Default::default() },
+    cx,
+);
 ```
 
 `InteractionPolicy` governs user interactions independently of rendering and codecs. A host requiring Markdown-only import/export configures `MarkdownCodec` separately.
@@ -119,7 +113,7 @@ view.set_policy(policy, cx);
    * Feeds Layer 2 (find and comment highlights), Layer 4 (syntax foreground colors and spellcheck underlines), and Layer 5 (ghost text and remote carets).
 3. **Spec-Bound Extensions, Queries & Middleware (`ExtensionRegistry` + `ExtensionPlugin`)**:
    * Blocks and inline objects bind to typed `BlockSpec` and `InlineSpec` descriptors rendered by `BlockRenderer` / `InlineRenderer` (supporting direct immediate-mode paint and hosted GPUI `AnyElement` children).
-   * Typed `ExtensionCommand` handlers declare a sealed `ReadOnly` or `Edit` effect (`register_read_command` / `register_edit_command`), and typed `ExtensionQuery` handlers expose read-only extension state.
+   * Typed `ExtensionCommand` handlers declare a sealed `ReadOnly` or `Edit` effect (`register_read_command` / `register_edit_command`). `ReadOnly` handlers may perform non-document actions such as opening a picker; only queries are observation-only.
    * `CommandMiddleware` intercepts commands (`before_command` -> `Continue | Cancel | Replace`) and observes committed edits (`after_transaction(&ChangeSet)`), powering read-only guards, auto-save debouncing, and CRDT sync.
 4. **Anchored Overlays (Layer A) & Completion Controller (Layer B)**:
    * `src/gpui/overlay.rs` resolves caret, selection, inline-object, block, table row, column, and cell anchors in prepaint. All four sides support flip and clamping. Hover overlays can stay open across the gap between the anchor and the popup.
@@ -157,6 +151,7 @@ view.set_policy(policy, cx);
 ### Document Editing Contracts
 
 * **Clipboard and grids**: `ClipboardFragment` distinguishes open text edges from block boundaries and preserves whole tables and containers. New inline copies receive destination-local identities; inverse edits restore original identities. Grid selections use visual coordinates and expand to include intersecting merged cells. Rectangular paste overwrites occupied cells only when source and destination span boundaries match.
+* **Page settings and heading visibility**: Margins and layout mode are reversible, serialized document metadata. The block CRDT does not replicate document-wide layout metadata. Interactive heading collapse is per view and affects navigation and search without changing JSON or undo history. `SetHeadingCollapseDefault` edits the saved heading value.
 * **Go To and Find**: `RichCommand::Navigation` targets exact positions, headings, adjacent paragraphs/tables, and visual cells; reveals measure the actual caret and scroll both axes without modifying history. Find is visible-only by default, wraps in reading order, and supports literal or regex queries. An empty `Find` query clears highlights and reports `Executed` when search state changes; the find bar UI and shortcuts stay host-owned. Replace All runs as one undoable literal transaction that never crosses inline objects.
 * **Components and editable slots**: `RichCommand::Component` edits document-owned dropdown choices (per chip) and variables (shared). Captured building blocks (such as `BuildingBlock::task_tracker`) insert independent editable nodes in one transaction. `TableBlock::cell_column_mismatches` is advisory and never rejects typing or paste. `BlockKind::slotted_container` binds named native text children sharing document caret, selection, IME, and history, stacking automatically on narrow widths.
 * **Source-backed editing**: `RichDocumentView::new_source` edits an exact UTF-8 `SourceBuffer` with view-only `SourcePresentation` projections and reveal state. `SourceEdited` reports applied byte maps across edits and undo/redo while native rich JSON remains unchanged.

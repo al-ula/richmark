@@ -3,13 +3,15 @@
 //! - [`InlineEquationPopoverEditor`]: compact anchored popover editor for inline equations.
 
 use crate::gpui::theme::RichTheme;
-use crate::gpui::view::{RichDocumentEvent, RichDocumentView};
+use crate::gpui::view::{
+    ConfigChange, RichDocumentEvent, RichDocumentView, ThemeSource, ViewConfig, ViewConfigPatch,
+};
 use crate::layout::pt_to_px;
 use crate::model::{
     BlockId, BlockKind, BlockNode, BlockStyle, CloseInlineEquationEditor, Document, Edges,
     EquationViewMode, HorizontalLayout, InlineContent, InlineObjectId, InlineStyle,
-    InteractionPolicy, LineHeight, NamedStyle, SetEquationViewMode, StyleId, UpdateEquationBlock,
-    UpdateInlineEquation,
+    InteractionPolicy, LineHeight, NamedStyle, RichCommand, SetEquationViewMode, StyleId,
+    UpdateEquationBlock, UpdateInlineEquation,
 };
 use gpui_kit::{
     AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
@@ -121,10 +123,16 @@ impl EquationBlockSourceEditor {
         let policy = plain_text_editor_policy(editable);
         let editor_theme = source_editor_theme(theme);
         let editor_view = cx.new(|cx| {
-            let mut view = RichDocumentView::new(document, cx)
-                .with_policy(policy)
-                .with_theme(editor_theme);
-            view.zoom = zoom;
+            let mut view = RichDocumentView::new_with_config(
+                document,
+                ViewConfig {
+                    policy,
+                    theme: ThemeSource::Explicit(Box::new(editor_theme)),
+                    ..Default::default()
+                },
+                cx,
+            );
+            view.dispatch_programmatic_command(RichCommand::SetZoom(zoom), cx);
             view
         });
         let mutation_subscription = cx.subscribe(
@@ -194,15 +202,26 @@ impl EquationBlockSourceEditor {
                     }
                     view.flow.invalidate_all();
                 }
-                if theme_changed {
-                    view.set_theme(next_theme, cx);
-                }
-                if editable_changed {
-                    view.set_policy(plain_text_editor_policy(editable), cx);
+                if theme_changed || editable_changed {
+                    view.configure(
+                        ViewConfigPatch {
+                            theme: if theme_changed {
+                                ConfigChange::Set(ThemeSource::Explicit(Box::new(next_theme)))
+                            } else {
+                                ConfigChange::Keep
+                            },
+                            policy: if editable_changed {
+                                ConfigChange::Set(plain_text_editor_policy(editable))
+                            } else {
+                                ConfigChange::Keep
+                            },
+                            ..ViewConfigPatch::default()
+                        },
+                        cx,
+                    );
                 }
                 if zoom_changed {
-                    view.zoom = zoom;
-                    cx.notify();
+                    view.dispatch_programmatic_command(RichCommand::SetZoom(zoom), cx);
                 }
             });
         }
@@ -301,10 +320,16 @@ impl InlineEquationPopoverEditor {
         let policy = plain_text_editor_policy(true);
         let editor_theme = source_editor_theme(theme);
         let editor_view = cx.new(|cx| {
-            let mut view = RichDocumentView::new(document, cx)
-                .with_policy(policy)
-                .with_theme(editor_theme);
-            view.zoom = zoom;
+            let mut view = RichDocumentView::new_with_config(
+                document,
+                ViewConfig {
+                    policy,
+                    theme: ThemeSource::Explicit(Box::new(editor_theme)),
+                    ..Default::default()
+                },
+                cx,
+            );
+            view.dispatch_programmatic_command(RichCommand::SetZoom(zoom), cx);
             view
         });
         let focus_handle = editor_view.read(cx).focus_handle.clone();
@@ -380,11 +405,16 @@ impl InlineEquationPopoverEditor {
                     view.flow.invalidate_all();
                 }
                 if theme_changed {
-                    view.set_theme(next_theme, cx);
+                    view.configure(
+                        ViewConfigPatch {
+                            theme: ConfigChange::Set(ThemeSource::Explicit(Box::new(next_theme))),
+                            ..ViewConfigPatch::default()
+                        },
+                        cx,
+                    );
                 }
                 if zoom_changed {
-                    view.zoom = zoom;
-                    cx.notify();
+                    view.dispatch_programmatic_command(RichCommand::SetZoom(zoom), cx);
                 }
             });
         }

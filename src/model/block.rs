@@ -1205,8 +1205,19 @@ impl Document {
 
     /// Collects text-bearing leaf blocks currently visible under collapsible heading rules.
     pub fn collect_visible_leaf_blocks(&self) -> Vec<&BlockNode> {
+        self.collect_visible_leaf_blocks_with(|_, collapsed| collapsed)
+    }
+
+    pub(crate) fn collect_visible_leaf_blocks_with(
+        &self,
+        collapsed: impl Fn(&BlockNode, bool) -> bool,
+    ) -> Vec<&BlockNode> {
         let mut leaves = Vec::new();
-        for (block, visible) in self.blocks.iter().zip(self.top_level_visibility()) {
+        for (block, visible) in self
+            .blocks
+            .iter()
+            .zip(self.top_level_visibility_with(collapsed))
+        {
             if visible {
                 collect_leaves_in_slice(std::slice::from_ref(block), &mut leaves);
             }
@@ -1216,6 +1227,13 @@ impl Document {
 
     /// Reports visibility in top-level block order; footnote bodies are outside heading sections.
     pub fn top_level_visibility(&self) -> impl Iterator<Item = bool> + '_ {
+        self.top_level_visibility_with(|_, collapsed| collapsed)
+    }
+
+    pub(crate) fn top_level_visibility_with<'document>(
+        &'document self,
+        collapsed: impl Fn(&BlockNode, bool) -> bool + 'document,
+    ) -> impl Iterator<Item = bool> + 'document {
         let mut collapsed_level = None;
         let footnotes = self.content_end_index();
         self.blocks.iter().enumerate().map(move |(index, block)| {
@@ -1228,7 +1246,7 @@ impl Document {
             if collapsed_level.is_some_and(|level| heading.level > level) {
                 return false;
             }
-            collapsed_level = heading.collapsed.then_some(heading.level);
+            collapsed_level = collapsed(block, heading.collapsed).then_some(heading.level);
             true
         })
     }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::model::navigation::{
-    NavigationCommand, NavigationDirection, SearchMatch, SearchState, find_matches,
-    navigate_target, replace_matches, validate_doc_pos,
+    NavigationCommand, NavigationDirection, SearchMatch, SearchState, find_matches_with_visibility,
+    navigate_target_with_visibility, replace_matches, validate_doc_pos,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -40,7 +40,7 @@ impl NavigationState {
 }
 
 impl RichDocumentView {
-    pub fn search_state(&self) -> &SearchState {
+    pub(super) fn search_state(&self) -> &SearchState {
         &self.navigation.search
     }
 
@@ -55,7 +55,11 @@ impl RichDocumentView {
                     DocumentSelection::Text { focus, .. } => Some(focus),
                     DocumentSelection::TableCells { .. } => None,
                 });
-                let Some(pos) = navigate_target(&self.document, target, current) else {
+                let Some(pos) =
+                    navigate_target_with_visibility(&self.document, target, current, |block, _| {
+                        self.flow.heading_collapsed(block)
+                    })
+                else {
                     return CommandOutcome::NoOp;
                 };
                 self.select_navigation_position(pos, cx)
@@ -64,7 +68,7 @@ impl RichDocumentView {
                 self.navigation.search = SearchState {
                     query: query.clone(),
                     options: *options,
-                    matches: find_matches(&self.document, query, *options),
+                    matches: self.find_view_matches(query, *options),
                     active: None,
                 };
                 self.navigation.index_matches();
@@ -111,7 +115,7 @@ impl RichDocumentView {
                         return None;
                     };
                     let position = self.document.doc_pos_for_block(*block_id, range.start)?;
-                    position_is_visible(&self.document, &position).then_some(position)
+                    self.position_is_visible(&position).then_some(position)
                 });
                 self.apply_search_replacement(tx, caret, cx)
             }
@@ -144,7 +148,7 @@ impl RichDocumentView {
         let Some(pos) = validate_doc_pos(&self.document, pos) else {
             return CommandOutcome::NoOp;
         };
-        if !position_is_visible(&self.document, &pos) {
+        if !self.position_is_visible(&pos) {
             return CommandOutcome::TargetHidden;
         }
         self.select_navigation_position(pos, cx)
@@ -155,7 +159,7 @@ impl RichDocumentView {
         pos: DocPos,
         cx: &mut Context<Self>,
     ) -> CommandOutcome {
-        if !position_is_visible(&self.document, &pos) {
+        if !self.position_is_visible(&pos) {
             return CommandOutcome::TargetHidden;
         }
         let selection = DocumentSelection::caret(pos.clone(), Affinity::Downstream);
@@ -185,7 +189,7 @@ impl RichDocumentView {
         else {
             return CommandOutcome::NoOp;
         };
-        if !position_is_visible(&self.document, &start) {
+        if !self.position_is_visible(&start) {
             return CommandOutcome::TargetHidden;
         }
         self.history.break_coalescing();
@@ -210,21 +214,33 @@ impl RichDocumentView {
         if self.navigation.search.query.is_empty() {
             return;
         }
-        self.navigation.search.matches = find_matches(
-            &self.document,
+        self.navigation.search.matches = self.find_view_matches(
             &self.navigation.search.query,
             self.navigation.search.options,
         );
         self.navigation.search.active = None;
         self.navigation.index_matches();
     }
-}
 
-fn position_is_visible(document: &Document, pos: &DocPos) -> bool {
-    let Some(top_id) = pos.top_level_block_id() else {
-        return false;
-    };
-    document
-        .top_level_index(top_id)
-        .is_some_and(|index| document.top_level_visibility().nth(index).unwrap_or(false))
+    fn find_view_matches(
+        &self,
+        query: &str,
+        options: crate::model::SearchOptions,
+    ) -> Vec<SearchMatch> {
+        find_matches_with_visibility(&self.document, query, options, |block, _| {
+            self.flow.heading_collapsed(block)
+        })
+    }
+
+    fn position_is_visible(&self, pos: &DocPos) -> bool {
+        let Some(top_id) = pos.top_level_block_id() else {
+            return false;
+        };
+        self.document.top_level_index(top_id).is_some_and(|index| {
+            self.document
+                .top_level_visibility_with(|block, _| self.flow.heading_collapsed(block))
+                .nth(index)
+                .unwrap_or(false)
+        })
+    }
 }

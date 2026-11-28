@@ -6,7 +6,9 @@ use crate::model::block::{
 use crate::model::inline::{InlineContent, InlineObject, InlineObjectId, InlineSpec, StyleSpan};
 use crate::model::payload::CustomPayload;
 use crate::model::selection::{Affinity, DocPos, DocumentSelection, PathSegment};
-use crate::model::style::{BlockStyle, InlineStyle, NamedStyle, SharedStr, StyleId};
+use crate::model::style::{
+    BlockStyle, DocumentLayoutConfig, InlineStyle, NamedStyle, SharedStr, StyleId,
+};
 use smallvec::SmallVec;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -91,9 +93,11 @@ pub enum Step {
         from: usize,
         to: usize,
     },
-    ToggleHeadingCollapsed {
+    SetHeadingCollapseDefault {
         block_id: BlockId,
+        collapsed: bool,
     },
+    SetDocumentLayout(Box<DocumentLayoutConfig>),
     ToggleChecklist {
         block_id: BlockId,
     },
@@ -185,9 +189,14 @@ impl Transaction {
 pub struct ChangeSet {
     pub dirty_blocks: SmallVec<[BlockId; 4]>,
     pub structure_changed: bool,
+    pub layout_changed: bool,
 }
-
 impl ChangeSet {
+    /// Whether the transaction changed persisted document content or metadata.
+    pub fn document_changed(&self) -> bool {
+        !self.dirty_blocks.is_empty() || self.structure_changed || self.layout_changed
+    }
+
     fn mark_dirty(&mut self, id: BlockId) {
         if !self.dirty_blocks.contains(&id) {
             self.dirty_blocks.push(id);
@@ -552,11 +561,30 @@ impl Document {
                         });
                     }
                 }
-                Step::ToggleHeadingCollapsed { block_id } => {
-                    if self.toggle_heading_collapsed(block_id).is_some() {
+                Step::SetHeadingCollapseDefault {
+                    block_id,
+                    collapsed,
+                } => {
+                    if let Some(block) = self.find_block_mut(block_id)
+                        && let Some(mut heading) = block.kind.heading_data()
+                        && heading.collapsed != collapsed
+                    {
+                        heading.collapsed = collapsed;
+                        *block.kind.data_mut() = CustomPayload::typed(heading);
+                        block.bump_version();
                         change_set.mark_dirty(block_id);
-                        change_set.structure_changed = true;
-                        inverse_steps.push(Step::ToggleHeadingCollapsed { block_id });
+                        self.bump_ancestors_of_block(block_id, &mut change_set);
+                        inverse_steps.push(Step::SetHeadingCollapseDefault {
+                            block_id,
+                            collapsed: !collapsed,
+                        });
+                    }
+                }
+                Step::SetDocumentLayout(config) => {
+                    if self.config != *config {
+                        let previous = std::mem::replace(&mut self.config, *config);
+                        change_set.layout_changed = true;
+                        inverse_steps.push(Step::SetDocumentLayout(Box::new(previous)));
                     }
                 }
                 Step::ToggleChecklist { block_id } => {

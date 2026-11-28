@@ -14,9 +14,8 @@ use crate::gpui::overlay::{
 use crate::gpui::theme::RichTheme;
 use crate::gpui::view::RichDocumentView;
 use crate::model::{
-    Affinity, BlockId, BlockKind, CommandEffectKind, CommandOutcome, CommandResolution,
-    CommandSource, Document, DocumentSelection, InlineObject, MoveDirection, MoveUnit, RichCommand,
-    SharedStr,
+    Affinity, BlockId, BlockKind, CommandEffectKind, CommandOutcome, Document, DocumentSelection,
+    InlineObject, RichCommand, SharedStr,
 };
 use gpui_kit::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -191,10 +190,9 @@ pub enum CompletionAccept {
     /// Replaces the active trigger+query range with an atomic inline object (such as a `SmartChip`).
     ReplaceWithInlineObject(InlineObject),
     /// Runs a built-in or typed [`crate::model::ExtensionCommand`], optionally deleting the
-    /// trigger+query range first.
-    ///
-    /// When `delete_trigger` is `true` and `command` is an edit command, the range deletion and
-    /// command mutation merge into a single atomic Undo step.
+    /// trigger+query range. A trigger-consuming document command must support transaction
+    /// planning (built-in insertion and block formatting actions, or a typed extension edit).
+    /// Other commands can run without consuming the trigger.
     RunCommand {
         command: RichCommand,
         delete_trigger: bool,
@@ -1278,26 +1276,45 @@ impl RichDocumentView {
         self.completion.unregister_provider_by_key(key)
     }
 
-    /// Configures sizing for the built-in completion menu.
-    pub fn set_completion_menu_config(
+    pub(crate) fn configure_completion_menu(
         &mut self,
-        config: CompletionMenuConfig,
+        config: Option<CompletionMenuConfig>,
+        renderer: Option<Option<CompletionMenuRenderer>>,
         cx: &mut Context<Self>,
-    ) {
-        self.completion.menu_config = CompletionMenuConfig {
-            visible_rows: config.visible_rows.clamp(1, isize::MAX as usize),
-            width: if config.width.is_finite() {
-                config.width.max(1.0)
-            } else {
-                CompletionMenuConfig::default().width
-            },
-        };
-        if let Some(session) = self.completion.active_session.as_mut() {
-            session.visible_rows = self.completion.menu_config.visible_rows;
-            session.menu_width = self.completion.menu_config.width;
-            session.ensure_selected_in_window();
+    ) -> bool {
+        let mut changed = false;
+        if let Some(config) = config {
+            let config = CompletionMenuConfig {
+                visible_rows: config.visible_rows.clamp(1, isize::MAX as usize),
+                width: if config.width.is_finite() {
+                    config.width.max(1.0)
+                } else {
+                    CompletionMenuConfig::default().width
+                },
+            };
+            if self.completion.menu_config != config {
+                self.completion.menu_config = config;
+                changed = true;
+                if let Some(session) = &mut self.completion.active_session {
+                    session.visible_rows = config.visible_rows;
+                    session.menu_width = config.width;
+                    session.ensure_selected_in_window();
+                }
+            }
         }
-        if let Some(session) = &self.completion.active_session
+        if let Some(renderer) = renderer {
+            let renderer_changed = match (&self.completion.custom_renderer, &renderer) {
+                (Some(current), Some(next)) => !Rc::ptr_eq(current, next),
+                (None, None) => false,
+                _ => true,
+            };
+            if renderer_changed {
+                self.completion.custom_renderer = renderer;
+                changed = true;
+            }
+        }
+        if changed
+            && let Some(session) = &self.completion.active_session
             && let Some(anchor_pos) = self
                 .document
                 .doc_pos_for_block(session.block_id, session.trigger_start)
@@ -1306,24 +1323,7 @@ impl RichDocumentView {
                 build_completion_overlay_spec(anchor_pos, self.completion.custom_renderer.clone());
             self.set_overlay(spec, cx);
         }
-    }
-
-    /// Installs or clears a custom renderer overriding the default `RichTheme` completion menu UI.
-    pub fn set_completion_menu_renderer(
-        &mut self,
-        renderer: Option<CompletionMenuRenderer>,
-        cx: &mut Context<Self>,
-    ) {
-        self.completion.custom_renderer = renderer;
-        if let Some(session) = &self.completion.active_session
-            && let Some(anchor_pos) = self
-                .document
-                .doc_pos_for_block(session.block_id, session.trigger_start)
-        {
-            let spec =
-                build_completion_overlay_spec(anchor_pos, self.completion.custom_renderer.clone());
-            self.set_overlay(spec, cx);
-        }
+        changed
     }
 
     /// Returns true when a caret completion menu session is currently open.
@@ -1514,110 +1514,46 @@ impl RichDocumentView {
             .find(|registered| registered.provider.id() == resolved.provider_id)
             .map(|registered| Rc::clone(&registered.provider));
 
-        let original_selection = self.selection.clone();
-        let range_selection = if !safe_range.is_empty() {
-            match (
-                self.document.doc_pos_for_block(block_id, safe_range.start),
-                self.document.doc_pos_for_block(block_id, safe_range.end),
-            ) {
-                (Some(anchor), Some(focus)) => Some(DocumentSelection::Text {
-                    anchor,
-                    focus,
-                    affinity: Affinity::Downstream,
-                    goal_x: None,
-                    stored_marks: None,
-                }),
-                _ => None,
-            }
-        } else {
-            None
-        };
-
-        // Route every acceptance edit strictly through `dispatch_command` so middleware,
-        // `InteractionPolicy`, undo history, and `RichDocumentEvent::CommandExecuted` run uniformly.
-        self.history.break_coalescing();
+        let range = self
+            .document
+            .doc_pos_for_block(block_id, safe_range.start)
+            .zip(self.document.doc_pos_for_block(block_id, safe_range.end))
+            .map(|(start, end)| start..end);
         self.completion.suppress_retrigger = true;
 
         let accepted_outcome = match resolved.item.accept.clone() {
-            CompletionAccept::ReplaceText(text) => {
-                if let Some(selection) = range_selection {
-                    self.selection = Some(selection);
-                }
-                let outcome = self.dispatch_command_with_source(
-                    RichCommand::InsertText(text),
-                    CommandSource::User,
+            CompletionAccept::ReplaceText(text) => match range {
+                Some(range) => self.dispatch_command(
+                    RichCommand::ReplaceText {
+                        range: Box::new(range),
+                        text,
+                    },
                     cx,
-                );
-                if outcome != CommandOutcome::Executed {
-                    self.selection = original_selection;
-                    cx.notify();
-                }
-                outcome
-            }
-            CompletionAccept::ReplaceWithInlineObject(object) => {
-                if let Some(selection) = range_selection {
-                    self.selection = Some(selection);
-                }
-                let outcome = self.dispatch_command_with_source(
-                    RichCommand::InsertInlineObject(object),
-                    CommandSource::User,
+                ),
+                None => CommandOutcome::NoOp,
+            },
+            CompletionAccept::ReplaceWithInlineObject(object) => match range {
+                Some(range) => self.dispatch_command(
+                    RichCommand::ReplaceWithInlineObject {
+                        range: Box::new(range),
+                        object,
+                    },
                     cx,
-                );
-                if outcome != CommandOutcome::Executed {
-                    self.selection = original_selection;
-                    cx.notify();
-                }
-                outcome
-            }
+                ),
+                None => CommandOutcome::NoOp,
+            },
             CompletionAccept::RunCommand {
                 command,
                 delete_trigger,
-            } => {
-                if !delete_trigger || safe_range.is_empty() {
-                    self.dispatch_command_with_source(command, CommandSource::User, cx)
-                } else {
-                    let command_resolvable = matches!(
-                        self.extensions.resolve_command(&command),
-                        CommandResolution::BuiltIn | CommandResolution::RegisteredExtension
-                    );
-                    let command_allowed = self
-                        .policy()
-                        .check_command(&command, CommandSource::User)
-                        .is_none();
-                    if !command_resolvable || !command_allowed {
-                        cx.notify();
-                        CommandOutcome::NoOp
-                    } else {
-                        if let Some(selection) = range_selection {
-                            self.selection = Some(selection);
-                        }
-                        let delete_outcome = self.dispatch_command_with_source(
-                            RichCommand::Delete {
-                                direction: MoveDirection::Backward,
-                                unit: MoveUnit::Grapheme,
-                            },
-                            CommandSource::User,
-                            cx,
-                        );
-                        if delete_outcome != CommandOutcome::Executed {
-                            self.selection = original_selection;
-                            cx.notify();
-                            delete_outcome
-                        } else {
-                            let undo_len_after_delete = self.history.undo_len();
-                            let outcome =
-                                self.dispatch_command_with_source(command, CommandSource::User, cx);
-                            if self.history.undo_len() > undo_len_after_delete {
-                                self.history.merge_last_two_into_atomic();
-                            }
-                            outcome
-                        }
-                    }
-                }
-            }
+            } => match range {
+                _ if !delete_trigger || safe_range.is_empty() => self.dispatch_command(command, cx),
+                Some(range) => self.dispatch_completion_command(command, &range, cx),
+                None => CommandOutcome::NoOp,
+            },
         };
 
         self.completion.suppress_retrigger = false;
+        cx.notify();
 
         if accepted_outcome == CommandOutcome::Executed {
             if let Some(provider) = provider_ref {

@@ -63,25 +63,27 @@ pub use theme::{
 };
 pub use view::{
     ActiveSearchState, ActiveSmartChipPopover, ActiveTableContext, AlignCenter, AlignJustify,
-    AlignLeft, AlignRight, Backspace, BackspaceWord, CanExecute, CaretBounds, ClearFormatting,
-    ClearSelection, Copy, Cut, DecorationProviderId, DecreaseFontSize, Delete, DeleteTableColumn,
+    AlignLeft, AlignRight, Backspace, BackspaceWord, CaretBounds, ClearFormatting, ClearSelection,
+    CommandAllowed, Copy, Cut, DecorationProviderId, DecreaseFontSize, Delete, DeleteTableColumn,
     DeleteTableRow, DeleteWord, DropdownMenuRenderer, DropdownMenuSnapshot, Enter,
-    ExtensionDiagnostics, ImageResizeCorner, ImePreedit, IncreaseFontSize, Indent,
-    InsertTableColumnAfter, InsertTableColumnBefore, InsertTableRowAbove, InsertTableRowBelow,
-    MergeTableCells, MiddlewareId, MoveDocEnd, MoveDocStart, MoveDown, MoveLeft, MoveLineEnd,
-    MoveLineStart, MoveRight, MoveUp, MoveWordLeft, MoveWordRight, Outdent, PageDown, PageUp,
-    Paste, PastePlainText, RICH_DOCUMENT_KEY_CONTEXT, Redo, RichDocumentEvent, RichDocumentView,
-    RichEditor, SelectAll, SelectDocEnd, SelectDocStart, SelectDown, SelectLeft, SelectLineEnd,
-    SelectLineStart, SelectRight, SelectUp, SelectWordLeft, SelectWordRight, SelectedInlineImage,
-    SelectionBounds, SelectionRects, SetHeading1, SetHeading2, SetHeading3, SetParagraph,
-    SmartChipPopoverContext, SmartChipPopoverRenderer, SoftBreak, SplitTableCell, ThemeCustomizer,
-    ToggleBold, ToggleBulletList, ToggleChecklist, ToggleDebugOverlay, ToggleInlineCode,
-    ToggleItalic, ToggleStrikethrough, ToggleSubscript, ToggleSuperscript, ToggleUnderline,
-    ToolbarSnapshot, ToolbarState, TriggerCompletion, Undo, ViewQuery, ViewSnapshot, ViewState,
-    ViewportBounds, ZoomIn, ZoomOut, ZoomReset, register_default_keybindings,
+    ExtensionDiagnostics, ExtensionRequest, ImageResizeCorner, ImePreedit, IncreaseFontSize,
+    Indent, InsertTableColumnAfter, InsertTableColumnBefore, InsertTableRowAbove,
+    InsertTableRowBelow, MergeTableCells, MiddlewareId, MoveDocEnd, MoveDocStart, MoveDown,
+    MoveLeft, MoveLineEnd, MoveLineStart, MoveRight, MoveUp, MoveWordLeft, MoveWordRight, Outdent,
+    PageDown, PageUp, Paste, PastePlainText, RICH_DOCUMENT_KEY_CONTEXT, Redo, RichDocumentEvent,
+    RichDocumentView, RichEditor, SelectAll, SelectDocEnd, SelectDocStart, SelectDown, SelectLeft,
+    SelectLineEnd, SelectLineStart, SelectRight, SelectUp, SelectWordLeft, SelectWordRight,
+    SelectedInlineImage, SelectionBounds, SelectionRects, SetHeading1, SetHeading2, SetHeading3,
+    SetParagraph, SmartChipPopoverContext, SmartChipPopoverRenderer, SoftBreak, SplitTableCell,
+    ThemeCustomizer, ToggleBold, ToggleBulletList, ToggleChecklist, ToggleDebugOverlay,
+    ToggleInlineCode, ToggleItalic, ToggleStrikethrough, ToggleSubscript, ToggleSuperscript,
+    ToggleUnderline, ToolbarSnapshot, ToolbarState, TriggerCompletion, Undo, ViewQuery,
+    ViewSnapshot, ViewState, ViewportBounds, ZoomIn, ZoomOut, ZoomReset,
+    register_default_keybindings,
 };
 pub use view::{
     BlockBounds, CanvasDragSource, CurrentHoverTarget, HitTarget, HitTargetKind, HitTestPoint,
     HoverTarget, TableBoundaryKind, TableGeometry, TableViewportGeometry,
 };
+pub use view::{ConfigChange, ConfigOutcome, ThemeSource, ViewConfig, ViewConfigPatch};
 pub use view::{InputRule, InputRuleContext, InputRuleFeature, InputRuleMatch};

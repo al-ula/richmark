@@ -3,10 +3,28 @@
 use super::*;
 
 impl RichDocumentView {
-    /// Enables deduplicated [`RichDocumentEvent::HoverChanged`] events. Hover queries work
-    /// independently of this setting.
-    pub fn set_hover_events_enabled(&mut self, enabled: bool) {
-        self.emit_hover_events = enabled;
+    fn commit_input_range(
+        &mut self,
+        block_id: BlockId,
+        offsets: Range<usize>,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(start), Some(end)) = (
+            self.document.doc_pos_for_block(block_id, offsets.start),
+            self.document.doc_pos_for_block(block_id, offsets.end),
+        ) else {
+            cx.notify();
+            return;
+        };
+        self.dispatch_command(
+            RichCommand::ReplaceText {
+                range: Box::new(start..end),
+                text,
+            },
+            cx,
+        );
+        cx.notify();
     }
 
     pub(super) fn handle_context_menu(
@@ -787,23 +805,7 @@ impl EntityInputHandler for RichDocumentView {
             cx.notify();
             return;
         }
-        let preserved_marks = self.active_text_selection().and_then(|(_, _, marks)| marks);
-        if let (Some(anchor), Some(focus)) = (
-            self.document
-                .doc_pos_for_block(preedit.block_id, preedit.replace_range.start),
-            self.document
-                .doc_pos_for_block(preedit.block_id, preedit.replace_range.end),
-        ) {
-            self.selection = Some(DocumentSelection::Text {
-                anchor,
-                focus,
-                affinity: Affinity::Downstream,
-                goal_x: None,
-                stored_marks: preserved_marks,
-            });
-        }
-        self.history.break_coalescing();
-        self.dispatch_command(RichCommand::InsertText(preedit.text), cx);
+        self.commit_input_range(preedit.block_id, preedit.replace_range, preedit.text, cx);
     }
 
     fn paste(&mut self, item: ClipboardItem, _window: &mut Window, cx: &mut Context<Self>) {
@@ -824,13 +826,12 @@ impl EntityInputHandler for RichDocumentView {
         if !self.policy.editing.enabled {
             return;
         }
-        let preserved_marks = self.active_text_selection().and_then(|(_, _, marks)| marks);
+        let has_explicit_range = range_utf16.is_some();
         let active_info = self.ime_active_block_text();
         let existing_preedit = self.ime_preedit.take();
-        let had_preedit = existing_preedit.is_some();
 
-        if let Some((block_id, committed, effective_text)) = active_info {
-            let explicit_committed_range = if let Some(u16_range) = range_utf16 {
+        let target = active_info.and_then(|(block_id, committed, effective_text)| {
+            let range = if let Some(u16_range) = range_utf16 {
                 let eff_start = utf16_to_utf8_offset(&effective_text, u16_range.start);
                 let eff_end = utf16_to_utf8_offset(&effective_text, u16_range.end).max(eff_start);
                 Some(Self::map_effective_range_to_committed(
@@ -843,41 +844,17 @@ impl EntityInputHandler for RichDocumentView {
                     .as_ref()
                     .filter(|p| p.block_id == block_id)
                     .map(|p| p.replace_range.clone())
-            };
+            }?;
+            Some((block_id, range))
+        });
 
-            if let Some(committed_range) = explicit_committed_range
-                && let (Some(anchor), Some(focus)) = (
-                    self.document
-                        .doc_pos_for_block(block_id, committed_range.start),
-                    self.document
-                        .doc_pos_for_block(block_id, committed_range.end),
-                )
-            {
-                self.selection = Some(DocumentSelection::Text {
-                    anchor,
-                    focus,
-                    affinity: Affinity::Downstream,
-                    goal_x: None,
-                    stored_marks: preserved_marks,
-                });
-            }
+        if let Some((block_id, range)) = target {
+            self.commit_input_range(block_id, range, new_text.to_owned(), cx);
+        } else if !has_explicit_range && existing_preedit.is_none() {
+            self.dispatch_command(RichCommand::InsertText(new_text.to_owned()), cx);
         }
-
-        if had_preedit {
-            self.history.break_coalescing();
-        }
-        if new_text.is_empty()
-            && self
-                .selection
-                .as_ref()
-                .is_none_or(DocumentSelection::is_collapsed)
-        {
+        if existing_preedit.is_some() {
             cx.notify();
-            return;
-        }
-        self.dispatch_command(RichCommand::InsertText(new_text.to_owned()), cx);
-        if had_preedit {
-            self.history.break_coalescing();
         }
     }
 

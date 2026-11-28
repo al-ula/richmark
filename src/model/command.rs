@@ -58,9 +58,9 @@ pub enum MarkKind {
 /// Runtime effect classification for a command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CommandEffectKind {
-    /// Does not mutate document content or styles.
-    ReadOnly,
-    /// Mutates document content or styles through transactions.
+    /// May change view or host state, but does not edit the document.
+    NonDocument,
+    /// May mutate serialized document state through a transaction.
     Edit,
 }
 
@@ -73,7 +73,7 @@ pub trait CommandEffect: command_effect_sealed::Sealed + 'static {
     const KIND: CommandEffectKind;
 }
 
-/// Marker [`CommandEffect`] for commands that only inspect state and cannot return transactions.
+/// Marker [`CommandEffect`] for extension actions that cannot return document transactions.
 pub struct ReadOnly;
 
 /// Marker [`CommandEffect`] for commands that plan optional document [`crate::model::Transaction`]s.
@@ -83,7 +83,7 @@ impl command_effect_sealed::Sealed for ReadOnly {}
 impl command_effect_sealed::Sealed for Edit {}
 
 impl CommandEffect for ReadOnly {
-    const KIND: CommandEffectKind = CommandEffectKind::ReadOnly;
+    const KIND: CommandEffectKind = CommandEffectKind::NonDocument;
 }
 
 impl CommandEffect for Edit {
@@ -140,7 +140,7 @@ impl ExtensionInvocation {
         self.id
     }
 
-    /// Returns the command's declared effect ([`CommandEffectKind::ReadOnly`] or [`CommandEffectKind::Edit`]).
+    /// Returns the command's declared effect ([`CommandEffectKind::NonDocument`] or [`CommandEffectKind::Edit`]).
     pub const fn effect(&self) -> CommandEffectKind {
         self.effect
     }
@@ -304,6 +304,12 @@ pub enum RichCommand {
     },
     ToggleDebugOverlay,
 
+    /// Sets the saved default, not the collapse override in an individual view.
+    SetHeadingCollapseDefault {
+        block_id: BlockId,
+        collapsed: bool,
+    },
+
     // Navigation, selection, and reader interactions
     SetSelection(Option<Box<DocumentSelection>>),
     ClearSelection,
@@ -330,7 +336,16 @@ pub enum RichCommand {
     Undo,
     Redo,
     InsertText(String),
+    /// Replaces an explicit document range without first changing the active selection.
+    ReplaceText {
+        range: Box<std::ops::Range<DocPos>>,
+        text: String,
+    },
     InsertInlineObject(InlineObject),
+    ReplaceWithInlineObject {
+        range: Box<std::ops::Range<DocPos>>,
+        object: InlineObject,
+    },
     ToggleChecklistItem(BlockId),
     ResizeInlineImage {
         block_id: BlockId,
@@ -429,17 +444,22 @@ impl RichCommand {
         if self.is_document_mutation() {
             CommandEffectKind::Edit
         } else {
-            CommandEffectKind::ReadOnly
+            CommandEffectKind::NonDocument
         }
     }
 
     /// Returns true when the command mutates document content or document styles.
     pub fn is_document_mutation(&self) -> bool {
         match self {
-            Self::Undo
+            Self::SetHorizontalLayout(_)
+            | Self::SetMargins(_)
+            | Self::SetHeadingCollapseDefault { .. }
+            | Self::Undo
             | Self::Redo
             | Self::InsertText(_)
+            | Self::ReplaceText { .. }
             | Self::InsertInlineObject(_)
+            | Self::ReplaceWithInlineObject { .. }
             | Self::ToggleChecklistItem(_)
             | Self::ResizeInlineImage { .. }
             | Self::Delete { .. }
@@ -504,10 +524,13 @@ impl RichCommand {
             Self::OpenLink(_) => "rich.navigation.open_link",
             Self::ActivateSmartChip { .. } => "rich.navigation.activate_smart_chip",
             Self::ToggleHeadingCollapsed(_) => "rich.view.toggle_heading_collapsed",
+            Self::SetHeadingCollapseDefault { .. } => "rich.document.set_heading_collapse_default",
             Self::Undo => "rich.history.undo",
             Self::Redo => "rich.history.redo",
             Self::InsertText(_) => "rich.edit.insert_text",
+            Self::ReplaceText { .. } => "rich.edit.replace_text",
             Self::InsertInlineObject(_) => "rich.edit.insert_inline_object",
+            Self::ReplaceWithInlineObject { .. } => "rich.edit.replace_with_inline_object",
             Self::ToggleChecklistItem(_) => "rich.edit.toggle_checklist_item",
             Self::ResizeInlineImage { .. } => "rich.edit.resize_inline_image",
             Self::Delete { .. } => "rich.edit.delete",
@@ -816,7 +839,9 @@ impl InteractionPolicy {
             RichCommand::ActivateSmartChip { .. } => self.can_activate_smart_chips(),
             RichCommand::ToggleHeadingCollapsed(_) => self.can_collapse_headings(),
             RichCommand::Undo | RichCommand::Redo => self.editing.history,
-            RichCommand::InsertInlineObject(_) => self.editing.inline_objects,
+            RichCommand::InsertInlineObject(_) | RichCommand::ReplaceWithInlineObject { .. } => {
+                self.editing.inline_objects
+            }
             RichCommand::ToggleChecklistItem(_) => self.can_toggle_checklists(),
             RichCommand::ResizeInlineImage { .. } => self.can_resize_images(),
             RichCommand::ToggleMark(
@@ -830,7 +855,9 @@ impl InteractionPolicy {
             | RichCommand::SetTextAlign(_) => self.can_apply_rich_styles(),
             RichCommand::ClearFormatting => formatting.enabled && formatting.clear,
             RichCommand::SetLink(_) => formatting.enabled && formatting.links,
-            RichCommand::SetHeading(_) => formatting.enabled && formatting.headings,
+            RichCommand::SetHeading(_) | RichCommand::SetHeadingCollapseDefault { .. } => {
+                formatting.enabled && formatting.headings
+            }
             RichCommand::ToggleList(_)
             | RichCommand::Structure(
                 crate::model::StructureCommand::RestartOrderedList { .. }

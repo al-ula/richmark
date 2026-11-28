@@ -386,6 +386,7 @@ struct PendingAnchoredOverlay {
 
 struct BlockChromeControls {
     heading_chevrons: bool,
+    heading_collapse_overrides: Arc<HashMap<BlockId, bool>>,
     code_copy: bool,
     code_language: bool,
     hovered_code_language: Option<BlockId>,
@@ -622,6 +623,7 @@ impl Element for RichDocumentElement {
                     &view.document,
                     &visible,
                     &table_paint_cells,
+                    view.flow.heading_collapse_overrides(),
                     clipped,
                     crate::layout::Point::new(
                         view.scroll_x + f32::from(clipped.origin.x - bounds.origin.x),
@@ -1155,6 +1157,7 @@ impl Element for RichDocumentElement {
                 view.debug_overlay,
                 BlockChromeControls {
                     heading_chevrons: policy.can_collapse_headings(),
+                    heading_collapse_overrides: Arc::clone(view.flow.heading_collapse_overrides()),
                     code_copy: policy.can_copy_code(),
                     code_language: policy.can_format_blocks(),
                     hovered_code_language: view.hovered_code_language,
