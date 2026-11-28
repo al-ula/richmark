@@ -22,48 +22,12 @@ use gpui_rich::model::{
     EditableSlotLayout, EquationBlockData, EquationBlockSpec, ExportDocument, FontWeight,
     HorizontalLayout, ImageAssetId, InlineContent, InlineDecorationStyle, InlineEquationData,
     InlineEquationSpec, InlineObject, InlineSpec, InlineStyle, InlineVAlign, InteractionPolicy,
-    ListId, ListKind, MarkKind, MarkdownCodec, MermaidData, MermaidSpec, NumberStyle, PaperSpec,
-    RgbaColor, RichCommand, SelectionValue, StyleId, TableBlock, TableBorderStyle, TableCell,
-    TableRow, TextAlign, UnderlineKind, block_shape,
+    ListId, ListKind, MarkKind, MarkdownCodec, MarkdownSourcePresentation, MermaidData,
+    MermaidSpec, NumberStyle, PaperSpec, RgbaColor, RichCommand, SelectionValue, SourceBuffer,
+    StyleId, TableBlock, TableBorderStyle, TableCell, TableRow, TextAlign, UnderlineKind,
+    block_shape,
 };
-use gpui_rich::model::{SourceBuffer, SourceChangeSet, SourceLinePresentation, SourcePresentation};
 use serde::{Deserialize, Serialize};
-
-struct SourceDemoPresentation;
-
-impl SourcePresentation for SourceDemoPresentation {
-    fn project(
-        &mut self,
-        source: &SourceBuffer,
-        _change: Option<&SourceChangeSet>,
-    ) -> Vec<SourceLinePresentation> {
-        source
-            .lines()
-            .iter()
-            .enumerate()
-            .filter_map(|(line, range)| {
-                let text = &source.text()[range.clone()];
-                if text.starts_with("# ") {
-                    return Some(SourceLinePresentation {
-                        line,
-                        style: BlockStyle::named(StyleId::HEADING_1),
-                        hidden: std::iter::once(0..2).collect(),
-                    });
-                }
-                let (_, value) = text.split_once(" = ")?;
-                let value_start = text.len() - value.len();
-                let value_end = text.len();
-                (value.len() >= 2 && value.starts_with('"') && value.ends_with('"')).then(|| {
-                    SourceLinePresentation {
-                        line,
-                        style: BlockStyle::default(),
-                        hidden: vec![value_start..value_start + 1, value_end - 1..value_end],
-                    }
-                })
-            })
-            .collect()
-    }
-}
 
 struct RustSyntaxDecorationProvider;
 
@@ -1167,14 +1131,15 @@ impl Render for DocsViewerApp {
                             if let Some(revealed) = view.source_syntax_revealed() {
                                 view.reveal_source(!revealed, cx);
                             } else {
-                                let source = "# Source-backed editing\r\n\
-                                    Click before the heading and press Backspace to delete its hidden space.\n\
-                                    \n\
-                                    title = \"A TOML-style value\"\n\
-                                    Show Syntax reveals the original delimiters without editing the file.";
+                                let source = "# Source-backed Markdown\r\n\n\
+                                    Edits preserve **the original bytes**, including *formatting* \
+                                    and `line endings`.\n\n\
+                                    ```rust\nlet message = \"Hello, world!\";\n```\n\n\
+                                    | Format | Preview |\n| --- | --- |\n| Markdown | **Rich** |\n\n\
+                                    Click a preview to edit its source, or Show Syntax to reveal the whole file.";
                                 view.set_source_buffer(SourceBuffer::new(source.into()), cx);
                                 view.set_source_presentation(
-                                    Some(Box::new(SourceDemoPresentation)),
+                                    Some(Box::new(MarkdownSourcePresentation::default())),
                                     cx,
                                 );
                                 view.configure(

@@ -732,6 +732,7 @@ impl RichDocumentView {
         self.history = History::default();
         self.flow.cache.clear();
         self.flow.clear_heading_collapsed_overrides();
+        self.flow.set_source_hidden_blocks(Vec::new());
         self.extensions.clear_resolved_caches();
         self.extension_diagnostics.clear();
         self.scroll_x = 0.0;
@@ -796,7 +797,7 @@ impl RichDocumentView {
         cx: &mut Context<Self>,
     ) {
         self.font_resolver = resolver;
-        self.flow.cache.clear();
+        self.flow.invalidate_all();
         cx.notify();
     }
 
@@ -970,7 +971,7 @@ impl RichDocumentView {
         self.extensions.register_block(renderer)?;
         self.extensions.clear_resolved_caches();
         self.extension_diagnostics.clear();
-        self.flow.cache.clear();
+        self.flow.invalidate_all();
         cx.notify();
         Ok(())
     }
@@ -984,7 +985,7 @@ impl RichDocumentView {
         self.extensions.register_inline(renderer)?;
         self.extensions.clear_resolved_caches();
         self.extension_diagnostics.clear();
-        self.flow.cache.clear();
+        self.flow.invalidate_all();
         cx.notify();
         Ok(())
     }
@@ -995,7 +996,7 @@ impl RichDocumentView {
         if removed {
             self.extensions.clear_resolved_caches();
             self.extension_diagnostics.clear();
-            self.flow.cache.clear();
+            self.flow.invalidate_all();
             cx.notify();
         }
         removed
@@ -1007,7 +1008,7 @@ impl RichDocumentView {
         if removed {
             self.extensions.clear_resolved_caches();
             self.extension_diagnostics.clear();
-            self.flow.cache.clear();
+            self.flow.invalidate_all();
             cx.notify();
         }
         removed

@@ -5,7 +5,7 @@ use crate::layout::shaper::{
 };
 use crate::model::{
     Affinity, BlockId, BlockStyle, DocumentLayoutConfig, InlineContent, InlineObject,
-    InlineObjectId, InlineStyle, InlineVAlign, LineHeight, LinkTarget, OBJECT_REPLACEMENT_CHAR,
+    InlineObjectId, InlineVAlign, LineHeight, LinkTarget, OBJECT_REPLACEMENT_CHAR,
     ResolvedTextStyle, RgbaColor, StyleSheet, TextAlign, TextDirection, UnderlineKind,
 };
 use smallvec::SmallVec;
@@ -1151,11 +1151,25 @@ pub(crate) fn layout_source_paragraph<S: TextShaper>(
     let mut seams: Vec<(usize, Range<usize>)> = Vec::new();
     let mut visible = InlineContent::empty();
     let mut cursor = 0;
+    let mut spans = content.spans.iter().peekable();
+    let mut append_visible = |visible: &mut InlineContent, start: usize, end: usize| {
+        while let Some(span) = spans.peek().filter(|span| span.range.start < end) {
+            let from = start.max(span.range.start);
+            let to = end.min(span.range.end);
+            if from < to {
+                visible.push_text(&text[from..to], span.style.clone());
+            }
+            if span.range.end > end {
+                break;
+            }
+            spans.next();
+        }
+    };
     for range in ranges {
         if range.start < cursor || range.is_empty() || text.get(range.clone()).is_none() {
             continue;
         }
-        visible.push_text(&text[cursor..range.start], InlineStyle::default());
+        append_visible(&mut visible, cursor, range.start);
         if let Some((_, previous)) = seams.last_mut()
             && previous.end == range.start
         {
@@ -1165,7 +1179,7 @@ pub(crate) fn layout_source_paragraph<S: TextShaper>(
         }
         cursor = range.end;
     }
-    visible.push_text(&text[cursor..], InlineStyle::default());
+    append_visible(&mut visible, cursor, text.len());
     let mut layout = layout_paragraph_for_block(
         Some(block_id),
         &visible,

@@ -1,7 +1,8 @@
 use super::*;
 use crate::model::{
-    BlockKind, BlockNode, BlockStyle, InlineContent, SourceBias, SourceBuffer, SourceChangeSet,
-    SourceEdit, SourceEditError, SourceLinePresentation, SourcePresentation,
+    SourceBias, SourceBuffer, SourceChangeSet, SourceEdit, SourceEditError,
+    SourceInlinePresentation, SourceLinePresentation, SourcePresentation, SourceRichPresentation,
+    StyleSpan,
 };
 
 #[derive(Clone, Copy)]
@@ -49,10 +50,20 @@ struct HistoryEntry {
     selection: Option<SourceSelection>,
 }
 
+struct SourcePreview {
+    lines: Range<usize>,
+    block: BlockNode,
+    projected: bool,
+}
+
 pub(super) struct SourceView {
     buffer: SourceBuffer,
     provider: Option<Box<dyn SourcePresentation>>,
     presentation: Vec<SourceLinePresentation>,
+    inline_styles: Vec<SourceInlinePresentation>,
+    previews: Vec<SourcePreview>,
+    preview_selection: Option<(BlockId, BlockId)>,
+    previews_dirty: bool,
     reveal_all: bool,
     revealed_by_focus: Option<BlockId>,
     undo: Vec<HistoryEntry>,
@@ -60,11 +71,18 @@ pub(super) struct SourceView {
 }
 
 impl SourceView {
-    fn project(&mut self, change: Option<&SourceChangeSet>) {
-        self.presentation = self
+    fn project(&mut self, change: Option<&SourceChangeSet>, document: &mut Document) {
+        let SourceRichPresentation {
+            lines,
+            mut inline_styles,
+            mut blocks,
+        } = self
             .provider
             .as_mut()
-            .map_or_else(Vec::new, |provider| provider.project(&self.buffer, change));
+            .map_or_else(SourceRichPresentation::default, |provider| {
+                provider.project_rich(&self.buffer, change)
+            });
+        self.presentation = lines;
         self.presentation.sort_by_key(|entry| entry.line);
         self.presentation.dedup_by_key(|entry| entry.line);
         self.presentation.retain_mut(|entry| {
@@ -99,6 +117,48 @@ impl SourceView {
             });
             true
         });
+
+        inline_styles.sort_by_key(|entry| entry.line);
+        inline_styles.dedup_by_key(|entry| entry.line);
+        inline_styles.retain_mut(|entry| {
+            let Some(line) = self.buffer.lines().get(entry.line) else {
+                return false;
+            };
+            let text = &self.buffer.text()[line.clone()];
+            let mut end = 0;
+            entry.spans.retain(|span| {
+                let range = &span.range;
+                if range.start < end || range.is_empty() || text.get(range.clone()).is_none() {
+                    return false;
+                }
+                end = range.end;
+                true
+            });
+            !entry.spans.is_empty()
+        });
+        self.inline_styles = inline_styles;
+
+        blocks.sort_by_key(|entry| entry.lines.start);
+        let mut end = 0;
+        self.previews = blocks
+            .into_iter()
+            .filter_map(|mut entry| {
+                if entry.lines.start < end
+                    || entry.lines.is_empty()
+                    || entry.lines.end > self.buffer.lines().len()
+                {
+                    return None;
+                }
+                end = entry.lines.end;
+                visit_preview_children(&mut entry.block, &mut |id| *id = document.alloc_block_id());
+                Some(SourcePreview {
+                    lines: entry.lines,
+                    block: entry.block,
+                    projected: false,
+                })
+            })
+            .collect();
+        self.previews_dirty = true;
     }
 
     fn line_presentation(&self, index: usize) -> Option<&SourceLinePresentation> {
@@ -108,6 +168,42 @@ impl SourceView {
             .ok()?;
         self.presentation.get(at)
     }
+}
+
+fn visit_preview_children(block: &mut BlockNode, visit: &mut impl FnMut(&mut BlockId)) {
+    if let Some(blocks) = block.kind.children_mut() {
+        for block in blocks {
+            visit(&mut block.id);
+            visit_preview_children(block, visit);
+        }
+    } else if let Some(table) = block.kind.table_block_mut() {
+        for cell in table.rows.iter_mut().flat_map(|row| &mut row.cells) {
+            visit(&mut cell.id);
+            for block in &mut cell.blocks {
+                visit(&mut block.id);
+                visit_preview_children(block, visit);
+            }
+        }
+    }
+}
+
+fn swap_preview(block: &mut BlockNode, preview: &mut SourcePreview) {
+    std::mem::swap(&mut block.kind, &mut preview.block.kind);
+    std::mem::swap(&mut block.style, &mut preview.block.style);
+    block.bump_version();
+    preview.projected = !preview.projected;
+}
+
+fn source_inline(text: &str, spans: &[StyleSpan]) -> InlineContent {
+    let mut content = InlineContent::empty();
+    let mut end = 0;
+    for span in spans {
+        content.push_text(&text[end..span.range.start], InlineStyle::default());
+        content.push_text(&text[span.range.clone()], span.style.clone());
+        end = span.range.end;
+    }
+    content.push_text(&text[end..], InlineStyle::default());
+    content
 }
 
 impl RichDocumentView {
@@ -126,22 +222,35 @@ impl RichDocumentView {
         view
     }
 
-    /// Replaces the current document with a new exact source buffer and clears editor history.
+    /// Replaces the exact source buffer, keeping the presentation provider and clearing history.
     pub fn set_source_buffer(&mut self, source: SourceBuffer, cx: &mut Context<Self>) {
+        let provider = self
+            .source
+            .as_mut()
+            .and_then(|source| source.provider.take());
         let mut document = Document::new();
         document.config = self.document.config.clone();
         document.stylesheet = self.document.stylesheet.clone();
         self.replace_document(document, cx);
-        self.source = Some(Box::new(SourceView {
+        let mut source = Box::new(SourceView {
             buffer: source,
-            provider: None,
+            provider,
             presentation: Vec::new(),
             reveal_all: false,
             revealed_by_focus: None,
+            inline_styles: Vec::new(),
+            previews: Vec::new(),
+            preview_selection: None,
+            previews_dirty: false,
             undo: Vec::new(),
             redo: Vec::new(),
-        }));
+        });
+        if source.provider.is_some() {
+            source.project(None, &mut self.document);
+        }
+        self.source = Some(source);
         self.sync_source_lines();
+        self.refresh_source_reveal();
         self.resync_layout_with_anchor(None);
         cx.notify();
     }
@@ -162,13 +271,15 @@ impl RichDocumentView {
         provider: Option<Box<dyn SourcePresentation>>,
         cx: &mut Context<Self>,
     ) {
+        self.discard_source_previews();
         let Some(source) = &mut self.source else {
             return;
         };
         source.provider = provider;
-        source.project(None);
+        source.project(None, &mut self.document);
         let scroll = self.flow.capture_anchor(self.scroll_y);
         self.sync_source_lines();
+        self.refresh_source_reveal();
         self.resync_layout_with_anchor(scroll);
         cx.notify();
     }
@@ -182,6 +293,7 @@ impl RichDocumentView {
             source.reveal_all = reveal;
             let scroll = self.flow.capture_anchor(self.scroll_y);
             self.sync_source_lines();
+            self.refresh_source_reveal();
             self.resync_layout_with_anchor(scroll);
             cx.notify();
         }
@@ -247,6 +359,58 @@ impl RichDocumentView {
         ))
     }
 
+    pub(super) fn source_line_text(&self, pos: &DocPos) -> Option<&str> {
+        let source = self.source_buffer()?;
+        let index = self.document.top_level_index(pos.leaf_block_id()?)?;
+        source.text().get(source.lines().get(index)?.clone())
+    }
+
+    pub(super) fn map_source_canvas_hit(
+        &self,
+        canvas_y: f32,
+        hit: Option<crate::layout::CanvasHitResult>,
+    ) -> Option<crate::layout::CanvasHitResult> {
+        let Some(source) = self
+            .source
+            .as_ref()
+            .filter(|source| !source.previews.is_empty())
+        else {
+            return hit;
+        };
+        let Some(index) = self
+            .flow
+            .canvas_block_index(canvas_y, self.document.blocks.len())
+        else {
+            return hit;
+        };
+        let search = source
+            .previews
+            .binary_search_by_key(&index, |preview| preview.lines.start);
+        if !search.is_ok_and(|index| source.previews[index].projected) {
+            return hit;
+        }
+        if hit
+            .as_ref()
+            .is_some_and(|hit| hit.code_block_copy.is_some())
+        {
+            return hit;
+        }
+        Some(crate::layout::CanvasHitResult {
+            pos: DocPos::top_level(self.document.blocks[index].id, 0),
+            affinity: Affinity::Downstream,
+            hit: crate::layout::HitResult {
+                offset: 0,
+                affinity: Affinity::Downstream,
+                inline_object: None,
+                link: None,
+            },
+            toggled_heading: None,
+            toggled_checklist: None,
+            code_block_copy: None,
+            code_block_language: None,
+        })
+    }
+
     fn current_source_selection(&self) -> Option<SourceSelection> {
         let DocumentSelection::Text {
             anchor,
@@ -264,7 +428,32 @@ impl RichDocumentView {
         })
     }
 
+    fn restore_source_previews(&mut self) {
+        let Some(source) = &mut self.source else {
+            return;
+        };
+        for preview in &mut source.previews {
+            if preview.projected {
+                swap_preview(&mut self.document.blocks[preview.lines.start], preview);
+            }
+        }
+        source.previews_dirty = true;
+        self.flow.set_source_hidden_blocks(Vec::new());
+    }
+
+    fn discard_source_previews(&mut self) {
+        self.restore_source_previews();
+        if let Some(source) = &mut self.source {
+            for preview in &mut source.previews {
+                visit_preview_children(&mut preview.block, &mut |id| {
+                    self.flow.cache.invalidate_block(*id);
+                });
+            }
+        }
+    }
+
     fn sync_source_lines(&mut self) -> ChangeSet {
+        self.restore_source_previews();
         let Some(source) = &mut self.source else {
             return ChangeSet::default();
         };
@@ -326,6 +515,7 @@ impl RichDocumentView {
             self.document.blocks.drain(reuse_end..old_end);
         }
         let mut entries = source.presentation.iter().peekable();
+        let mut inline_styles = source.inline_styles.iter().peekable();
         for index in 0..self.document.blocks.len() {
             let presentation = entries.next_if(|entry| entry.line == index);
             let block = &mut self.document.blocks[index];
@@ -340,6 +530,21 @@ impl RichDocumentView {
                 block.style = style;
                 block.bump_version();
             }
+            let spans = inline_styles
+                .next_if(|entry| entry.line == index)
+                .filter(|_| !source.reveal_all)
+                .map_or(&[][..], |entry| entry.spans.as_slice());
+            let inline_style = InlineStyle::default();
+            if let Some(content) = block.kind.inline_content_mut()
+                && !content
+                    .spans
+                    .iter()
+                    .filter(|span| span.style != inline_style)
+                    .eq(spans.iter())
+            {
+                *content = source_inline(&content.text, spans);
+                block.bump_version();
+            }
             let id = block.id;
             let ranges = if source.reveal_all || source.revealed_by_focus == Some(id) {
                 &[][..]
@@ -352,7 +557,55 @@ impl RichDocumentView {
         changes
     }
 
+    fn refresh_source_previews(&mut self) {
+        let Some(source) = &mut self.source else {
+            return;
+        };
+        if source.previews.is_empty() {
+            return;
+        }
+        let selection = match &self.selection {
+            Some(DocumentSelection::Text { anchor, focus, .. }) => {
+                anchor.leaf_block_id().zip(focus.leaf_block_id())
+            }
+            _ => None,
+        };
+        if !source.previews_dirty && source.preview_selection == selection {
+            return;
+        }
+        source.preview_selection = selection;
+        let selected_lines = selection.and_then(|(anchor, focus)| {
+            let anchor = self.document.top_level_index(anchor)?;
+            let focus = self.document.top_level_index(focus)?;
+            Some(anchor.min(focus)..anchor.max(focus) + 1)
+        });
+        source.previews_dirty = false;
+        let mut covered = Vec::new();
+        let mut changed = false;
+        for preview in &mut source.previews {
+            let project = !source.reveal_all
+                && !selected_lines.as_ref().is_some_and(|selection| {
+                    selection.start < preview.lines.end && preview.lines.start < selection.end
+                });
+            let block = &mut self.document.blocks[preview.lines.start];
+            if project != preview.projected {
+                swap_preview(block, preview);
+                self.flow.cache.invalidate_block(block.id);
+                changed = true;
+            }
+            if project && preview.lines.len() > 1 {
+                covered.push(preview.lines.start + 1..preview.lines.end);
+            }
+        }
+        self.flow.set_source_hidden_blocks(covered);
+        if changed {
+            let scroll = self.flow.capture_anchor(self.scroll_y);
+            self.resync_layout_with_anchor(scroll);
+        }
+    }
+
     pub(crate) fn refresh_source_reveal(&mut self) {
+        self.refresh_source_previews();
         let Some(source) = &mut self.source else {
             return;
         };
@@ -377,7 +630,7 @@ impl RichDocumentView {
                         if range.end == line_len && range.start != 0 {
                             range.start < focus.offset && focus.offset <= range.end
                         } else {
-                            range.contains(&focus.offset)
+                            range.contains(&focus.offset) && (range.start != 0 || focus.offset != 0)
                         }
                     })
                     .then_some(id)
@@ -409,8 +662,9 @@ impl RichDocumentView {
     ) {
         let scroll = self.flow.capture_anchor(self.scroll_y);
         self.ime_preedit = None;
+        self.discard_source_previews();
         if let Some(source) = &mut self.source {
-            source.project(Some(&change));
+            source.project(Some(&change), &mut self.document);
         }
         let changes = self.sync_source_lines();
         let selection = selection.and_then(|selection| {
@@ -509,6 +763,134 @@ impl RichDocumentView {
         }
     }
 
+    fn move_source_caret(
+        &mut self,
+        direction: MoveDirection,
+        unit: MoveUnit,
+        extend: bool,
+        cx: &mut Context<Self>,
+    ) -> CommandOutcome {
+        let Some(buffer) = self.source_buffer() else {
+            return CommandOutcome::NoOp;
+        };
+        let text = buffer.text();
+        let backward = matches!(direction, MoveDirection::Backward | MoveDirection::Up);
+        let Some(current) = self.current_source_selection() else {
+            let offset = if backward { text.len() } else { 0 };
+            return self.select_source(offset, offset, cx);
+        };
+        let mut affinity = Affinity::Downstream;
+        let mut goal_x = None;
+        let next = match unit {
+            MoveUnit::Grapheme if !extend && current.anchor != current.focus => {
+                let range = current.range();
+                Some(if backward { range.start } else { range.end })
+            }
+            MoveUnit::Grapheme => Some(if backward {
+                previous_grapheme_boundary(text, current.focus)
+            } else {
+                next_grapheme_boundary(text, current.focus)
+            }),
+            MoveUnit::Word => Some(if backward {
+                previous_word_boundary(text, current.focus)
+            } else {
+                next_word_boundary(text, current.focus)
+            }),
+            MoveUnit::DocumentBoundary => Some(if backward { 0 } else { text.len() }),
+            MoveUnit::Paragraph => buffer.line_position(current.focus).and_then(|(line, _)| {
+                let adjacent = if backward {
+                    line.checked_sub(1)?
+                } else {
+                    line + 1
+                };
+                buffer.lines().get(adjacent).map(|range| range.start)
+            }),
+            MoveUnit::LineBoundary => buffer.line_position(current.focus).and_then(|(line, _)| {
+                let line = buffer.lines().get(line)?;
+                let cached = self.source_doc_pos(current.focus).and_then(|pos| {
+                    self.flow
+                        .cached_line_boundary(&pos, current.affinity, !backward)
+                });
+                Some(if let Some((offset, edge_affinity)) = cached {
+                    affinity = edge_affinity;
+                    line.start + offset
+                } else if backward {
+                    line.start
+                } else {
+                    line.end
+                })
+            }),
+            MoveUnit::Line => buffer
+                .line_position(current.focus)
+                .and_then(|(line, column)| {
+                    let previous_goal = match &self.selection {
+                        Some(DocumentSelection::Text { goal_x, .. }) => *goal_x,
+                        _ => None,
+                    };
+                    let adjacent = if backward {
+                        line.checked_sub(1)
+                    } else {
+                        Some(line + 1)
+                    };
+                    let cached = self.source_doc_pos(current.focus).and_then(|pos| {
+                        self.flow.cached_vertical_move(
+                            &pos,
+                            current.affinity,
+                            previous_goal,
+                            if backward { -1 } else { 1 },
+                            &self.document,
+                            f32::from(self.last_viewport_bounds.size.width).max(200.0),
+                            self.zoom,
+                        )
+                    });
+                    if let Some((pos, hit_affinity, hit_goal)) = cached {
+                        goal_x = Some(hit_goal);
+                        if let Some(offset) = self.source_offset(&pos)
+                            && buffer.line_position(offset).is_some_and(|(hit_line, _)| {
+                                hit_line == line
+                                    || (adjacent == Some(hit_line)
+                                        && self.flow.is_visible(hit_line)
+                                        && self.document.blocks[hit_line].kind.is_paragraph())
+                            })
+                        {
+                            affinity = hit_affinity;
+                            return Some(offset);
+                        }
+                    }
+                    let target = buffer.lines().get(adjacent?)?;
+                    Some(text.floor_char_boundary(target.start + column.min(target.len())))
+                }),
+        };
+        let Some(next) = next.and_then(|offset| self.source_doc_pos(offset)) else {
+            return CommandOutcome::NoOp;
+        };
+        let anchor = if extend {
+            self.source_doc_pos(current.anchor)
+                .unwrap_or_else(|| next.clone())
+        } else {
+            next.clone()
+        };
+        self.ime_preedit = None;
+        let changed = self.update_selection(
+            Some(DocumentSelection::Text {
+                anchor,
+                focus: next,
+                affinity,
+                goal_x,
+                stored_marks: None,
+            }),
+            cx,
+        );
+        if changed {
+            self.pending_reveal = self.active_text_selection().map(|(_, focus, _)| focus);
+            self.reset_caret_blink(cx);
+            self.ensure_caret_visible();
+            CommandOutcome::Executed
+        } else {
+            CommandOutcome::NoOp
+        }
+    }
+
     pub(super) fn execute_source_command(
         &mut self,
         command: &RichCommand,
@@ -519,6 +901,36 @@ impl RichDocumentView {
         let revision = source.revision();
         let selection_range = || selection.map(SourceSelection::range).unwrap_or(0..0);
         let outcome = match command {
+            RichCommand::SelectAll => {
+                let anchor = self.source_doc_pos(0)?;
+                let focus = self.source_doc_pos(source.text().len())?;
+                self.ime_preedit = None;
+                if self.update_selection(
+                    Some(DocumentSelection::Text {
+                        anchor,
+                        focus,
+                        affinity: Affinity::Downstream,
+                        goal_x: None,
+                        stored_marks: None,
+                    }),
+                    cx,
+                ) {
+                    CommandOutcome::Executed
+                } else {
+                    CommandOutcome::NoOp
+                }
+            }
+            RichCommand::MoveCaret {
+                direction,
+                unit,
+                extend_selection,
+            } if self
+                .source
+                .as_ref()
+                .is_some_and(|source| !source.previews.is_empty()) =>
+            {
+                self.move_source_caret(*direction, *unit, *extend_selection, cx)
+            }
             RichCommand::Undo => self.source_history(false, cx),
             RichCommand::Redo => self.source_history(true, cx),
             RichCommand::InsertText(text) | RichCommand::PasteText(text) => {

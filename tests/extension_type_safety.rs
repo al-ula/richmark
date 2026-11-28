@@ -1370,6 +1370,125 @@ fn verify_source_preserving_editing(cx: &mut App) {
     });
 }
 
+fn verify_markdown_source_projection(cx: &mut App) {
+    use gpui_kit::ClipboardItem;
+    use gpui_rich::gpui::{CaretBounds, TableGeometry};
+    use gpui_rich::model::{FontWeight, MarkdownSourcePresentation, MermaidSpec, SourceBuffer};
+
+    let opened = "# Opened **title**\r\n\n```rust\r\nlet x = 1;\r\n```\n\n";
+    let pasted =
+        "| X | Y |\r\n| --- | --- |\n| α | β |\n\n```mermaid\nflowchart LR\nA --> B\n```\n";
+    let (window, view) = gpui_kit::open_window(fixed_window_options(720.0, 720.0), cx, |_, cx| {
+        cx.new(|cx| {
+            let mut view = RichDocumentView::new_source(SourceBuffer::new(opened.into()), cx);
+            view.set_source_presentation(Some(Box::new(MarkdownSourcePresentation::default())), cx);
+            view.register_inline_renderer(StatusBadgeRenderer, cx)
+                .expect("register renderer after Markdown presentation");
+            view.select_source(0, 0, cx);
+            view
+        })
+    })
+    .expect("open source projection window");
+    draw_window(window, cx);
+
+    let projected_x = view
+        .read(cx)
+        .query(CaretBounds)
+        .expect("projected caret")
+        .origin
+        .x;
+    let heading = view.read(cx).document().blocks[0].id;
+    let code = view.read(cx).document().blocks[2].id;
+    let body = view.read(cx).document().blocks[3].id;
+    assert!(view.read(cx).query(BlockBounds(code)).is_some());
+    assert!(view.read(cx).query(BlockBounds(body)).is_none());
+    let code_content = view.read(cx).document().blocks[2]
+        .kind
+        .inline_content()
+        .unwrap();
+    assert_eq!(code_content.text, "let x = 1;");
+    let title = view.read(cx).document().blocks[0]
+        .kind
+        .inline_content()
+        .unwrap();
+    assert!(title.spans.iter().any(|span| {
+        span.style.weight == Some(FontWeight::BOLD) && &title.text[span.range.clone()] == "title"
+    }));
+
+    view.update(cx, |view, cx| {
+        view.select_source(2, 2, cx);
+    });
+    draw_window(window, cx);
+    assert_eq!(
+        view.read(cx).query(CaretBounds).unwrap().origin.x,
+        projected_x
+    );
+    view.update(cx, |view, cx| view.reveal_source(true, cx));
+    draw_window(window, cx);
+    assert!(view.read(cx).query(CaretBounds).unwrap().origin.x > projected_x);
+    assert!(view.read(cx).query(BlockBounds(body)).is_some());
+
+    view.update(cx, |view, cx| {
+        view.select_source(opened.len(), opened.len(), cx);
+        assert_eq!(
+            view.paste_clipboard_item(&ClipboardItem::new_string(pasted.into()), false, cx),
+            CommandOutcome::Executed
+        );
+        assert!(
+            view.document()
+                .blocks
+                .iter()
+                .all(|block| block.kind.is_paragraph())
+        );
+        view.reveal_source(false, cx);
+    });
+    draw_window(window, cx);
+    let table = view.read(cx).document().blocks[6].id;
+    let geometry = view
+        .read(cx)
+        .query(TableGeometry(table))
+        .expect("rendered table");
+    assert_eq!(geometry.row_spans.len(), 2);
+    assert_eq!(geometry.column_spans.len(), 2);
+    let mermaid = view.read(cx).document().blocks[10]
+        .read_data::<MermaidSpec>()
+        .unwrap();
+    assert_eq!(mermaid.source, "flowchart LR\nA --> B");
+    assert_eq!(
+        view.read(cx).source_buffer().unwrap().text(),
+        format!("{opened}{pasted}")
+    );
+
+    window
+        .update(cx, |_, window, cx| {
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: geometry.bounds.center(),
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .expect("click table preview");
+    assert_eq!(
+        view.read(cx).source_selection(),
+        Some(opened.len()..opened.len())
+    );
+    assert!(view.read(cx).document().blocks[6].kind.is_paragraph());
+    assert_eq!(view.read(cx).document().blocks[0].id, heading);
+    view.update(cx, |view, cx| {
+        assert_eq!(
+            view.dispatch_command(RichCommand::Undo, cx),
+            CommandOutcome::Executed
+        );
+        assert_eq!(view.source_buffer().unwrap().text(), opened);
+    });
+}
+
 fn verify_phase4_table_tab_smart_chip_and_policy_middleware(cx: &mut App) {
     struct Phase4Middleware {
         cancel_chips: Rc<RefCell<bool>>,
@@ -2160,6 +2279,7 @@ fn gpui_extension_type_safety_end_to_end() {
             verify_large_table_decoration_culling(cx);
             verify_mermaid_extension_commands_and_policy(cx);
             verify_source_preserving_editing(cx);
+            verify_markdown_source_projection(cx);
             verify_phase4_table_tab_smart_chip_and_policy_middleware(cx);
             verify_canvas_reorder_and_native_drop(cx);
             verify_reversible_input_rules(cx);
