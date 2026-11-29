@@ -302,6 +302,84 @@ pub struct SourceTableCellMap {
     pub hidden: Vec<Range<usize>>,
 }
 
+/// Byte mapping for a projected inline block that copies source text with substitutions.
+/// Both endpoints of a substitution are caret stops; interior offsets snap to its start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceTextMap {
+    /// Absolute byte range covered by the block, including physical line separators.
+    pub source: Range<usize>,
+    /// Nonempty, ordered substitutions. `old` is absolute; `new` is block-local.
+    /// Between substitutions the source and projected text must match byte for byte.
+    pub substitutions: Vec<SourceChange>,
+    /// Block-local syntax ranges hidden by the formatted view.
+    pub hidden: Vec<Range<usize>>,
+}
+
+impl SourceTextMap {
+    /// Maps an absolute source position into the projected block.
+    pub fn projected_offset(&self, offset: usize) -> Option<usize> {
+        if offset < self.source.start || offset > self.source.end {
+            return None;
+        }
+        let index = self
+            .substitutions
+            .partition_point(|edit| edit.old.end <= offset);
+        if let Some(edit) = self.substitutions.get(index)
+            && edit.old.contains(&offset)
+        {
+            return Some(edit.new.start);
+        }
+        let (source, projected) = index
+            .checked_sub(1)
+            .map(|previous| &self.substitutions[previous])
+            .map_or((self.source.start, 0), |edit| (edit.old.end, edit.new.end));
+        projected.checked_add(offset.checked_sub(source)?)
+    }
+
+    /// Maps a projected position back to its absolute source position.
+    pub fn source_offset(&self, offset: usize) -> Option<usize> {
+        let index = self
+            .substitutions
+            .partition_point(|edit| edit.new.end <= offset);
+        if let Some(edit) = self.substitutions.get(index)
+            && edit.new.contains(&offset)
+        {
+            return Some(edit.old.start);
+        }
+        let (source, projected) = index
+            .checked_sub(1)
+            .map(|previous| &self.substitutions[previous])
+            .map_or((self.source.start, 0), |edit| (edit.old.end, edit.new.end));
+        source
+            .checked_add(offset.checked_sub(projected)?)
+            .filter(|&offset| offset <= self.source.end)
+    }
+
+    #[cfg(feature = "gpui")]
+    pub(crate) fn matches_text(&self, source: &str, projected: &str) -> bool {
+        let mut source_end = self.source.start;
+        let mut projected_end = 0;
+        for edit in &self.substitutions {
+            if edit.old.is_empty()
+                || edit.new.is_empty()
+                || edit.old.end > self.source.end
+                || source.get(edit.old.clone()).is_none()
+                || projected.get(edit.new.clone()).is_none()
+                || source
+                    .get(source_end..edit.old.start)
+                    .is_none_or(|gap| Some(gap) != projected.get(projected_end..edit.new.start))
+            {
+                return false;
+            }
+            source_end = edit.old.end;
+            projected_end = edit.new.end;
+        }
+        source
+            .get(source_end..self.source.end)
+            .is_some_and(|tail| Some(tail) == projected.get(projected_end..))
+    }
+}
+
 /// Optional byte-level source mapping for in-place editing inside a projected block.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum SourceBlockMapping {
@@ -309,6 +387,14 @@ pub enum SourceBlockMapping {
     /// [`SourcePresentation::serialize_block`].
     #[default]
     Opaque,
+    /// Editable top-level inline block spanning one or more physical lines.
+    Text(SourceTextMap),
+    /// One map per text leaf of an interactive projected tree, in document order.
+    ///
+    /// Source ranges must be strictly separated and ordered, with the first and
+    /// last endpoints matching the projected lines' outer endpoints. Unmapped
+    /// bytes between leaves resolve to the following leaf's start.
+    TextLeaves(Vec<SourceTextMap>),
     /// Fenced code block with opening language tag range and per-line body byte ranges.
     CodeBlock {
         /// Byte range of the language tag on the opening fence line (empty when omitted).
@@ -366,6 +452,8 @@ pub trait SourcePresentation {
 
     /// Translates a rich edit intent into a source patch, if the dialect supports it.
     /// Returning `None` leaves unsupported structural edits disabled in source mode.
+    /// For paragraph and soft breaks, the formatted editor consults this before
+    /// its literal-newline fallback. Raw source does not consult it for breaks.
     fn plan_edit(
         &mut self,
         _source: &SourceBuffer,
@@ -435,9 +523,17 @@ pub struct MarkdownSourcePresentation {
     pub fence_interaction: SourceBlockInteraction,
     /// Extension-registered fenced block codecs matched by info-string language.
     pub custom_fences: Vec<MarkdownFenceCodec>,
+    /// Whether ordinary text is projected as Markdown paragraphs instead of physical lines.
+    pub paragraph_mode: bool,
 }
 
 impl MarkdownSourcePresentation {
+    /// Enables renderer-style paragraphs and Markdown break insertion in formatted mode.
+    pub fn with_paragraph_mode(mut self, enabled: bool) -> Self {
+        self.paragraph_mode = enabled;
+        self
+    }
+
     /// Sets how projected Markdown tables behave when clicked or focused.
     pub fn with_table_interaction(mut self, interaction: SourceBlockInteraction) -> Self {
         self.table_interaction = interaction;
@@ -487,7 +583,7 @@ impl SourcePresentation for MarkdownSourcePresentation {
         selection: Range<usize>,
         command: &RichCommand,
     ) -> Option<Vec<SourceEdit>> {
-        crate::model::codec::plan_markdown_source_edit(source, selection, command)
+        crate::model::codec::plan_markdown_source_edit(source, selection, command, self)
     }
 
     fn serialize_block(

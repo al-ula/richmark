@@ -15,7 +15,9 @@ use gpui_rich::prelude::*;
 
 const INITIAL_MARKDOWN: &str = "\
 # Source-Backed Markdown\r\n\n\
-Edits preserve **every unedited byte**, including *emphasis*, `inline code`, and line endings.\n\n\
+Edits preserve **every unedited byte**, including *emphasis*,\n\
+`inline code`, and line endings.  \n\
+Shift+Enter inserts a visible line break without starting a paragraph.\n\n\
 ```rust\n\
 fn main() {\n\
     println!(\"Projected code block\");\n\
@@ -41,7 +43,12 @@ impl MarkdownSourceApp {
         let document_view = cx.new(|cx| {
             let mut view =
                 RichDocumentView::new_source(SourceBuffer::new(INITIAL_MARKDOWN.into()), cx);
-            view.set_source_presentation(Some(Box::new(MarkdownSourcePresentation::default())), cx);
+            view.set_source_presentation(
+                Some(Box::new(
+                    MarkdownSourcePresentation::default().with_paragraph_mode(true),
+                )),
+                cx,
+            );
             view.configure(
                 ViewConfigPatch::new()
                     .with_policy(ConfigChange::Set(policy))

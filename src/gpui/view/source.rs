@@ -6,7 +6,7 @@ use crate::model::selection::PathSegment;
 use crate::model::source::{
     SourceBias, SourceBlockInteraction, SourceBlockMapping, SourceBuffer, SourceChangeSet,
     SourceEdit, SourceEditError, SourceInlinePresentation, SourceLinePresentation,
-    SourcePresentation, SourceRichPresentation,
+    SourcePresentation, SourceRichPresentation, SourceTextMap,
 };
 use smallvec::smallvec;
 
@@ -60,7 +60,33 @@ struct SourcePreview {
     block: BlockNode,
     interaction: SourceBlockInteraction,
     mapping: SourceBlockMapping,
+    text_leaf_ids: Vec<BlockId>,
     projected: bool,
+}
+
+impl SourcePreview {
+    fn active_text(&self) -> bool {
+        self.projected
+            && matches!(
+                self.mapping,
+                SourceBlockMapping::Text(_) | SourceBlockMapping::TextLeaves(_)
+            )
+    }
+
+    fn leaf_at_offset(&self, offset: usize) -> Option<(BlockId, &SourceTextMap)> {
+        let SourceBlockMapping::TextLeaves(maps) = &self.mapping else {
+            return None;
+        };
+        let index = maps.partition_point(|map| map.source.end < offset);
+        Some((*self.text_leaf_ids.get(index)?, maps.get(index)?))
+    }
+
+    fn leaf_map(&self, id: BlockId) -> Option<&SourceTextMap> {
+        let SourceBlockMapping::TextLeaves(maps) = &self.mapping else {
+            return None;
+        };
+        maps.get(self.text_leaf_ids.binary_search(&id).ok()?)
+    }
 }
 
 pub(super) struct SourceView {
@@ -97,31 +123,7 @@ impl SourceView {
                 return false;
             };
             let text = &self.buffer.text()[line.clone()];
-            entry.hidden.sort_by_key(|range| (range.start, range.end));
-            let mut boundaries = text
-                .grapheme_indices(true)
-                .map(|(offset, _)| offset)
-                .chain(std::iter::once(text.len()))
-                .peekable();
-            let mut end = None;
-            entry.hidden.retain_mut(|range| {
-                if range.start >= range.end || end.is_some_and(|previous| previous > range.start) {
-                    return false;
-                }
-                let mut candidate = boundaries.clone();
-                let mut is_boundary = |target| {
-                    while candidate.peek().is_some_and(|&offset| offset < target) {
-                        candidate.next();
-                    }
-                    candidate.peek() == Some(&target)
-                };
-                if !is_boundary(range.start) || !is_boundary(range.end) {
-                    return false;
-                }
-                boundaries = candidate;
-                end = Some(range.end);
-                true
-            });
+            retain_hidden_ranges(text, &mut entry.hidden);
             true
         });
 
@@ -156,18 +158,69 @@ impl SourceView {
                 {
                     return None;
                 }
-                end = entry.lines.end;
+                let mut text_leaf_ids = Vec::new();
+                if let SourceBlockMapping::Text(mapping) = &mut entry.mapping {
+                    let text = &entry.block.kind.inline_content()?.text;
+                    let first = self.buffer.lines().get(entry.lines.start)?;
+                    let last = self.buffer.lines().get(entry.lines.end - 1)?;
+                    if mapping.source != (first.start..last.end)
+                        || !mapping.matches_text(self.buffer.text(), text)
+                    {
+                        return None;
+                    }
+                    retain_hidden_ranges(text, &mut mapping.hidden);
+                }
                 visit_preview_children(&mut entry.block, &mut |id| *id = document.alloc_block_id());
+                if let SourceBlockMapping::TextLeaves(maps) = &mut entry.mapping {
+                    let first = self.buffer.lines().get(entry.lines.start)?;
+                    let last = self.buffer.lines().get(entry.lines.end - 1)?;
+                    if entry.interaction != SourceBlockInteraction::Interactive
+                        || entry.block.kind.inline_content().is_some()
+                        || maps.first()?.source.start != first.start
+                        || maps.last()?.source.end != last.end
+                        || maps
+                            .windows(2)
+                            .any(|pair| pair[0].source.end >= pair[1].source.start)
+                    {
+                        return None;
+                    }
+                    let mut remaining = maps.iter_mut();
+                    let valid = visit_text_leaves(&entry.block, &mut |id, text| {
+                        let Some(map) = remaining.next() else {
+                            return false;
+                        };
+                        if !map.matches_text(self.buffer.text(), text) {
+                            return false;
+                        }
+                        retain_hidden_ranges(text, &mut map.hidden);
+                        text_leaf_ids.push(id);
+                        true
+                    });
+                    if !valid || remaining.next().is_some() {
+                        return None;
+                    }
+                }
+                end = entry.lines.end;
                 Some(SourcePreview {
                     lines: entry.lines,
                     block: entry.block,
                     interaction: entry.interaction,
                     mapping: entry.mapping,
+                    text_leaf_ids,
                     projected: false,
                 })
             })
             .collect();
         self.previews_dirty = true;
+    }
+
+    fn preview_at_line(&self, line: usize) -> Option<&SourcePreview> {
+        let index = self
+            .previews
+            .partition_point(|preview| preview.lines.end <= line);
+        self.previews
+            .get(index)
+            .filter(|preview| preview.lines.contains(&line))
     }
 
     fn line_presentation(&self, index: usize) -> Option<&SourceLinePresentation> {
@@ -177,6 +230,34 @@ impl SourceView {
             .ok()?;
         self.presentation.get(at)
     }
+}
+
+fn retain_hidden_ranges(text: &str, ranges: &mut Vec<Range<usize>>) {
+    ranges.sort_by_key(|range| (range.start, range.end));
+    let mut boundaries = text
+        .grapheme_indices(true)
+        .map(|(offset, _)| offset)
+        .chain(std::iter::once(text.len()))
+        .peekable();
+    let mut end = 0;
+    ranges.retain(|range| {
+        if range.is_empty() || end > range.start {
+            return false;
+        }
+        let mut candidate = boundaries.clone();
+        let mut is_boundary = |target| {
+            while candidate.peek().is_some_and(|&offset| offset < target) {
+                candidate.next();
+            }
+            candidate.peek() == Some(&target)
+        };
+        if !is_boundary(range.start) || !is_boundary(range.end) {
+            return false;
+        }
+        boundaries = candidate;
+        end = range.end;
+        true
+    });
 }
 
 fn visit_preview_children(block: &mut BlockNode, visit: &mut impl FnMut(&mut BlockId)) {
@@ -193,6 +274,23 @@ fn visit_preview_children(block: &mut BlockNode, visit: &mut impl FnMut(&mut Blo
                 visit_preview_children(block, visit);
             }
         }
+    }
+}
+
+fn visit_text_leaves(block: &BlockNode, visit: &mut impl FnMut(BlockId, &str) -> bool) -> bool {
+    if let Some(content) = block.kind.inline_content() {
+        visit(block.id, &content.text)
+    } else if let Some(children) = block.kind.children() {
+        children.iter().all(|child| visit_text_leaves(child, visit))
+    } else if let Some(table) = block.kind.table_block() {
+        table
+            .rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .flat_map(|cell| &cell.blocks)
+            .all(|child| visit_text_leaves(child, visit))
+    } else {
+        true
     }
 }
 
@@ -397,6 +495,18 @@ impl RichDocumentView {
     fn source_offset(&self, position: &DocPos) -> Option<usize> {
         let source = self.source.as_ref()?;
         let buffer = &source.buffer;
+        let leaf_id = position.leaf_block_id()?;
+        let index = self
+            .document
+            .top_level_index(position.top_level_block_id()?)?;
+        if let Some(preview) = source.preview_at_line(index)
+            && preview.projected
+            && preview.lines.start == index
+            && matches!(preview.mapping, SourceBlockMapping::TextLeaves(_))
+        {
+            let offset = preview.leaf_map(leaf_id)?.source_offset(position.offset)?;
+            return buffer.text().is_char_boundary(offset).then_some(offset);
+        }
         if let Some(PathSegment::TableCell { table_id, row, col }) = position.path.first().copied()
         {
             let index = self.document.top_level_index(table_id)?;
@@ -410,8 +520,17 @@ impl RichDocumentView {
                 return buffer.text().is_char_boundary(offset).then_some(offset);
             }
         }
-        let leaf_id = position.leaf_block_id()?;
-        let index = self.document.top_level_index(leaf_id)?;
+        if position.top_level_block_id()? != leaf_id {
+            return None;
+        }
+        if let Some(preview) = source.preview_at_line(index)
+            && preview.projected
+            && preview.lines.start == index
+            && let SourceBlockMapping::Text(mapping) = &preview.mapping
+        {
+            let offset = mapping.source_offset(position.offset)?;
+            return buffer.text().is_char_boundary(offset).then_some(offset);
+        }
         if let Some(preview) = source
             .previews
             .iter()
@@ -458,10 +577,11 @@ impl RichDocumentView {
         if !buffer.text().is_char_boundary(offset) {
             return None;
         }
-        for preview in &source.previews {
-            if !preview.projected {
-                continue;
-            }
+        let (index, local) = buffer.line_position(offset)?;
+        if let Some(preview) = source
+            .preview_at_line(index)
+            .filter(|preview| preview.projected)
+        {
             match &preview.mapping {
                 SourceBlockMapping::Table { cells, .. } => {
                     for (row_index, row_cells) in cells.iter().enumerate() {
@@ -491,6 +611,16 @@ impl RichDocumentView {
                             }
                         }
                     }
+                }
+                SourceBlockMapping::Text(mapping) => {
+                    let id = self.document.blocks.get(preview.lines.start)?.id;
+                    let local = mapping.projected_offset(offset.max(mapping.source.start))?;
+                    return Some(DocPos::top_level(id, local));
+                }
+                SourceBlockMapping::TextLeaves(_) => {
+                    let (id, mapping) = preview.leaf_at_offset(offset)?;
+                    let local = mapping.projected_offset(offset.max(mapping.source.start))?;
+                    return self.document.doc_pos_for_block(id, local);
                 }
                 SourceBlockMapping::CodeBlock {
                     body_lines,
@@ -526,11 +656,43 @@ impl RichDocumentView {
                 SourceBlockMapping::Opaque => {}
             }
         }
-        let (index, local) = buffer.line_position(offset)?;
         Some(DocPos::top_level(
             self.document.blocks.get(index)?.id,
             local,
         ))
+    }
+
+    fn mapped_text_boundary(&self, offset: usize, unit: MoveUnit, backward: bool) -> Option<usize> {
+        let source = self.source.as_ref()?;
+        let (line, _) = source.buffer.line_position(offset)?;
+        let preview = source
+            .preview_at_line(line)
+            .filter(|preview| preview.projected)?;
+        let (mapping, block) = match &preview.mapping {
+            SourceBlockMapping::Text(mapping) => {
+                (mapping, self.document.blocks.get(preview.lines.start)?)
+            }
+            SourceBlockMapping::TextLeaves(_) => {
+                let (id, mapping) = preview.leaf_at_offset(offset)?;
+                (mapping, self.document.find_block(id)?)
+            }
+            _ => return None,
+        };
+        let local = mapping.projected_offset(offset)?;
+        let text = &block.kind.inline_content()?.text;
+        let boundary = match (unit, backward) {
+            (MoveUnit::Grapheme, true) => previous_grapheme_boundary(text, local),
+            (MoveUnit::Grapheme, false) => next_grapheme_boundary(text, local),
+            (MoveUnit::Word, true) => previous_word_boundary(text, local),
+            (MoveUnit::Word, false) => next_word_boundary(text, local),
+            _ => return None,
+        };
+        if boundary == local {
+            return None;
+        }
+        mapping
+            .source_offset(boundary)
+            .filter(|&mapped| mapped != offset)
     }
 
     pub(super) fn source_line_text(&self, pos: &DocPos) -> Option<&str> {
@@ -645,6 +807,7 @@ impl RichDocumentView {
         if let Some(source) = &mut self.source {
             for preview in &mut source.previews {
                 visit_preview_children(&mut preview.block, &mut |id| {
+                    self.flow.cache.set_source_hidden_ranges(*id, &[]);
                     self.flow.cache.invalidate_block(*id);
                 });
             }
@@ -756,13 +919,35 @@ impl RichDocumentView {
         changes
     }
 
-    fn sync_table_preview_hidden_ranges(&mut self) {
+    fn sync_preview_hidden_ranges(&mut self) {
         let Some(source) = &self.source else {
             return;
         };
         let mut updates: Vec<(BlockId, Vec<Range<usize>>)> = Vec::new();
         for preview in &source.previews {
             if !preview.projected {
+                continue;
+            }
+            if let SourceBlockMapping::Text(mapping) = &preview.mapping {
+                if let Some(block) = self.document.blocks.get(preview.lines.start) {
+                    let ranges = if source.revealed_by_focus == Some(block.id) {
+                        Vec::new()
+                    } else {
+                        mapping.hidden.clone()
+                    };
+                    updates.push((block.id, ranges));
+                }
+                continue;
+            }
+            if let SourceBlockMapping::TextLeaves(maps) = &preview.mapping {
+                for (&id, mapping) in preview.text_leaf_ids.iter().zip(maps) {
+                    let ranges = if source.revealed_by_focus == Some(id) {
+                        Vec::new()
+                    } else {
+                        mapping.hidden.clone()
+                    };
+                    updates.push((id, ranges));
+                }
                 continue;
             }
             let SourceBlockMapping::Table { cells, .. } = &preview.mapping else {
@@ -803,6 +988,14 @@ impl RichDocumentView {
     fn lookup_source_hidden_ranges(&self, block_id: BlockId) -> Option<(usize, &[Range<usize>])> {
         let source = self.source.as_ref()?;
         if let Some(index) = self.document.top_level_index(block_id) {
+            if let Some(preview) = source.preview_at_line(index)
+                && preview.projected
+                && preview.lines.start == index
+                && let SourceBlockMapping::Text(mapping) = &preview.mapping
+            {
+                let content = self.document.blocks.get(index)?.kind.inline_content()?;
+                return Some((content.len(), &mapping.hidden));
+            }
             let line_len = source.buffer.lines().get(index)?.len();
             let hidden = source.line_presentation(index)?.hidden.as_slice();
             return Some((line_len, hidden));
@@ -810,6 +1003,10 @@ impl RichDocumentView {
         for preview in &source.previews {
             if !preview.projected {
                 continue;
+            }
+            if let Some(mapping) = preview.leaf_map(block_id) {
+                let content = self.document.find_block(block_id)?.kind.inline_content()?;
+                return Some((content.len(), &mapping.hidden));
             }
             let SourceBlockMapping::Table { cells, .. } = &preview.mapping else {
                 continue;
@@ -874,6 +1071,22 @@ impl RichDocumentView {
             if project != preview.projected {
                 swap_preview(block, preview);
                 self.flow.cache.invalidate_block(block.id);
+                if !project && matches!(preview.mapping, SourceBlockMapping::Text(_)) {
+                    let index = preview.lines.start;
+                    let ranges = if source.reveal_all || source.revealed_by_focus == Some(block.id)
+                    {
+                        &[][..]
+                    } else {
+                        source
+                            .presentation
+                            .binary_search_by_key(&index, |entry| entry.line)
+                            .ok()
+                            .map_or(&[][..], |entry| {
+                                source.presentation[entry].hidden.as_slice()
+                            })
+                    };
+                    self.flow.cache.set_source_hidden_ranges(block.id, ranges);
+                }
                 changed = true;
             }
             if project && preview.lines.len() > 1 {
@@ -881,7 +1094,7 @@ impl RichDocumentView {
             }
         }
         self.flow.set_source_hidden_blocks(covered);
-        self.sync_table_preview_hidden_ranges();
+        self.sync_preview_hidden_ranges();
         if changed {
             let scroll = self.flow.capture_anchor(self.scroll_y);
             self.resync_layout_with_anchor(scroll);
@@ -1072,34 +1285,67 @@ impl RichDocumentView {
                 let range = current.range();
                 Some(if backward { range.start } else { range.end })
             }
-            MoveUnit::Grapheme => Some(if backward {
-                previous_grapheme_boundary(text, current.focus)
-            } else {
-                next_grapheme_boundary(text, current.focus)
-            }),
-            MoveUnit::Word => Some(if backward {
-                previous_word_boundary(text, current.focus)
-            } else {
-                next_word_boundary(text, current.focus)
-            }),
+            MoveUnit::Grapheme | MoveUnit::Word => Some(
+                self.mapped_text_boundary(current.focus, unit, backward)
+                    .unwrap_or_else(|| match (unit, backward) {
+                        (MoveUnit::Word, true) => previous_word_boundary(text, current.focus),
+                        (MoveUnit::Word, false) => next_word_boundary(text, current.focus),
+                        (_, true) => previous_grapheme_boundary(text, current.focus),
+                        (_, false) => next_grapheme_boundary(text, current.focus),
+                    }),
+            ),
             MoveUnit::DocumentBoundary => Some(if backward { 0 } else { text.len() }),
             MoveUnit::Paragraph => buffer.line_position(current.focus).and_then(|(line, _)| {
-                let adjacent = if backward {
-                    line.checked_sub(1)?
-                } else {
-                    line + 1
+                let source = self.source.as_ref()?;
+                if let Some(preview) = source
+                    .preview_at_line(line)
+                    .filter(|preview| preview.active_text())
+                    && let SourceBlockMapping::TextLeaves(maps) = &preview.mapping
+                {
+                    let index = maps.partition_point(|map| map.source.end < current.focus);
+                    let adjacent = if backward {
+                        index.checked_sub(1)
+                    } else {
+                        Some(index + 1)
+                    };
+                    if let Some(map) = adjacent.and_then(|index| maps.get(index)) {
+                        return Some(map.source.start);
+                    }
+                }
+                let paragraph = |line| {
+                    source
+                        .preview_at_line(line)
+                        .filter(|preview| preview.active_text())
                 };
-                buffer.lines().get(adjacent).map(|range| range.start)
+                let current = paragraph(line);
+                let adjacent = if backward {
+                    current
+                        .map_or(line, |preview| preview.lines.start)
+                        .checked_sub(1)?
+                } else {
+                    current.map_or(line + 1, |preview| preview.lines.end)
+                };
+                if backward
+                    && let Some(preview) = paragraph(adjacent)
+                    && let SourceBlockMapping::TextLeaves(maps) = &preview.mapping
+                {
+                    return maps.last().map(|map| map.source.start);
+                }
+                let start = paragraph(adjacent).map_or(adjacent, |preview| preview.lines.start);
+                buffer.lines().get(start).map(|range| range.start)
             }),
             MoveUnit::LineBoundary => buffer.line_position(current.focus).and_then(|(line, _)| {
                 let line = buffer.lines().get(line)?;
-                let cached = self.source_doc_pos(current.focus).and_then(|pos| {
-                    self.flow
-                        .cached_line_boundary(&pos, current.affinity, !backward)
+                let cached = self.source_doc_pos(current.focus).and_then(|mut pos| {
+                    let (offset, edge_affinity) =
+                        self.flow
+                            .cached_line_boundary(&pos, current.affinity, !backward)?;
+                    pos.offset = offset;
+                    Some((self.source_offset(&pos)?, edge_affinity))
                 });
                 Some(if let Some((offset, edge_affinity)) = cached {
                     affinity = edge_affinity;
-                    line.start + offset
+                    offset
                 } else if backward {
                     line.start
                 } else {
@@ -1134,6 +1380,14 @@ impl RichDocumentView {
                         if let Some(offset) = self.source_offset(&pos)
                             && buffer.line_position(offset).is_some_and(|(hit_line, _)| {
                                 hit_line == line
+                                    || self
+                                        .source
+                                        .as_ref()
+                                        .and_then(|source| source.preview_at_line(line))
+                                        .is_some_and(|preview| {
+                                            preview.active_text()
+                                                && preview.lines.contains(&hit_line)
+                                        })
                                     || (adjacent == Some(hit_line)
                                         && self.flow.is_visible(hit_line)
                                         && self.document.blocks[hit_line].kind.is_paragraph())
@@ -1367,7 +1621,12 @@ impl RichDocumentView {
                 direction,
                 unit,
                 extend_selection,
-            } if has_collapse_previews => {
+            } if has_collapse_previews
+                || (*unit == MoveUnit::Paragraph
+                    && self.source.as_ref().is_some_and(|source| {
+                        source.previews.iter().any(SourcePreview::active_text)
+                    })) =>
+            {
                 self.move_source_caret(*direction, *unit, *extend_selection, cx)
             }
             RichCommand::Undo => self.source_history(false, cx),
@@ -1484,8 +1743,39 @@ impl RichDocumentView {
                 let line = source
                     .line_position(range.start)
                     .map_or(0, |(line, _)| line);
-                let separator = source.line_break_at(line).to_owned();
-                self.source_replace(revision, range, separator, cx)
+                let planned = self.source.as_mut().and_then(|source| {
+                    if source.reveal_all
+                        || source.preview_at_line(line).is_some_and(|preview| {
+                            !matches!(
+                                preview.mapping,
+                                SourceBlockMapping::Text(_) | SourceBlockMapping::TextLeaves(_)
+                            )
+                        })
+                    {
+                        return None;
+                    }
+                    source
+                        .provider
+                        .as_mut()?
+                        .plan_edit(&source.buffer, range.clone(), command)
+                });
+                if let Some(edits) = planned {
+                    let caret = match edits.as_slice() {
+                        [edit] if edit.range == range => Some(range.start + edit.text.len()),
+                        _ => None,
+                    };
+                    match self.edit_source(revision, edits, caret, cx) {
+                        Ok(true) => CommandOutcome::Executed,
+                        Ok(false) => CommandOutcome::NoOp,
+                        Err(error) => {
+                            eprintln!("gpui-rich source line break: {error}");
+                            CommandOutcome::NoOp
+                        }
+                    }
+                } else {
+                    let separator = self.source.as_ref()?.buffer.line_break_at(line).to_owned();
+                    self.source_replace(revision, range, separator, cx)
+                }
             }
             RichCommand::Delete { direction, unit } => {
                 let Some(selection) = selection else {
@@ -1500,18 +1790,21 @@ impl RichDocumentView {
                         previous_word_boundary,
                     };
                     let backward = matches!(direction, MoveDirection::Backward | MoveDirection::Up);
+                    let mapped = self.mapped_text_boundary(offset, *unit, backward);
                     let mut boundary = match (unit, backward) {
+                        _ if mapped.is_some() => mapped.unwrap_or(offset),
                         (MoveUnit::Word, true) => previous_word_boundary(text, offset),
                         (MoveUnit::Word, false) => next_word_boundary(text, offset),
                         (MoveUnit::LineBoundary, _) => self
                             .source_doc_pos(offset)
-                            .and_then(|pos| {
+                            .and_then(|mut pos| {
                                 let (local, _) = self.flow.cached_line_boundary(
                                     &pos,
                                     selection.affinity,
                                     !backward,
                                 )?;
-                                Some(offset - pos.offset + local)
+                                pos.offset = local;
+                                self.source_offset(&pos)
                             })
                             .unwrap_or(offset),
                         (MoveUnit::DocumentBoundary, true) => 0,

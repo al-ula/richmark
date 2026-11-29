@@ -27,7 +27,7 @@
 //! ```
 
 use crate::model::block::{
-    BlockKind, BlockNode, ColumnSpec, Document, ListId, ListKind, NumberStyle, TableBlock,
+    BlockId, BlockKind, BlockNode, ColumnSpec, Document, ListId, ListKind, NumberStyle, TableBlock,
     TableBorderStyle, TableCell, TableRow, block_kinds,
 };
 use crate::model::clipboard::ClipboardFragment;
@@ -43,9 +43,9 @@ use crate::model::inline::{
 };
 use crate::model::payload::CustomPayload;
 use crate::model::source::{
-    MarkdownSourcePresentation, SourceBlockMapping, SourceBlockPresentation, SourceBuffer,
-    SourceEdit, SourceInlinePresentation, SourceLinePresentation, SourceRichPresentation,
-    SourceTableCellMap,
+    MarkdownSourcePresentation, SourceBlockInteraction, SourceBlockMapping,
+    SourceBlockPresentation, SourceBuffer, SourceChange, SourceEdit, SourceInlinePresentation,
+    SourceLinePresentation, SourceRichPresentation, SourceTableCellMap, SourceTextMap,
 };
 use crate::model::style::{
     BaselineShift, BlockStyle, FontWeight, InlineStyle, StyleId, TextAlign, UnderlineKind,
@@ -1425,6 +1425,14 @@ pub(crate) fn project_markdown_source(
             line = next_line;
             continue;
         }
+        if presentation.paragraph_mode
+            && is_source_paragraph_line(text, config)
+            && let Some(paragraph) = project_source_paragraph(source, &lines, line, config)
+        {
+            line = paragraph.lines.end;
+            projection.blocks.push(paragraph);
+            continue;
+        }
         let mut entry = SourceLinePresentation {
             line,
             ..Default::default()
@@ -1470,6 +1478,141 @@ pub(crate) fn project_markdown_source(
         line += 1;
     }
     projection
+}
+
+fn is_source_paragraph_line(text: &str, config: MarkdownCodecConfig) -> bool {
+    let trimmed = text.trim();
+    !trimmed.is_empty()
+        && !text.starts_with('\t')
+        && !text.starts_with("    ")
+        && parse_atx_heading(trimmed).is_none()
+        && parse_code_fence_open(trimmed).is_none()
+        && !is_horizontal_rule(trimmed)
+        && !trimmed.starts_with('>')
+        && !trimmed.starts_with("<!--")
+        && !trimmed.bytes().all(|byte| matches!(byte, b'=' | b'-'))
+        && !(config.math_expressions && trimmed.starts_with("$$"))
+        && parse_list_item_line(text).is_none()
+}
+
+fn source_paragraph_break(text: &str) -> (usize, char) {
+    if text.ends_with("  ") {
+        (text.trim_end_matches([' ', '\t']).len(), '\n')
+    } else if !text
+        .bytes()
+        .rev()
+        .take_while(|&byte| byte == b'\\')
+        .count()
+        .is_multiple_of(2)
+    {
+        (text.len() - 1, '\n')
+    } else {
+        (text.trim_end_matches([' ', '\t']).len(), ' ')
+    }
+}
+
+fn project_source_paragraph(
+    source: &SourceBuffer,
+    lines: &[&str],
+    start: usize,
+    config: MarkdownCodecConfig,
+) -> Option<SourceBlockPresentation> {
+    let mut end = start + 1;
+    while let Some(&next) = lines.get(end) {
+        if next.is_empty()
+            && lines.get(end + 1).is_none_or(|line| line.trim().is_empty())
+            && source_paragraph_break(lines[end - 1]).1 == '\n'
+        {
+            // Keep an editable caret stop after a hard break inserted at paragraph end.
+            end += 1;
+            break;
+        }
+        if !is_source_paragraph_line(next, config)
+            || (looks_like_table_row(next.trim())
+                && lines
+                    .get(end + 1)
+                    .is_some_and(|separator| parse_table_separator(separator.trim()).is_some()))
+        {
+            break;
+        }
+        end += 1;
+    }
+    if end == start + 1 {
+        return None;
+    }
+
+    let source_range = source.lines()[start].start..source.lines()[end - 1].end;
+    let mut projected = String::with_capacity(source_range.len());
+    let mut substitutions = Vec::with_capacity(end - start - 1);
+    let mut copied_from = source_range.start;
+    for (line, text) in lines.iter().enumerate().take(end - 1).skip(start) {
+        let (trimmed_len, separator) = source_paragraph_break(text);
+        let break_start = source.lines()[line].start + trimmed_len;
+        let continuation = lines[line + 1];
+        let indent = continuation.len() - continuation.trim_start_matches([' ', '\t']).len();
+        let break_end = source.lines()[line + 1].start + indent;
+        projected.push_str(&source.text()[copied_from..break_start]);
+        let insert_at = projected.len();
+        projected.push(separator);
+        substitutions.push(SourceChange {
+            old: break_start..break_end,
+            new: insert_at..projected.len(),
+        });
+        copied_from = break_end;
+    }
+    projected.push_str(&source.text()[copied_from..source_range.end]);
+
+    let mut hidden = Vec::new();
+    let mut spans = Vec::new();
+    parse_markdown_inline_into(
+        &projected,
+        0,
+        &InlineStyle::default(),
+        config,
+        &mut SourceMarkdownInline {
+            hidden: &mut hidden,
+            spans: &mut spans,
+        },
+    );
+    let mut content = InlineContent::empty();
+    content.is_ascii = projected.is_ascii();
+    content.utf16_len = if content.is_ascii {
+        projected.len()
+    } else {
+        projected.encode_utf16().count()
+    };
+    content.text = projected;
+    let mut end_of_span = 0;
+    for span in spans {
+        if end_of_span < span.range.start {
+            content.spans.push(StyleSpan {
+                range: end_of_span..span.range.start,
+                style: InlineStyle::default(),
+            });
+        }
+        end_of_span = span.range.end;
+        content.spans.push(span);
+    }
+    if end_of_span < content.len() {
+        content.spans.push(StyleSpan {
+            range: end_of_span..content.len(),
+            style: InlineStyle::default(),
+        });
+    }
+    Some(SourceBlockPresentation {
+        lines: start..end,
+        block: BlockNode::new(
+            BlockId(0),
+            BlockKind::paragraph(content),
+            BlockStyle::default(),
+        ),
+        interaction: SourceBlockInteraction::Interactive,
+        mapping: SourceBlockMapping::Text(SourceTextMap {
+            source: source_range,
+            substitutions,
+            hidden,
+        }),
+    })
 }
 
 fn code_fence_language_range(line_text: &str, line_start: usize, fence_len: usize) -> Range<usize> {
@@ -2049,9 +2192,28 @@ pub(crate) fn plan_markdown_source_edit(
     source: &SourceBuffer,
     selection: Range<usize>,
     command: &RichCommand,
+    presentation: &MarkdownSourcePresentation,
 ) -> Option<Vec<SourceEdit>> {
     let (target_line, _) = source.line_position(selection.start)?;
     match command {
+        RichCommand::SplitBlock | RichCommand::InsertSoftBreak if presentation.paragraph_mode => {
+            let text = source
+                .text()
+                .get(source.lines().get(target_line)?.clone())?;
+            if !is_source_paragraph_line(text, presentation.config) {
+                return None;
+            }
+            let separator = source.line_break_at(target_line);
+            let text = if matches!(command, RichCommand::SplitBlock) {
+                separator.repeat(2)
+            } else {
+                format!("  {separator}")
+            };
+            Some(vec![SourceEdit {
+                range: selection,
+                text,
+            }])
+        }
         RichCommand::SetCodeBlockLanguage(language) => {
             let lines: Vec<&str> = source
                 .lines()
