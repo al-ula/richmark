@@ -271,41 +271,36 @@ pub(super) fn paint_block_chrome(
                 && language_rect.width > 0.0
                 && language_rect.height > 0.0
             {
+                let font_size = pt_to_px(8.5, zoom);
+                let line_height = font_size * 1.25;
+                let hovered =
+                    controls.code_language && controls.hovered_code_language == Some(layout.id);
+                let foreground = if hovered {
+                    theme.ui.control_foreground
+                } else {
+                    theme.canvas.muted_text
+                };
+                let shaped =
+                    shape_small_label(label, font_size, foreground, &theme.ui.font_family, window);
                 let origin = to_window(block_x + language_rect.x, block_y + language_rect.y);
                 let label_bounds = Bounds::new(
                     origin,
                     size(px(language_rect.width), px(language_rect.height)),
                 );
-                let foreground = if controls.code_language {
-                    let hovered = controls.hovered_code_language == Some(layout.id);
-                    let background = if hovered {
-                        theme.ui.control_hover_background
-                    } else {
-                        theme.ui.control_background
-                    };
-                    window.paint_quad(quad(
-                        label_bounds,
-                        Corners::all(px(pt_to_px(theme.ui.control_radius, zoom))),
-                        background,
-                        Edges::all(px(1.0)),
-                        theme.ui.control_border,
-                        BorderStyle::Solid,
-                    ));
-                    theme.ui.control_foreground
-                } else {
-                    theme.canvas.muted_text
-                };
+                let text_y = ((language_rect.height - line_height) * 0.5).max(0.0);
+                let text_x = pt_to_px(2.0, zoom);
                 let bounds = window.content_mask().bounds.intersect(&label_bounds);
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                    paint_small_label(
-                        label,
-                        origin + point(px(pt_to_px(4.0, zoom)), px(pt_to_px(1.0, zoom))),
-                        pt_to_px(8.5, zoom),
-                        foreground,
-                        &theme.ui.font_family,
+                    if let Err(error) = shaped.paint(
+                        origin + point(px(text_x), px(text_y)),
+                        px(line_height),
+                        gpui_kit::TextAlign::Left,
+                        None,
                         window,
                         cx,
-                    );
+                    ) {
+                        eprintln!("rich-gpui: failed to paint label: {error}");
+                    }
                 });
             }
             if !controls.code_copy {
@@ -340,24 +335,32 @@ pub(super) fn paint_block_chrome(
                 btn_border,
                 BorderStyle::Solid,
             ));
-            let text_pad_x = if is_copied {
-                pt_to_px(5.5, zoom)
-            } else {
-                pt_to_px(10.0, zoom)
-            };
-            let btn_text_origin = to_window(
-                block_x + copy_button_rect.x + text_pad_x,
-                block_y + copy_button_rect.y + pt_to_px(2.0, zoom),
-            );
-            paint_small_label(
+            let btn_font_size = pt_to_px(8.0, zoom);
+            let btn_line_height = btn_font_size * 1.25;
+            let shaped_btn = shape_small_label(
                 btn_text,
-                btn_text_origin,
-                pt_to_px(8.0, zoom),
+                btn_font_size,
                 btn_fg,
                 &theme.ui.font_family,
                 window,
-                cx,
             );
+            let text_pad_x =
+                ((copy_button_rect.width - f32::from(shaped_btn.width)) * 0.5).max(0.0);
+            let text_pad_y = ((copy_button_rect.height - btn_line_height) * 0.5).max(0.0);
+            let btn_text_origin = to_window(
+                block_x + copy_button_rect.x + text_pad_x,
+                block_y + copy_button_rect.y + text_pad_y,
+            );
+            if let Err(error) = shaped_btn.paint(
+                btn_text_origin,
+                px(btn_line_height),
+                gpui_kit::TextAlign::Left,
+                None,
+                window,
+                cx,
+            ) {
+                eprintln!("rich-gpui: failed to paint label: {error}");
+            }
         }
         BlockLayoutKind::Table(table) => {
             paint_table_chrome(
@@ -646,6 +649,8 @@ pub(super) fn paint_block_foreground(
                     .is_some_and(|line| line.rect.bottom() < min_y)
             });
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                let line_height = font_size * 1.25;
+                let right_gap = pt_to_px(8.0, zoom);
                 for &(index, number) in &line_numbers[start..] {
                     let Some(line) = paragraph.lines.get(index) else {
                         break;
@@ -653,15 +658,27 @@ pub(super) fn paint_block_foreground(
                     if line.rect.y > max_y {
                         break;
                     }
-                    paint_small_label(
-                        &number.to_string(),
-                        origin + point(px(0.0), px(line.rect.y)),
+                    let text = number.to_string();
+                    let shaped = shape_small_label(
+                        &text,
                         font_size,
                         theme.canvas.muted_text,
                         &theme.ui.font_family,
                         window,
-                        cx,
                     );
+                    let number_x =
+                        (*line_number_gutter_px - right_gap - f32::from(shaped.width)).max(0.0);
+                    let number_y = line.rect.y + ((line.rect.height - line_height) * 0.5).max(0.0);
+                    if let Err(error) = shaped.paint(
+                        origin + point(px(number_x), px(number_y)),
+                        px(line_height),
+                        gpui_kit::TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    ) {
+                        eprintln!("rich-gpui: failed to paint label: {error}");
+                    }
                 }
             });
         }
@@ -1773,6 +1790,29 @@ pub(super) fn paint_ime_preedit(
     ));
 }
 
+fn shape_small_label(
+    text: &str,
+    font_size_px: f32,
+    color: Hsla,
+    font_family: &SharedString,
+    window: &mut Window,
+) -> gpui_kit::ShapedLine {
+    let run = TextRun {
+        len: text.len(),
+        font: gpui_kit::font(font_family.clone()),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window.text_system().shape_line(
+        SharedString::from(text.to_owned()),
+        px(font_size_px),
+        &[run],
+        None,
+    )
+}
+
 pub(super) fn paint_small_label(
     text: &str,
     origin: Point<Pixels>,
@@ -1785,20 +1825,7 @@ pub(super) fn paint_small_label(
     if text.is_empty() {
         return;
     }
-    let run = TextRun {
-        len: text.len(),
-        font: gpui_kit::font(font_family.clone()),
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let shaped = window.text_system().shape_line(
-        SharedString::from(text.to_owned()),
-        px(font_size_px),
-        &[run],
-        None,
-    );
+    let shaped = shape_small_label(text, font_size_px, color, font_family, window);
     if let Err(error) = shaped.paint(
         origin,
         px(font_size_px * 1.25),

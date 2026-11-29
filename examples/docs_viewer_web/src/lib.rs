@@ -1,6 +1,6 @@
 //! WebAssembly browser entrypoint for the `gpui-rich` showcase application.
 
-#[path = "../../docs_viewer.rs"]
+#[path = "../../docs_viewer/main.rs"]
 #[allow(dead_code)]
 mod docs_viewer;
 

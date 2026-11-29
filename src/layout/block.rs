@@ -661,12 +661,18 @@ pub fn layout_block<S: TextShaper>(
                     button_w,
                     button_h,
                 );
-                let language_left = pt_to_px(6.0, zoom);
+                let language_left = pt_to_px(8.0, zoom);
+                let label_chars = language
+                    .as_deref()
+                    .map_or(10usize, |name| name.chars().count().max(1));
+                let desired_language_w =
+                    pt_to_px((label_chars as f32 * 5.6 + 14.0).clamp(32.0, 120.0), zoom);
+                let max_language_w =
+                    (copy_button_rect.x - language_left - pt_to_px(6.0, zoom)).max(0.0);
                 let language_rect = Rect::new(
                     language_left,
                     copy_button_rect.y,
-                    (copy_button_rect.x - language_left - pt_to_px(4.0, zoom))
-                        .clamp(0.0, pt_to_px(120.0, zoom)),
+                    desired_language_w.min(max_language_w),
                     copy_button_rect
                         .height
                         .min((header_h - copy_button_rect.y).max(0.0)),
