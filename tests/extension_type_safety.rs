@@ -951,15 +951,15 @@ fn verify_payload_cache_unknown_fields_and_diagnostics(cx: &mut App) {
         caption: "placeholder".to_owned(),
     });
 
-    let mut raw_doc_json: serde_json::Value = serde_json::from_str(
+    let mut document_json: serde_json::Value = serde_json::from_str(
         JsonCodec
             .encode(&template)
             .expect("encode template")
             .as_str(),
     )
     .expect("parse template json");
-    let blocks = raw_doc_json
-        .get_mut("blocks")
+    let blocks = document_json
+        .pointer_mut("/document/blocks")
         .and_then(serde_json::Value::as_array_mut)
         .expect("blocks array");
     blocks[0]["kind"]["Leaf"]["data"] = json!({
@@ -973,8 +973,8 @@ fn verify_payload_cache_unknown_fields_and_diagnostics(cx: &mut App) {
     blocks[3]["kind"]["Leaf"]["data"] = json!({ "anything": [1, 2, 3] });
 
     let document = JsonCodec
-        .decode(&EncodedDocument::from_raw(raw_doc_json.to_string()))
-        .expect("decode persisted raw json document");
+        .decode(&EncodedDocument::from_raw(document_json.to_string()))
+        .expect("decode persisted JSON document");
 
     let view_slot: Rc<RefCell<Option<Entity<RichDocumentView>>>> = Rc::new(RefCell::new(None));
     let view_capture = Rc::clone(&view_slot);
