@@ -1425,9 +1425,19 @@ pub(crate) fn project_markdown_source(
             line = next_line;
             continue;
         }
+        if presentation.paragraph_mode && line > 0 && trimmed.is_empty() {
+            let start = line;
+            while lines.get(line).is_some_and(|line| line.trim().is_empty()) {
+                line += 1;
+            }
+            if line < lines.len() {
+                projection.hidden_lines.push(start..line);
+            }
+            continue;
+        }
         if presentation.paragraph_mode
             && is_source_paragraph_line(text, config)
-            && let Some(paragraph) = project_source_paragraph(source, &lines, line, config)
+            && let Some(paragraph) = project_source_paragraph(source, &lines, line, presentation)
         {
             line = paragraph.lines.end;
             projection.blocks.push(paragraph);
@@ -1515,8 +1525,9 @@ fn project_source_paragraph(
     source: &SourceBuffer,
     lines: &[&str],
     start: usize,
-    config: MarkdownCodecConfig,
+    presentation: &MarkdownSourcePresentation,
 ) -> Option<SourceBlockPresentation> {
+    let config = presentation.config;
     let mut end = start + 1;
     while let Some(&next) = lines.get(end) {
         if next.is_empty()
@@ -1553,7 +1564,11 @@ fn project_source_paragraph(
         let break_end = source.lines()[line + 1].start + indent;
         projected.push_str(&source.text()[copied_from..break_start]);
         let insert_at = projected.len();
-        projected.push(separator);
+        projected.push(if presentation.show_soft_breaks {
+            '\n'
+        } else {
+            separator
+        });
         substitutions.push(SourceChange {
             old: break_start..break_end,
             new: insert_at..projected.len(),
@@ -2188,6 +2203,53 @@ fn table_pipe_positions(line: &str, line_start: usize) -> Vec<usize> {
     positions
 }
 
+fn split_at_source_soft_break(
+    source: &SourceBuffer,
+    line: usize,
+    offset: usize,
+    config: MarkdownCodecConfig,
+) -> Option<SourceEdit> {
+    let text = source.text();
+    for next_line in [line, line + 1] {
+        let Some(previous) = next_line
+            .checked_sub(1)
+            .and_then(|line| source.lines().get(line))
+        else {
+            continue;
+        };
+        let Some(next) = source.lines().get(next_line) else {
+            continue;
+        };
+        let previous_text = text.get(previous.clone())?;
+        let next_text = text.get(next.clone())?;
+        let (end, kind) = source_paragraph_break(previous_text);
+        let indent = next_text.len() - next_text.trim_start_matches([' ', '\t']).len();
+        if !(previous.start + end..=next.start + indent).contains(&offset)
+            || kind != ' '
+            || !is_source_paragraph_line(previous_text, config)
+            || !is_source_paragraph_line(next_text, config)
+            || (looks_like_table_row(next_text.trim())
+                && source.lines().get(next_line + 1).is_some_and(|range| {
+                    parse_table_separator(text[range.clone()].trim()).is_some()
+                }))
+        {
+            continue;
+        }
+        let separator = source.line_break_at(next_line - 1);
+        let start = offset.min(previous.end);
+        let end = offset.max(next.start);
+        return Some(SourceEdit {
+            range: start..end,
+            text: format!(
+                "{}{separator}{separator}{}",
+                &text[start..previous.end],
+                &text[next.start..end]
+            ),
+        });
+    }
+    None
+}
+
 pub(crate) fn plan_markdown_source_edit(
     source: &SourceBuffer,
     selection: Range<usize>,
@@ -2204,15 +2266,31 @@ pub(crate) fn plan_markdown_source_edit(
                 return None;
             }
             let separator = source.line_break_at(target_line);
-            let text = if matches!(command, RichCommand::SplitBlock) {
-                separator.repeat(2)
+            let edit = if matches!(command, RichCommand::SplitBlock) {
+                if selection.is_empty()
+                    && let Some(edit) = split_at_source_soft_break(
+                        source,
+                        target_line,
+                        selection.start,
+                        presentation.config,
+                    )
+                {
+                    edit
+                } else {
+                    SourceEdit {
+                        range: selection,
+                        text: separator.repeat(2),
+                    }
+                }
             } else {
-                format!("  {separator}")
+                let tail = source.text().get(selection.end..)?;
+                let indent = tail.len() - tail.trim_start_matches([' ', '\t']).len();
+                SourceEdit {
+                    range: selection.start..selection.end + indent,
+                    text: format!("  {separator}{}", &tail[..indent]),
+                }
             };
-            Some(vec![SourceEdit {
-                range: selection,
-                text,
-            }])
+            Some(vec![edit])
         }
         RichCommand::SetCodeBlockLanguage(language) => {
             let lines: Vec<&str> = source

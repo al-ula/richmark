@@ -3,6 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
+TARGET_DIR="${CARGO_TARGET_DIR:-$SCRIPT_DIR/../../../../target}"
 
 PROFILE="debug"
 CARGO_FLAGS=()
@@ -84,10 +85,10 @@ fi
 
 echo "Building docs-viewer-web ($PROFILE) for wasm32-unknown-unknown..."
 # GPUI's render tree in debug WASM builds can exceed wasm-ld's 1 MiB default stack.
-cargo rustc --target wasm32-unknown-unknown -j 4 "${CARGO_FLAGS[@]}" -- \
+cargo rustc --target-dir "$TARGET_DIR" --target wasm32-unknown-unknown -j 4 "${CARGO_FLAGS[@]}" -- \
   -C link-arg=-zstack-size=8388608
 
-WASM_PATH="target/wasm32-unknown-unknown/$PROFILE/docs_viewer_web.wasm"
+WASM_PATH="$TARGET_DIR/wasm32-unknown-unknown/$PROFILE/docs_viewer_web.wasm"
 mkdir -p www/pkg
 
 echo "Generating JavaScript bindings in www/pkg/..."

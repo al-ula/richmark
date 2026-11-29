@@ -1,0 +1,16 @@
+//! Richmark source-preserving Markdown editor shared across native desktop and WebAssembly targets.
+
+pub mod app;
+pub mod app_commands;
+pub mod chrome;
+pub mod document_tab;
+mod flowchart;
+pub mod markdown_source;
+pub mod slash_commands;
+pub mod table_picker;
+pub mod table_size_picker;
+
+#[cfg(target_family = "wasm")]
+pub mod web;
+
+pub use app::RichmarkApp;

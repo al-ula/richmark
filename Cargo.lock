@@ -1366,6 +1366,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "docs-viewer-web"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "gpui-rich",
+ "js-sys",
+ "log",
+ "serde",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "document-features"
 version = "0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6187,6 +6200,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47b34b781b31e5d73e9fbc8689c70551fd1ade9a19e3e28cfec8580a79290cc4"
 dependencies = [
  "bytemuck",
+]
+
+[[package]]
+name = "richmark"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "gpui-rich",
+ "js-sys",
+ "log",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

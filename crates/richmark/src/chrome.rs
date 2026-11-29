@@ -1,0 +1,477 @@
+//! Application chrome rendering: title bar, auto-hiding tab strip, sidebar, and footer status bar.
+
+use crate::RichmarkApp;
+use crate::app_commands::{
+    ActiveDocumentStats, ActiveOutlineHeadings, ActiveTabIndex, ActiveWindowTitle, AppCommand,
+    FooterVisible, SidebarOpen, SoftBreaksVisible, SourceRevealed,
+};
+use gpui_kit::assets::{IconName, icon_assets};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::separator::Separator;
+use gpui_kit::component::status_bar::StatusBar;
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    Anchor, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px,
+};
+
+// Static SVG icons embedded directly for both native desktop and WebAssembly builds.
+icon_assets!(
+    pub RichmarkIcons,
+    [
+        Check,
+        ChevronDown,
+        Code,
+        FilePlus,
+        FolderOpen,
+        Menu,
+        PanelLeft,
+        PanelLeftClose,
+        PanelLeftOpen,
+        Upload,
+        WindowClose,
+        WindowMaximize,
+        WindowMinimize,
+        WindowRestore,
+        X,
+    ]
+);
+
+/// Renders the window title bar with left sidebar/Open/New buttons, a full-window centered title,
+/// and a right hamburger menu.
+pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> AnyElement {
+    let theme = context.theme();
+    let sidebar_open = app.query(SidebarOpen, context);
+    let source_revealed = app.query(SourceRevealed, context).unwrap_or(false);
+    let soft_breaks_visible = app.query(SoftBreaksVisible, context);
+    let footer_visible = app.query(FooterVisible, context);
+    let window_title = app.query(ActiveWindowTitle, context);
+    let active_tab_id = app.active_tab_id();
+    let app_entity = context.entity().downgrade();
+
+    let sidebar_icon = if sidebar_open {
+        IconName::PanelLeftClose
+    } else {
+        IconName::PanelLeftOpen
+    };
+
+    div()
+        .relative()
+        .w_full()
+        .child(
+            TitleBar::new()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .on_mouse_down(MouseButton::Left, |_event, _window, application| {
+                            application.stop_propagation();
+                        })
+                        .on_mouse_up(MouseButton::Left, |_event, _window, application| {
+                            application.stop_propagation();
+                        })
+                        .child(
+                            Button::new("toggle-sidebar")
+                                .ghost()
+                                .small()
+                                .icon(sidebar_icon)
+                                .when(sidebar_open, |button| {
+                                    button
+                                        .bg(theme.secondary)
+                                        .text_color(theme.secondary_foreground)
+                                })
+                                .tooltip(if sidebar_open {
+                                    "Hide sidebar"
+                                } else {
+                                    "Show sidebar"
+                                })
+                                .on_click(context.listener(
+                                    move |this, _event, _window, context| {
+                                        this.dispatch_command(
+                                            AppCommand::SetSidebarOpen(!sidebar_open),
+                                            context,
+                                        );
+                                    },
+                                )),
+                        )
+                        .child({
+                            #[cfg(target_family = "wasm")]
+                            let (open_icon, open_label, open_tooltip) =
+                                (IconName::Upload, "Upload", "Upload document");
+                            #[cfg(not(target_family = "wasm"))]
+                            let (open_icon, open_label, open_tooltip) =
+                                (IconName::FolderOpen, "Open", "Open document");
+
+                            Button::new("open-document")
+                                .ghost()
+                                .small()
+                                .icon(open_icon)
+                                .label(open_label)
+                                .tooltip(open_tooltip)
+                                .on_click(context.listener(|this, _event, window, context| {
+                                    this.prompt_open_document(window, context);
+                                }))
+                        })
+                        .child(
+                            Button::new("new-document")
+                                .ghost()
+                                .small()
+                                .icon(IconName::FilePlus)
+                                .label("New")
+                                .tooltip("New document")
+                                .on_click(context.listener(|this, _event, window, context| {
+                                    this.dispatch_command_in_window(
+                                        AppCommand::NewTab,
+                                        window,
+                                        context,
+                                    );
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .pr(px(8.0))
+                        .on_mouse_down(MouseButton::Left, |_event, _window, application| {
+                            application.stop_propagation();
+                        })
+                        .on_mouse_up(MouseButton::Left, |_event, _window, application| {
+                            application.stop_propagation();
+                        })
+                        .child(
+                            Button::new("app-menu")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Menu)
+                                .tooltip("Menu")
+                                .dropdown_menu_with_anchor(
+                                    Anchor::TopRight,
+                                    move |menu, _window, _menu_context| {
+                                        let app_for_new = app_entity.clone();
+                                        let app_for_source = app_entity.clone();
+                                        let app_for_soft_breaks = app_entity.clone();
+                                        let app_for_footer = app_entity.clone();
+                                        let app_for_close = app_entity.clone();
+
+                                        menu.item(PopupMenuItem::new("New Document").on_click(
+                                            move |_event, window, application| {
+                                                if let Some(entity) = app_for_new.upgrade() {
+                                                    entity.update(application, |app, context| {
+                                                        app.dispatch_command_in_window(
+                                                            AppCommand::NewTab,
+                                                            window,
+                                                            context,
+                                                        );
+                                                    });
+                                                }
+                                            },
+                                        ))
+                                        .item(PopupMenuItem::new("Close Tab").on_click(
+                                            move |_event, window, application| {
+                                                if let (Some(entity), Some(tab_id)) =
+                                                    (app_for_close.upgrade(), active_tab_id)
+                                                {
+                                                    entity.update(application, |app, context| {
+                                                        app.dispatch_command_in_window(
+                                                            AppCommand::CloseTab(tab_id),
+                                                            window,
+                                                            context,
+                                                        );
+                                                    });
+                                                }
+                                            },
+                                        ))
+                                        .separator()
+                                        .item(
+                                            PopupMenuItem::new("Source Mode")
+                                                .checked(source_revealed)
+                                                .on_click(move |_event, _window, application| {
+                                                    if let Some(entity) = app_for_source.upgrade() {
+                                                        entity.update(
+                                                            application,
+                                                            |app, context| {
+                                                                app.dispatch_command(
+                                                                    AppCommand::SetSourceRevealed(
+                                                                        !source_revealed,
+                                                                    ),
+                                                                    context,
+                                                                );
+                                                            },
+                                                        );
+                                                    }
+                                                }),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new("Show Soft Breaks in Rich Mode")
+                                                .checked(soft_breaks_visible)
+                                                .on_click(move |_event, _window, application| {
+                                                    if let Some(entity) = app_for_soft_breaks.upgrade() {
+                                                        entity.update(application, |app, context| {
+                                                            app.dispatch_command(
+                                                                AppCommand::SetSoftBreaksVisible(!soft_breaks_visible),
+                                                                context,
+                                                            );
+                                                        });
+                                                    }
+                                                }),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new("Footer Bar")
+                                                .checked(footer_visible)
+                                                .on_click(move |_event, _window, application| {
+                                                    if let Some(entity) = app_for_footer.upgrade() {
+                                                        entity.update(
+                                                            application,
+                                                            |app, context| {
+                                                                app.dispatch_command(
+                                                                    AppCommand::SetFooterVisible(
+                                                                        !footer_visible,
+                                                                    ),
+                                                                    context,
+                                                                );
+                                                            },
+                                                        );
+                                                    }
+                                                }),
+                                        )
+                                    },
+                                ),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(px(220.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.foreground)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(window_title),
+                ),
+        )
+        .into_any_element()
+}
+
+/// Renders the auto-hiding document tab strip when more than one tab is open.
+pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> Option<AnyElement> {
+    if app.tabs().len() <= 1 {
+        return None;
+    }
+
+    let theme = context.theme();
+    let active_index = app.query(ActiveTabIndex, context);
+
+    let tabs: Vec<Tab> = app
+        .tabs()
+        .iter()
+        .map(|tab| {
+            let tab_id = tab.id();
+            let label = tab.display_title(context);
+            Tab::new().label(label).suffix(
+                div()
+                    .pl_1()
+                    .on_mouse_down(MouseButton::Left, |_event, _window, application| {
+                        application.stop_propagation();
+                    })
+                    .child(
+                        Button::new(("close-tab", tab_id))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::X)
+                            .on_click(context.listener(move |this, _event, window, context| {
+                                this.dispatch_command_in_window(
+                                    AppCommand::CloseTab(tab_id),
+                                    window,
+                                    context,
+                                );
+                            })),
+                    ),
+            )
+        })
+        .collect();
+
+    Some(
+        div()
+            .w_full()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .px_2()
+            .py_1()
+            .child(
+                TabBar::new("document-tabs")
+                    .outline()
+                    .small()
+                    .max_width(px(200.0))
+                    .track_scroll(app.tab_scroll_handle())
+                    .selected_index(active_index)
+                    .on_click(context.listener(|this, index: &usize, window, context| {
+                        this.dispatch_command_in_window(
+                            AppCommand::SelectTab(*index),
+                            window,
+                            context,
+                        );
+                    }))
+                    .children(tabs),
+            )
+            .into_any_element(),
+    )
+}
+
+/// Renders the collapsible document outline sidebar when open.
+pub fn render_sidebar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> Option<AnyElement> {
+    if !app.query(SidebarOpen, context) {
+        return None;
+    }
+
+    let theme = context.theme();
+    let headings = app.query(ActiveOutlineHeadings, context);
+    let cursor_offset = app.active_cursor_byte_offset(context);
+    let active_heading_index = headings
+        .iter()
+        .rposition(|heading| heading.line_offset <= cursor_offset);
+
+    let items: Vec<AnyElement> = if headings.is_empty() {
+        vec![
+            div()
+                .px_2()
+                .py_1()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("No headings yet")
+                .into_any_element(),
+        ]
+    } else {
+        headings
+            .into_iter()
+            .enumerate()
+            .map(|(index, heading)| {
+                let is_active = active_heading_index == Some(index);
+                let indent = px(8.0 + f32::from(heading.level.saturating_sub(1)) * 12.0);
+                let target_offset = heading.content_offset;
+
+                div()
+                    .id(("outline-heading", index))
+                    .pl(indent)
+                    .pr_2()
+                    .py_1()
+                    .rounded(theme.radius)
+                    .text_xs()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .cursor_pointer()
+                    .when(is_active, |row| {
+                        row.bg(theme.secondary)
+                            .text_color(theme.secondary_foreground)
+                            .font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(!is_active, |row| {
+                        row.text_color(theme.muted_foreground)
+                            .hover(|style| style.bg(theme.secondary).text_color(theme.foreground))
+                    })
+                    .on_click(context.listener(move |this, _event, window, context| {
+                        this.dispatch_command_in_window(
+                            AppCommand::JumpToOffset(target_offset),
+                            window,
+                            context,
+                        );
+                    }))
+                    .child(heading.text)
+                    .into_any_element()
+            })
+            .collect()
+    };
+
+    Some(
+        div()
+            .w(px(210.0))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.muted_foreground)
+                    .child("Outline"),
+            )
+            .children(items)
+            .into_any_element(),
+    )
+}
+
+/// Renders the compact footer status bar when visible.
+pub fn render_footer_bar(
+    app: &RichmarkApp,
+    context: &mut Context<RichmarkApp>,
+) -> Option<AnyElement> {
+    if !app.query(FooterVisible, context) {
+        return None;
+    }
+
+    let theme = context.theme();
+    let source_revealed = app.query(SourceRevealed, context).unwrap_or(false);
+    let stats = app.query(ActiveDocumentStats, context);
+    let metric_label = app.status_metric().format(stats);
+    let cursor_label = format!("Ln {}, Col {}", stats.line, stats.column);
+
+    Some(
+        StatusBar::new()
+            .left(
+                Button::new("footer-toggle-source")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Code)
+                    .label(if source_revealed { "Source" } else { "Rich" })
+                    .when(source_revealed, |button| {
+                        button
+                            .bg(theme.secondary)
+                            .text_color(theme.secondary_foreground)
+                    })
+                    .on_click(context.listener(move |this, _event, _window, context| {
+                        this.dispatch_command(
+                            AppCommand::SetSourceRevealed(!source_revealed),
+                            context,
+                        );
+                    })),
+            )
+            .left(Separator::vertical().h(px(12.0)))
+            .left(cursor_label)
+            .right(
+                Button::new("footer-stats")
+                    .ghost()
+                    .xsmall()
+                    .label(metric_label)
+                    .tooltip("Click to switch metric")
+                    .on_click(context.listener(|this, _event, _window, context| {
+                        this.dispatch_command(AppCommand::CycleStatusMetric, context);
+                    })),
+            )
+            .right(Separator::vertical().h(px(12.0)))
+            .right("UTF-8")
+            .into_any_element(),
+    )
+}

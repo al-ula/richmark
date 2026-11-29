@@ -71,6 +71,8 @@ jobs:
         run: cargo test --doc
       - name: Check (gpui-fast)
         run: cargo check --all-targets --features gpui-fast
+      - name: Check (Richmark)
+        run: cargo check --locked -p richmark --all-targets -j 4
 
   publish-dry-run:
     name: Publish dry-run
@@ -99,4 +101,4 @@ jobs:
         with:
           shared-key: gpui-linux
       - name: Cargo publish dry-run
-        run: cargo publish --dry-run
+        run: cargo publish -p gpui-rich --dry-run

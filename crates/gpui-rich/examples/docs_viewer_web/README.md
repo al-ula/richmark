@@ -1,6 +1,6 @@
 # `gpui-rich` Web Viewer Example
 
-Browser (WebAssembly + WebGPU/WebGL2) build of the `docs_viewer` example sharing `DocsViewerApp` directly with `examples/docs_viewer.rs`.
+Browser (WebAssembly + WebGPU/WebGL2) build of the `docs_viewer` example sharing `DocsViewerApp` directly with `crates/gpui-rich/examples/docs_viewer/main.rs`.
 
 ## Prerequisites
 
@@ -15,7 +15,7 @@ cargo install --locked wasm-bindgen-cli
 ## Build & Run
 
 ```bash
-cd examples/docs_viewer_web
+cd crates/gpui-rich/examples/docs_viewer_web
 ./build.sh --serve
 ```
 

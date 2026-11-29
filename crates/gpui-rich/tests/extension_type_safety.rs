@@ -1533,6 +1533,8 @@ fn verify_markdown_paragraph_editing(cx: &mut App) {
     let third_y = caret_y(third, cx);
     assert!(third_y > first_y);
     assert!(caret_y(fourth, cx) > third_y);
+    let blank = view.read(cx).document().blocks()[4].id();
+    assert!(view.read(cx).query(BlockBounds(blank)).is_none());
     let document = view.read(cx).document();
     assert!(
         view.read(cx)
@@ -1567,7 +1569,40 @@ fn verify_markdown_paragraph_editing(cx: &mut App) {
             CommandOutcome::Executed,
         );
         let separator = original.find("\r\n\r\n").unwrap() + 2;
-        assert_eq!(view.source_selection(), Some(separator..separator));
+        let next = separator + 2;
+        assert_eq!(view.source_selection(), Some(next..next));
+
+        let seam = original.find("\r\n  ").unwrap();
+        for offset in [seam, second] {
+            view.select_source(offset, offset, cx);
+            assert_eq!(
+                view.dispatch_command(RichCommand::SplitBlock, cx),
+                CommandOutcome::Executed
+            );
+            assert_eq!(
+                source_text(view),
+                original.replacen("\r\n  ", "\r\n\r\n  ", 1)
+            );
+            assert_eq!(
+                view.source_selection().unwrap().start,
+                if offset == seam { seam + 4 } else { second + 2 }
+            );
+            undo(view, cx);
+        }
+
+        view.select_source(next, next, cx);
+        assert_eq!(
+            view.dispatch_command(
+                RichCommand::Delete {
+                    direction: MoveDirection::Backward,
+                    unit: MoveUnit::Grapheme,
+                },
+                cx
+            ),
+            CommandOutcome::Executed,
+        );
+        assert_eq!(source_text(view), original.replacen("\r\n\r\n", "", 1));
+        undo(view, cx);
 
         view.select_source(second, second, cx);
         assert_eq!(

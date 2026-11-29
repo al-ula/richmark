@@ -1,0 +1,160 @@
+//! Commands and read-only queries for the Richmark app shell.
+
+use crate::RichmarkApp;
+use crate::document_tab::{DocumentStats, OutlineHeading};
+use gpui_kit::{App, SharedString};
+use gpui_rich::gpui::view::ViewQuery;
+use gpui_rich::model::command::RichCommand;
+
+/// A change requested by an app control or host integration.
+#[derive(Debug)]
+#[cfg_attr(target_family = "wasm", derive(serde::Deserialize))]
+pub enum AppCommand {
+    /// Show raw Markdown when true and projected Markdown when false.
+    SetSourceRevealed(bool),
+    /// Display soft breaks as line breaks instead of spaces in Rich mode.
+    SetSoftBreaksVisible(bool),
+    /// Open a fresh empty document tab and make it active.
+    NewTab,
+    /// Open a document with `title` and exact UTF-8 `source` in a new tab.
+    OpenDocument {
+        /// Display title or file name for the opened tab.
+        title: String,
+        /// Exact UTF-8 Markdown source text.
+        source: String,
+    },
+    /// Activate the document tab at the given zero-based index.
+    SelectTab(usize),
+    /// Close the document tab matching the given tab identifier.
+    CloseTab(u64),
+    /// Show or hide the collapsible document sidebar.
+    SetSidebarOpen(bool),
+    /// Show or hide the footer status bar.
+    SetFooterVisible(bool),
+    /// Cycle the document metric shown in the footer status bar.
+    CycleStatusMetric,
+    /// Move the active editor cursor to a UTF-8 byte offset in the source buffer.
+    JumpToOffset(usize),
+    /// Run an editor command through the active editor's normal user dispatch path.
+    Editor(RichCommand),
+}
+
+/// A typed read of the current app or editor state.
+pub trait AppQuery {
+    /// Value returned by this query.
+    type Output;
+
+    /// Reads the current value without changing state.
+    fn execute(self, app: &RichmarkApp, context: &App) -> Self::Output;
+}
+
+/// Whether the active editor shows raw Markdown, or `None` if there is no source buffer.
+pub struct SourceRevealed;
+
+impl AppQuery for SourceRevealed {
+    type Output = Option<bool>;
+
+    fn execute(self, app: &RichmarkApp, context: &App) -> Self::Output {
+        app.editor(context)
+            .and_then(|editor| editor.source_syntax_revealed())
+    }
+}
+
+/// Whether Rich mode displays soft breaks as line breaks.
+pub struct SoftBreaksVisible;
+
+impl AppQuery for SoftBreaksVisible {
+    type Output = bool;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.soft_breaks_visible()
+    }
+}
+
+/// Number of currently open document tabs.
+pub struct TabCount;
+
+impl AppQuery for TabCount {
+    type Output = usize;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.tab_count()
+    }
+}
+
+/// Zero-based index of the currently active document tab.
+pub struct ActiveTabIndex;
+
+impl AppQuery for ActiveTabIndex {
+    type Output = usize;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.active_tab_index()
+    }
+}
+
+/// Centered window title string for the active document tab.
+pub struct ActiveWindowTitle;
+
+impl AppQuery for ActiveWindowTitle {
+    type Output = SharedString;
+
+    fn execute(self, app: &RichmarkApp, context: &App) -> Self::Output {
+        app.active_window_title(context)
+    }
+}
+
+/// Whether the collapsible document sidebar is currently open.
+pub struct SidebarOpen;
+
+impl AppQuery for SidebarOpen {
+    type Output = bool;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.sidebar_open()
+    }
+}
+
+/// Whether the footer status bar is currently visible.
+pub struct FooterVisible;
+
+impl AppQuery for FooterVisible {
+    type Output = bool;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.footer_visible()
+    }
+}
+
+/// Live cursor and size statistics for the active document.
+pub struct ActiveDocumentStats;
+
+impl AppQuery for ActiveDocumentStats {
+    type Output = DocumentStats;
+
+    fn execute(self, app: &RichmarkApp, context: &App) -> Self::Output {
+        app.active_document_stats(context)
+    }
+}
+
+/// Extracted Markdown headings for the active document's navigation sidebar.
+pub struct ActiveOutlineHeadings;
+
+impl AppQuery for ActiveOutlineHeadings {
+    type Output = Vec<OutlineHeading>;
+
+    fn execute(self, app: &RichmarkApp, context: &App) -> Self::Output {
+        app.active_outline_headings(context)
+    }
+}
+
+/// Forwards a typed query to the active editor without changing its result.
+pub struct EditorQuery<Q>(pub Q);
+
+impl<Q: ViewQuery> AppQuery for EditorQuery<Q> {
+    type Output = Option<Q::Output>;
+
+    fn execute(self, app: &RichmarkApp, context: &App) -> Self::Output {
+        app.editor(context).map(|editor| editor.query(self.0))
+    }
+}

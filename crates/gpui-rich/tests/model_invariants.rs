@@ -2072,11 +2072,6 @@ fn mermaid_spec_markdown_roundtrip_and_svg_dimensions() {
 
     #[cfg(feature = "mermaid")]
     {
-        use gpui_rich::model::{
-            BuiltInMermaidBackend, MermaidBackend, MermaidThemePalette, extract_svg_labels,
-            find_editable_mermaid_label, replace_mermaid_label,
-        };
-
         let backend = BuiltInMermaidBackend::new();
         let flowchart_source = "flowchart LR\nA[Input] -->|send| B[Output]";
         let light = backend
@@ -2252,10 +2247,6 @@ fn markdown_codec_roundtrips_equations_and_preserves_currency() {
 #[cfg(feature = "equation")]
 #[test]
 fn builtin_ratex_backend_renders_resvg_safe_svg_and_metrics() {
-    use gpui_rich::model::{
-        BuiltInEquationBackend, EquationBackend, EquationRenderOptions, RgbaColor,
-    };
-
     let backend = BuiltInEquationBackend::new();
     let inline = backend
         .render_svg(

@@ -271,6 +271,9 @@ pub struct SourceRichPresentation {
     pub lines: Vec<SourceLinePresentation>,
     pub inline_styles: Vec<SourceInlinePresentation>,
     pub blocks: Vec<SourceBlockPresentation>,
+    /// Ordered, non-overlapping ranges of interior physical lines omitted in formatted mode.
+    /// These must not intersect projected blocks. Adjacent blocks supply their own spacing.
+    pub hidden_lines: Vec<Range<usize>>,
 }
 
 /// Inline [`StyleSpan`] overrides projected onto a single physical source line.
@@ -525,12 +528,20 @@ pub struct MarkdownSourcePresentation {
     pub custom_fences: Vec<MarkdownFenceCodec>,
     /// Whether ordinary text is projected as Markdown paragraphs instead of physical lines.
     pub paragraph_mode: bool,
+    /// Render soft breaks as line breaks instead of spaces within projected paragraphs.
+    pub show_soft_breaks: bool,
 }
 
 impl MarkdownSourcePresentation {
     /// Enables renderer-style paragraphs and Markdown break insertion in formatted mode.
     pub fn with_paragraph_mode(mut self, enabled: bool) -> Self {
         self.paragraph_mode = enabled;
+        self
+    }
+
+    /// Changes soft-break display without changing paragraph boundaries or source edits.
+    pub fn with_visible_soft_breaks(mut self, visible: bool) -> Self {
+        self.show_soft_breaks = visible;
         self
     }
 

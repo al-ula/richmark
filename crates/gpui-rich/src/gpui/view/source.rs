@@ -94,6 +94,7 @@ pub(super) struct SourceView {
     provider: Option<Box<dyn SourcePresentation>>,
     presentation: Vec<SourceLinePresentation>,
     inline_styles: Vec<SourceInlinePresentation>,
+    hidden_lines: Vec<Range<usize>>,
     previews: Vec<SourcePreview>,
     preview_selection: Option<(BlockId, BlockId)>,
     previews_dirty: bool,
@@ -109,6 +110,7 @@ impl SourceView {
             lines,
             mut inline_styles,
             mut blocks,
+            mut hidden_lines,
         } = self
             .provider
             .as_mut()
@@ -212,6 +214,46 @@ impl SourceView {
             })
             .collect();
         self.previews_dirty = true;
+        hidden_lines.sort_unstable_by_key(|range| range.start);
+        let mut previous_end = 0;
+        hidden_lines.retain(|range| {
+            if range.is_empty()
+                || range.start <= previous_end
+                || range.end >= self.buffer.lines().len()
+                || self
+                    .previews
+                    .get(
+                        self.previews
+                            .partition_point(|preview| preview.lines.end <= range.start),
+                    )
+                    .is_some_and(|preview| preview.lines.start < range.end)
+            {
+                return false;
+            }
+            previous_end = range.end;
+            true
+        });
+        self.hidden_lines = hidden_lines;
+    }
+
+    fn omitted_lines(&self, line: usize) -> Option<&Range<usize>> {
+        if self.reveal_all {
+            return None;
+        }
+        let index = self.hidden_lines.partition_point(|range| range.end <= line);
+        self.hidden_lines
+            .get(index)
+            .filter(|range| range.contains(&line))
+    }
+
+    fn skip_omitted_lines(&self, offset: usize, backward: bool) -> Option<usize> {
+        let (line, _) = self.buffer.line_position(offset)?;
+        let range = self.omitted_lines(line)?;
+        if backward {
+            Some(self.buffer.lines().get(range.start.checked_sub(1)?)?.end)
+        } else {
+            Some(self.buffer.lines().get(range.end)?.start)
+        }
     }
 
     fn preview_at_line(&self, line: usize) -> Option<&SourcePreview> {
@@ -346,6 +388,7 @@ impl RichDocumentView {
             reveal_all: false,
             revealed_by_focus: None,
             inline_styles: Vec::new(),
+            hidden_lines: Vec::new(),
             previews: Vec::new(),
             preview_selection: None,
             previews_dirty: false,
@@ -577,6 +620,7 @@ impl RichDocumentView {
         if !buffer.text().is_char_boundary(offset) {
             return None;
         }
+        let offset = source.skip_omitted_lines(offset, false).unwrap_or(offset);
         let (index, local) = buffer.line_position(offset)?;
         if let Some(preview) = source
             .preview_at_line(index)
@@ -1035,9 +1079,6 @@ impl RichDocumentView {
         let Some(source) = &mut self.source else {
             return;
         };
-        if source.previews.is_empty() {
-            return;
-        }
         let selection = match &self.selection {
             Some(DocumentSelection::Text { anchor, focus, .. }) => {
                 anchor.top_level_block_id().zip(focus.top_level_block_id())
@@ -1054,7 +1095,11 @@ impl RichDocumentView {
             Some(anchor.min(focus)..anchor.max(focus) + 1)
         });
         source.previews_dirty = false;
-        let mut covered = Vec::new();
+        let mut covered = if source.reveal_all {
+            Vec::new()
+        } else {
+            source.hidden_lines.clone()
+        };
         let mut changed = false;
         for preview in &mut source.previews {
             let project = !source.reveal_all
@@ -1325,6 +1370,9 @@ impl RichDocumentView {
                 } else {
                     current.map_or(line + 1, |preview| preview.lines.end)
                 };
+                let adjacent = source.omitted_lines(adjacent).map_or(adjacent, |range| {
+                    if backward { range.start - 1 } else { range.end }
+                });
                 if backward
                     && let Some(preview) = paragraph(adjacent)
                     && let SourceBlockMapping::TextLeaves(maps) = &preview.mapping
@@ -1364,6 +1412,15 @@ impl RichDocumentView {
                     } else {
                         Some(line + 1)
                     };
+                    let adjacent = adjacent.map(|line| {
+                        self.source
+                            .as_ref()
+                            .and_then(|source| source.omitted_lines(line))
+                            .map_or(
+                                line,
+                                |range| if backward { range.start - 1 } else { range.end },
+                            )
+                    });
                     let cached = self.source_doc_pos(current.focus).and_then(|pos| {
                         self.flow.cached_vertical_move(
                             &pos,
@@ -1401,7 +1458,14 @@ impl RichDocumentView {
                     Some(text.floor_char_boundary(target.start + column.min(target.len())))
                 }),
         };
-        let Some(next) = next.and_then(|offset| self.source_doc_pos(offset)) else {
+        let Some(next) = next.and_then(|offset| {
+            let offset = self
+                .source
+                .as_ref()?
+                .skip_omitted_lines(offset, backward)
+                .unwrap_or(offset);
+            self.source_doc_pos(offset)
+        }) else {
             return CommandOutcome::NoOp;
         };
         let anchor = if extend {
@@ -1761,7 +1825,11 @@ impl RichDocumentView {
                 });
                 if let Some(edits) = planned {
                     let caret = match edits.as_slice() {
-                        [edit] if edit.range == range => Some(range.start + edit.text.len()),
+                        [edit]
+                            if edit.range.start <= range.start && edit.range.end >= range.end =>
+                        {
+                            Some(edit.range.start + edit.text.len())
+                        }
                         _ => None,
                     };
                     match self.edit_source(revision, edits, caret, cx) {
@@ -1812,6 +1880,11 @@ impl RichDocumentView {
                         (_, true) => previous_grapheme_boundary(text, offset),
                         (_, false) => next_grapheme_boundary(text, offset),
                     };
+                    if let Some(source) = &self.source
+                        && let Some(offset) = source.skip_omitted_lines(boundary, backward)
+                    {
+                        boundary = offset;
+                    }
                     if let Some((_, _, _, cell_bounds)) = &in_table_cell {
                         boundary = boundary.clamp(cell_bounds.start, cell_bounds.end);
                     } else if let Some(code_bounds) = &in_code_block {
