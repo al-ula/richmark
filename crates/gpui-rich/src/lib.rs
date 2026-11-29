@@ -1,74 +1,66 @@
-//! Non-paginated rich text document model, layout engine, and GPUI editor/renderer.
+//! A rich text document viewer and editor for GPUI applications.
 //!
-//! `gpui-rich` is organized as three strict architectural layers in one crate:
+//! `gpui-rich` renders and edits rich documents inside `gpui_kit` views, supporting formatted
+//! text, headings, lists, tables, callouts, code blocks, images, and custom block or inline
+//! extensions. Documents can be built programmatically or converted through built-in Markdown,
+//! HTML, and JSON codecs, and displayed in either a full-width canvas or a centered paper sheet.
 //!
-//! * [`model`]: Pure-Rust document tree, normalized inline spans, addressing, selections,
-//!   transactions, undo/redo history, commands, queries, clipboard/HTML/Markdown/JSON codecs,
-//!   durable anchors, source-backed editing, and optional CRDT synchronization.
-//! * [`layout`]: Pure-Rust text shaping abstractions, Unicode BiDi and UAX #14 line composition,
-//!   incremental block layout caching, Fenwick-tree virtualization, and continuous flow layout.
-//! * `gpui` (enabled by the default `gpui` feature): `gpui-kit` rendering and interactive editing
-//!   layer providing a 6-layer virtualized canvas, IME input, theming, anchored overlays,
-//!   caret completion menus, and built-in extensions.
+//! # Quick Start
 //!
-//! Both [`model`] and [`layout`] have zero GPUI dependencies so headless tests, server-side
-//! document processing, and codecs build with `--no-default-features`.
+//! Register the default keybindings once at application startup, construct a
+//! `RichDocumentView` for your [`model::block::Document`], and render it with `RichEditor`:
 //!
-//! # Quick Start (Headless Model and Layout)
-//!
-//! ```rust
-//! use gpui_rich::layout::flow::FlowLayout;
-//! use gpui_rich::layout::shaper::{MockBackend, MockShaper};
+//! ```rust,no_run
+//! # #[cfg(feature = "gpui")]
+//! # fn example(cx: &mut gpui_kit::App) {
+//! use gpui_kit::{AppContext, Context, Entity, IntoElement, Render, Styled, Window};
 //! use gpui_rich::prelude::*;
 //!
-//! let mut document = Document::new();
-//! document.add_paragraph(
-//!     InlineContent::plain("Hello, gpui-rich!"),
-//!     BlockStyle::default(),
-//! );
+//! register_default_keybindings(cx);
 //!
-//! let mut flow = FlowLayout::<MockBackend>::default();
-//! let mut shaper = MockShaper::default();
-//! let visible = flow.layout_visible_blocks(&document, 0.0, 800.0, 600.0, 100.0, 1.0, &mut shaper);
+//! struct EditorPane {
+//!     view: Entity<RichDocumentView>,
+//! }
 //!
-//! assert_eq!(visible.len(), 1);
-//! assert!(flow.total_height() > 0.0);
+//! impl EditorPane {
+//!     fn new(cx: &mut Context<Self>) -> Self {
+//!         let mut document = Document::new();
+//!         document.add_paragraph(
+//!             InlineContent::plain("Hello, gpui-rich!"),
+//!             BlockStyle::default(),
+//!         );
+//!
+//!         let config = ViewConfig::default()
+//!             .with_policy(InteractionPolicy::editable())
+//!             .with_theme(ThemeSource::FollowApp);
+//!
+//!         let view = cx.new(|cx| RichDocumentView::new_with_config(document, config, cx));
+//!         Self { view }
+//!     }
+//! }
+//!
+//! impl Render for EditorPane {
+//!     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+//!         RichEditor::new(&self.view).size_full()
+//!     }
+//! }
+//! # }
 //! ```
 //!
-//! # Architecture Overview
+//! # Where to Start
 //!
-//! ## Core Design
+//! * **Embed a viewer or editor**: Import common types from [`prelude`], then configure
+//!   `RichDocumentView` with `ViewConfig`, `InteractionPolicy`, and `RichCommand`.
+//! * **Create, mutate, or convert documents**: Use [`model`] for [`model::block::Document`],
+//!   [`model::codec::MarkdownCodec`], [`model::codec::HtmlCodec`], [`model::codec::JsonCodec`],
+//!   transactions, and queries.
+//! * **Run headless layout or custom text shaping**: Use [`layout`] ([`layout::flow::FlowLayout`],
+//!   [`layout::shaper::TextShaper`]). Both [`model`] and [`layout`] compile with
+//!   `--no-default-features` and have zero GPUI dependencies.
+//! * **Theme and extend the editor**: Use the `gpui` module for `RichTheme`, anchored overlays,
+//!   caret completions, and custom block or inline renderers.
 //!
-//! * **Horizontal Canvas Modes**: [`model::style::HorizontalLayout::Fill`] reflows edge-to-edge across
-//!   the viewport, while [`model::style::HorizontalLayout::Paper`] centers a continuous infinite-length
-//!   paper sheet of fixed typographic width on a desk backdrop with horizontal scrolling when
-//!   narrower or zoomed in.
-//! * **Document Model**: Hierarchical [`model::block::BlockNode`] trees with monotonic
-//!   [`model::block::BlockId`] and `version` counters, four structural shapes in
-//!   [`model::block::BlockKind`] (`Text`, `Container`, `Grid`, `Leaf`) paired with open semantic
-//!   kind strings and typed [`model::payload::CustomPayload`] storage, normalized contiguous
-//!   [`model::inline::StyleSpan`] runs, `\u{FFFC}` inline object sentinels,
-//!   [`model::selection::DocPos`] + [`model::selection::Affinity`] addressing,
-//!   [`model::selection::DocumentSelection`] (`Text` and `TableCells`), and reversible
-//!   [`model::transaction::Transaction`] / [`model::transaction::Step`] mutations with coalesced
-//!   [`model::transaction::History`].
-//! * **Command and Query Pipeline**: All interactive and programmatic mutations flow through
-//!   [`model::command::RichCommand`] with [`model::command::CommandMiddleware`],
-//!   [`model::command::InteractionPolicy`], and typed read-only queries
-//!   ([`model::query::ModelQuery`] and `gpui::view::ViewQuery`).
-//! * **Text Shaping and Line Composition**: Generic over [`layout::shaper::GlyphBackend`] and
-//!   [`layout::shaper::TextShaper`] (`gpui::shaper::GpuiShaper` on GPU,
-//!   [`layout::shaper::MockShaper`] in headless tests). Supports full Unicode BiDi (UAX #9 L1/L2
-//!   reordering), UAX #14 line wrapping, UAX #29 emergency grapheme breaking, glyph cluster slicing,
-//!   mixed-baseline line composition, tab stops, alignment and justification, and Linux COLRv1 emoji
-//!   rasterization.
-//! * **Virtualization and Scroll Anchoring**: Incremental [`layout::block::LayoutCache`] keyed by
-//!   `(BlockId, version, width, zoom)`, Fenwick-tree [`layout::flow::HeightIndex`] (`O(log N)`
-//!   prefix sums and `index_at_y` lookup), margin collapsing, per-view collapsible headings,
-//!   `(BlockId, local_y_offset)` scroll anchoring ([`layout::flow::ScrollAnchor`]), and view-only
-//!   [`model::style::StyleSheet`] overlays plus [`layout::block::BlockChromeMetrics`].
-//!
-//! ## Host Application Boundary
+//! # Host Application Boundary
 //!
 //! `gpui-rich` owns document state transitions, layout, rendering, IME preedit, and GPUI actions
 //! scoped to the `"RichDocument"` key context. Consuming host applications own outer chrome
@@ -79,7 +71,7 @@
 //! of rendering and codecs. Programmatic dispatch bypasses user policy for trusted host
 //! operations, while user-initiated dispatch honors active reading and editing policy flags.
 //!
-//! ## Extensibility Seams
+//! # Extensibility
 //!
 //! 1. **Theming and Host Events**: `gpui::theme::RichTheme` organizes visual tokens across
 //!    `canvas`, `paper`, `blocks`, `ui`, `scrollbar`, and `debug`, with typed per-extension theme
@@ -95,10 +87,9 @@
 //!    [`model::command::ExtensionCommand`] handlers with sealed [`model::command::ReadOnly`] or
 //!    [`model::command::Edit`] effects, typed [`model::query::ExtensionQuery`] handlers, and
 //!    [`model::command::CommandMiddleware`] hooks.
-//! 4. **Anchored Overlays and Caret Completion**: Layer A (`gpui::overlay`) resolves caret,
-//!    selection, inline-object, block, and table anchors with flip and viewport clamping. Layer B
-//!    (`gpui::completion`) builds multi-provider prefix, word-prefix, and manual completion menus
-//!    on top of Layer A.
+//! 4. **Anchored Overlays and Caret Completion**: `gpui::overlay` resolves caret, selection,
+//!    inline-object, block, and table anchors with flip and viewport clamping. `gpui::completion`
+//!    builds multi-provider prefix, word-prefix, and manual completion menus on top of overlays.
 //!
 //! # Feature Flags
 //!

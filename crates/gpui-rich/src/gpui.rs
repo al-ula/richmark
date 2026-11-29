@@ -1,6 +1,6 @@
-//! GPUI rendering and interactive editing layer for non-paginated `gpui-rich` documents.
+//! GPUI rendering and interactive editing layer for `gpui-rich` documents.
 //!
-//! Enabled by the default `gpui` feature (built on `gpui-kit 0.10` with `default-features = false`).
+//! Enabled by the default `gpui` feature (built on `gpui-kit` with `default-features = false`).
 //!
 //! # Key Components
 //!

@@ -1,7 +1,7 @@
 //! Curated everyday imports for host applications using `gpui-rich`.
 //!
 //! For full module discovery, import types from their canonical submodule paths under
-//! [`crate::model`], [`crate::layout`], and (with the `gpui` feature) [`crate::gpui`].
+//! [`crate::model`], [`crate::layout`], and (with the `gpui` feature) `crate::gpui`.
 
 pub use crate::model::block::{BlockId, BlockKind, BlockNode, Document};
 pub use crate::model::codec::{CodecRegistry, DocumentCodec, HtmlCodec, JsonCodec, MarkdownCodec};
