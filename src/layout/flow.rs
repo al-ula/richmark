@@ -401,7 +401,19 @@ impl<B: GlyphBackend> FlowLayout<B> {
         &self,
         doc: &'document Document,
     ) -> Vec<&'document BlockNode> {
+        let hidden = &self.source_hidden_blocks;
         doc.collect_visible_leaf_blocks_with(|block, _| self.heading_collapsed(block))
+            .into_iter()
+            .filter(|leaf| {
+                if hidden.is_empty() {
+                    return true;
+                }
+                let Some(top_index) = doc.top_level_index(leaf.id) else {
+                    return true;
+                };
+                !hidden.iter().any(|range| range.contains(&top_index))
+            })
+            .collect()
     }
 
     /// Sets a per-view heading collapse override without mutating document state.

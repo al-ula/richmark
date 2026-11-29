@@ -5,6 +5,7 @@ use crate::model::command::RichCommand;
 use crate::model::inline::StyleSpan;
 use crate::model::style::BlockStyle;
 use std::ops::Range;
+use std::sync::Arc;
 
 /// Single UTF-8 byte-range replacement applied to a [`SourceBuffer`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -281,13 +282,65 @@ pub struct SourceInlinePresentation {
     pub spans: Vec<StyleSpan>,
 }
 
-/// Native block preview projected over a range of physical source lines when unselected.
+/// How a projected block behaves when clicked or focused in source-preserving mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SourceBlockInteraction {
+    /// Stays rendered and directly interactable like normal rich mode. Only
+    /// `reveal_source(true)` expands it to raw source lines.
+    #[default]
+    Interactive,
+    /// Expands back to raw source lines whenever clicked or intersected by the selection.
+    CollapseOnFocus,
+}
+
+/// Source byte mapping for a single table cell inside a projected table block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceTableCellMap {
+    /// UTF-8 byte range of the cell's text content in [`SourceBuffer`].
+    pub range: Range<usize>,
+    /// Cell-local byte ranges of inline syntax markers hidden as ghost tags.
+    pub hidden: Vec<Range<usize>>,
+}
+
+/// Optional byte-level source mapping for in-place editing inside a projected block.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum SourceBlockMapping {
+    /// Atomic or custom block edited through overlays/extension commands and
+    /// [`SourcePresentation::serialize_block`].
+    #[default]
+    Opaque,
+    /// Fenced code block with opening language tag range and per-line body byte ranges.
+    CodeBlock {
+        /// Byte range of the language tag on the opening fence line (empty when omitted).
+        language: Range<usize>,
+        /// Byte range in [`SourceBuffer`] for each body line, matching the `\n`-separated
+        /// lines of the projected code block's [`crate::model::inline::InlineContent`].
+        body_lines: Vec<Range<usize>>,
+        /// Line index of the closing fence, if present.
+        closing_line: Option<usize>,
+    },
+    /// Pipe table with per-row, per-cell byte ranges in [`SourceBuffer`].
+    Table {
+        /// Physical line index of each table row (`row_lines[0]` is the header row).
+        row_lines: Vec<usize>,
+        /// Physical line index of the `| --- |` alignment separator line.
+        separator_line: usize,
+        /// Per-row, per-column cell byte mappings matching `TableBlock::rows`.
+        cells: Vec<Vec<SourceTableCellMap>>,
+    },
+}
+
+/// Native block projected over a range of physical source lines.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SourceBlockPresentation {
-    /// Half-open physical line range replaced by the preview when it is not selected.
+    /// Half-open physical line range covered by the projected block.
     pub lines: Range<usize>,
     /// The derived block. The editor assigns its own block identities.
     pub block: BlockNode,
+    /// Whether the block stays interactive in place or collapses to raw lines on focus.
+    pub interaction: SourceBlockInteraction,
+    /// Optional byte-level mapping for in-place text editing inside the block.
+    pub mapping: SourceBlockMapping,
 }
 
 /// A language-independent presentation extension. Results belong to the supplied revision.
@@ -321,15 +374,94 @@ pub trait SourcePresentation {
     ) -> Option<Vec<SourceEdit>> {
         None
     }
+
+    /// Serializes an updated projected block back into minimal [`SourceEdit`]s for `lines`.
+    ///
+    /// Called when an interactive block component (including third-party `BlockSpec`
+    /// extensions) commits a rich edit transaction in source-preserving mode.
+    fn serialize_block(
+        &mut self,
+        _source: &SourceBuffer,
+        _lines: Range<usize>,
+        _block: &BlockNode,
+    ) -> Option<Vec<SourceEdit>> {
+        None
+    }
+}
+
+/// Parser callback turning a fenced Markdown block body into a projected [`BlockNode`].
+pub type MarkdownFenceParser = Arc<dyn Fn(&str) -> Option<BlockNode> + Send + Sync>;
+
+/// Serializer callback turning an updated projected [`BlockNode`] back into a fence body string.
+pub type MarkdownFenceSerializer = Arc<dyn Fn(&BlockNode) -> Option<String> + Send + Sync>;
+
+/// Extension-registered parser and serializer for a fenced Markdown block language.
+#[derive(Clone)]
+pub struct MarkdownFenceCodec {
+    /// Fence info-string language identifier (matched ASCII case-insensitively).
+    pub language: String,
+    /// How the projected block behaves when clicked or focused.
+    pub interaction: SourceBlockInteraction,
+    /// Parses the raw fence body into a projected [`BlockNode`].
+    pub parse: MarkdownFenceParser,
+    /// Serializes an updated [`BlockNode`] back into the raw fence body text.
+    pub serialize: MarkdownFenceSerializer,
+}
+
+impl std::fmt::Debug for MarkdownFenceCodec {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MarkdownFenceCodec")
+            .field("language", &self.language)
+            .field("interaction", &self.interaction)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Built-in Markdown presentation for use with a source-backed document.
 ///
-/// Styles ATX headings and inline marks and previews fenced blocks and tables. Rendering
-/// Mermaid diagrams requires installing a Mermaid renderer in the document view.
+/// Uses hidden ghost tags for ATX heading prefixes and inline Markdown marks, while projecting
+/// fenced blocks (code, Mermaid, equations, and custom fence codecs) and tables as interactive
+/// rich blocks by default. Rendering Mermaid diagrams requires installing a Mermaid renderer in
+/// the document view.
 #[derive(Clone, Debug, Default)]
 pub struct MarkdownSourcePresentation {
     pub config: crate::model::codec::MarkdownCodecConfig,
+    /// Interaction mode for projected Markdown tables.
+    pub table_interaction: SourceBlockInteraction,
+    /// Interaction mode for projected fenced code blocks.
+    pub code_block_interaction: SourceBlockInteraction,
+    /// Interaction mode for built-in fenced rich blocks (Mermaid diagrams and math equations).
+    pub fence_interaction: SourceBlockInteraction,
+    /// Extension-registered fenced block codecs matched by info-string language.
+    pub custom_fences: Vec<MarkdownFenceCodec>,
+}
+
+impl MarkdownSourcePresentation {
+    /// Sets how projected Markdown tables behave when clicked or focused.
+    pub fn with_table_interaction(mut self, interaction: SourceBlockInteraction) -> Self {
+        self.table_interaction = interaction;
+        self
+    }
+
+    /// Sets how projected fenced code blocks behave when clicked or focused.
+    pub fn with_code_block_interaction(mut self, interaction: SourceBlockInteraction) -> Self {
+        self.code_block_interaction = interaction;
+        self
+    }
+
+    /// Sets how built-in fenced rich blocks (Mermaid and equations) behave when clicked or focused.
+    pub fn with_fence_interaction(mut self, interaction: SourceBlockInteraction) -> Self {
+        self.fence_interaction = interaction;
+        self
+    }
+
+    /// Registers a custom fenced block codec for third-party [`crate::model::block::BlockSpec`]
+    /// extensions.
+    pub fn with_fence_codec(mut self, codec: MarkdownFenceCodec) -> Self {
+        self.custom_fences.push(codec);
+        self
+    }
 }
 
 impl SourcePresentation for MarkdownSourcePresentation {
@@ -346,7 +478,25 @@ impl SourcePresentation for MarkdownSourcePresentation {
         source: &SourceBuffer,
         _change: Option<&SourceChangeSet>,
     ) -> SourceRichPresentation {
-        crate::model::codec::project_markdown_source(source, self.config)
+        crate::model::codec::project_markdown_source(source, self)
+    }
+
+    fn plan_edit(
+        &mut self,
+        source: &SourceBuffer,
+        selection: Range<usize>,
+        command: &RichCommand,
+    ) -> Option<Vec<SourceEdit>> {
+        crate::model::codec::plan_markdown_source_edit(source, selection, command)
+    }
+
+    fn serialize_block(
+        &mut self,
+        source: &SourceBuffer,
+        lines: Range<usize>,
+        block: &BlockNode,
+    ) -> Option<Vec<SourceEdit>> {
+        crate::model::codec::serialize_markdown_source_block(source, lines, block, self)
     }
 }
 
@@ -410,5 +560,111 @@ mod tests {
             Err(SourceEditError::InvalidRange(_))
         ));
         assert_eq!(source.text().as_bytes(), original.as_bytes());
+    }
+
+    #[test]
+    fn markdown_source_projects_interactive_blocks_and_extension_codecs() {
+        use crate::model::block::{BlockId, BlockKind};
+        use crate::model::extensions::mermaid::{MermaidData, MermaidSpec};
+        use crate::model::inline::InlineContent;
+        use crate::model::style::TextAlign;
+
+        let text = "```rust\r\nlet a = 1;\r\n```\r\n\r\n\
+            | Format | Preview |\r\n| --- | --- |\r\n| Markdown | **Rich** |\r\n\r\n\
+            ```mermaid\r\nflowchart LR\r\nA --> B\r\n```\r\n\r\n\
+            ```callout\r\nhello widget\r\n```";
+        let mut source = SourceBuffer::new(text.into());
+        let mut presentation =
+            MarkdownSourcePresentation::default().with_fence_codec(MarkdownFenceCodec {
+                language: "callout".into(),
+                interaction: SourceBlockInteraction::Interactive,
+                parse: Arc::new(|body| {
+                    Some(BlockNode::new(
+                        BlockId(0),
+                        BlockKind::paragraph(InlineContent::plain(body)),
+                        BlockStyle::default(),
+                    ))
+                }),
+                serialize: Arc::new(|block| {
+                    block
+                        .kind
+                        .inline_content()
+                        .map(|content| content.text.clone())
+                }),
+            });
+
+        let projected = presentation.project_rich(&source, None);
+        assert_eq!(projected.blocks.len(), 4);
+        assert!(
+            projected
+                .blocks
+                .iter()
+                .all(|block| block.interaction == SourceBlockInteraction::Interactive)
+        );
+
+        // Verify table cell byte mapping and inline ghost tags inside cells.
+        let table = &projected.blocks[1];
+        let SourceBlockMapping::Table { cells, .. } = &table.mapping else {
+            panic!("expected table mapping");
+        };
+        assert_eq!(&source.text()[cells[0][0].range.clone()], "Format");
+        assert_eq!(&source.text()[cells[1][1].range.clone()], "**Rich**");
+        assert_eq!(cells[1][1].hidden, vec![0..2, 6..8]);
+
+        // Verify table structural edit via plan_edit preserves CRLF and untouched cells.
+        let cell_offset = cells[1][1].range.start;
+        let edits = presentation
+            .plan_edit(
+                &source,
+                cell_offset..cell_offset,
+                &RichCommand::SetTextAlign(TextAlign::Right),
+            )
+            .expect("align column");
+        source.apply(0, edits).unwrap().unwrap();
+        assert!(source.text().contains("| --- | ---: |\r\n"));
+
+        // Verify Mermaid serialize_block preserves CRLF and fences.
+        let projected = presentation.project_rich(&source, None);
+        let mermaid = &projected.blocks[2];
+        let updated_mermaid = BlockNode::new(
+            BlockId(0),
+            BlockKind::leaf::<MermaidSpec>(MermaidData::new("graph TD\nX --> Y")),
+            BlockStyle::default(),
+        );
+        let edits = presentation
+            .serialize_block(&source, mermaid.lines.clone(), &updated_mermaid)
+            .expect("serialize mermaid");
+        source.apply(1, edits).unwrap().unwrap();
+        assert!(
+            source
+                .text()
+                .contains("```mermaid\r\ngraph TD\r\nX --> Y\r\n```\r\n")
+        );
+
+        // Verify custom extension fence codec round-trips via serialize_block.
+        let projected = presentation.project_rich(&source, None);
+        let custom = &projected.blocks[3];
+        let updated_custom = BlockNode::new(
+            BlockId(0),
+            BlockKind::paragraph(InlineContent::plain("updated widget")),
+            BlockStyle::default(),
+        );
+        let edits = presentation
+            .serialize_block(&source, custom.lines.clone(), &updated_custom)
+            .expect("serialize custom fence");
+        source.apply(2, edits).unwrap().unwrap();
+        assert!(
+            source
+                .text()
+                .ends_with("```callout\r\nupdated widget\r\n```")
+        );
+
+        // Verify interaction mode is configurable per block category.
+        let collapsed = MarkdownSourcePresentation::default()
+            .with_table_interaction(SourceBlockInteraction::CollapseOnFocus);
+        assert_eq!(
+            collapsed.table_interaction,
+            SourceBlockInteraction::CollapseOnFocus
+        );
     }
 }

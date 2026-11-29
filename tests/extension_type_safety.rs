@@ -1481,11 +1481,16 @@ fn verify_markdown_source_projection(cx: &mut App) {
             );
         })
         .expect("click table preview");
-    assert_eq!(
-        view.read(cx).source_selection(),
-        Some(opened.len()..opened.len())
+    assert!(
+        view.read(cx).document().blocks()[6]
+            .kind()
+            .is_builtin_table()
     );
-    assert!(view.read(cx).document().blocks()[6].kind().is_paragraph());
+    assert!(
+        view.read(cx)
+            .source_selection()
+            .is_some_and(|range| range.start >= opened.len())
+    );
     assert_eq!(view.read(cx).document().blocks()[0].id(), heading);
     view.update(cx, |view, cx| {
         assert_eq!(

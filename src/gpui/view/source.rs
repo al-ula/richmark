@@ -2,10 +2,13 @@
 
 use super::*;
 use crate::model::inline::StyleSpan;
+use crate::model::selection::PathSegment;
 use crate::model::source::{
-    SourceBias, SourceBuffer, SourceChangeSet, SourceEdit, SourceEditError,
-    SourceInlinePresentation, SourceLinePresentation, SourcePresentation, SourceRichPresentation,
+    SourceBias, SourceBlockInteraction, SourceBlockMapping, SourceBuffer, SourceChangeSet,
+    SourceEdit, SourceEditError, SourceInlinePresentation, SourceLinePresentation,
+    SourcePresentation, SourceRichPresentation,
 };
+use smallvec::smallvec;
 
 #[derive(Clone, Copy)]
 struct SourceSelection {
@@ -55,6 +58,8 @@ struct HistoryEntry {
 struct SourcePreview {
     lines: Range<usize>,
     block: BlockNode,
+    interaction: SourceBlockInteraction,
+    mapping: SourceBlockMapping,
     projected: bool,
 }
 
@@ -156,6 +161,8 @@ impl SourceView {
                 Some(SourcePreview {
                     lines: entry.lines,
                     block: entry.block,
+                    interaction: entry.interaction,
+                    mapping: entry.mapping,
                     projected: false,
                 })
             })
@@ -273,6 +280,7 @@ impl RichDocumentView {
         provider: Option<Box<dyn SourcePresentation>>,
         cx: &mut Context<Self>,
     ) {
+        let saved_selection = self.current_source_selection();
         self.discard_source_previews();
         let Some(source) = &mut self.source else {
             return;
@@ -281,6 +289,24 @@ impl RichDocumentView {
         source.project(None, &mut self.document);
         let scroll = self.flow.capture_anchor(self.scroll_y);
         self.sync_source_lines();
+        self.refresh_source_previews();
+        if let Some(selection) = saved_selection
+            && let (Some(anchor), Some(focus)) = (
+                self.source_doc_pos(selection.anchor),
+                self.source_doc_pos(selection.focus),
+            )
+        {
+            self.update_selection(
+                Some(DocumentSelection::Text {
+                    anchor,
+                    focus,
+                    affinity: selection.affinity,
+                    goal_x: None,
+                    stored_marks: None,
+                }),
+                cx,
+            );
+        }
         self.refresh_source_reveal();
         self.resync_layout_with_anchor(scroll);
         cx.notify();
@@ -288,17 +314,40 @@ impl RichDocumentView {
 
     /// Switches between projected and raw presentation without creating an undo entry.
     pub fn reveal_source(&mut self, reveal: bool, cx: &mut Context<Self>) {
-        let Some(source) = &mut self.source else {
+        let should_change = self
+            .source
+            .as_ref()
+            .is_some_and(|source| source.reveal_all != reveal);
+        if !should_change {
             return;
-        };
-        if source.reveal_all != reveal {
-            source.reveal_all = reveal;
-            let scroll = self.flow.capture_anchor(self.scroll_y);
-            self.sync_source_lines();
-            self.refresh_source_reveal();
-            self.resync_layout_with_anchor(scroll);
-            cx.notify();
         }
+        let saved_selection = self.current_source_selection();
+        if let Some(source) = &mut self.source {
+            source.reveal_all = reveal;
+        }
+        let scroll = self.flow.capture_anchor(self.scroll_y);
+        self.sync_source_lines();
+        self.refresh_source_previews();
+        if let Some(selection) = saved_selection
+            && let (Some(anchor), Some(focus)) = (
+                self.source_doc_pos(selection.anchor),
+                self.source_doc_pos(selection.focus),
+            )
+        {
+            self.update_selection(
+                Some(DocumentSelection::Text {
+                    anchor,
+                    focus,
+                    affinity: selection.affinity,
+                    goal_x: None,
+                    stored_marks: None,
+                }),
+                cx,
+            );
+        }
+        self.refresh_source_reveal();
+        self.resync_layout_with_anchor(scroll);
+        cx.notify();
     }
 
     /// Whether the view is showing the raw source instead of its projection.
@@ -346,15 +395,138 @@ impl RichDocumentView {
     }
 
     fn source_offset(&self, position: &DocPos) -> Option<usize> {
-        let buffer = self.source_buffer()?;
-        let index = self.document.top_level_index(position.leaf_block_id()?)?;
+        let source = self.source.as_ref()?;
+        let buffer = &source.buffer;
+        if let Some(PathSegment::TableCell { table_id, row, col }) = position.path.first().copied()
+        {
+            let index = self.document.top_level_index(table_id)?;
+            let preview = source
+                .previews
+                .iter()
+                .find(|preview| preview.projected && preview.lines.start == index)?;
+            if let SourceBlockMapping::Table { cells, .. } = &preview.mapping {
+                let cell_map = cells.get(row)?.get(col)?;
+                let offset = cell_map.range.start + position.offset.min(cell_map.range.len());
+                return buffer.text().is_char_boundary(offset).then_some(offset);
+            }
+        }
+        let leaf_id = position.leaf_block_id()?;
+        let index = self.document.top_level_index(leaf_id)?;
+        if let Some(preview) = source
+            .previews
+            .iter()
+            .find(|preview| preview.projected && preview.lines.start == index)
+            && let SourceBlockMapping::CodeBlock {
+                body_lines,
+                closing_line,
+                ..
+            } = &preview.mapping
+        {
+            if body_lines.is_empty() {
+                let offset = closing_line
+                    .and_then(|line| buffer.lines().get(line).map(|range| range.start))
+                    .or_else(|| {
+                        buffer
+                            .lines()
+                            .get(preview.lines.start)
+                            .map(|range| range.end)
+                    })?;
+                return buffer.text().is_char_boundary(offset).then_some(offset);
+            }
+            let mut local_cursor = 0usize;
+            for (line_pos, line_range) in body_lines.iter().enumerate() {
+                let line_len = line_range.len();
+                if position.offset <= local_cursor + line_len {
+                    let offset = line_range.start + (position.offset - local_cursor);
+                    return buffer.text().is_char_boundary(offset).then_some(offset);
+                }
+                local_cursor += line_len + 1;
+                if line_pos + 1 == body_lines.len() {
+                    let offset = line_range.end;
+                    return buffer.text().is_char_boundary(offset).then_some(offset);
+                }
+            }
+        }
         let line = buffer.lines().get(index)?;
         let offset = line.start + position.offset.min(line.len());
         buffer.text().is_char_boundary(offset).then_some(offset)
     }
 
     fn source_doc_pos(&self, offset: usize) -> Option<DocPos> {
-        let (index, local) = self.source_buffer()?.line_position(offset)?;
+        let source = self.source.as_ref()?;
+        let buffer = &source.buffer;
+        if !buffer.text().is_char_boundary(offset) {
+            return None;
+        }
+        for preview in &source.previews {
+            if !preview.projected {
+                continue;
+            }
+            match &preview.mapping {
+                SourceBlockMapping::Table { cells, .. } => {
+                    for (row_index, row_cells) in cells.iter().enumerate() {
+                        for (col_index, cell_map) in row_cells.iter().enumerate() {
+                            if cell_map.range.start <= offset && offset <= cell_map.range.end {
+                                let table_block = self.document.blocks.get(preview.lines.start)?;
+                                let table = table_block.kind.table_block()?;
+                                let para_id = table
+                                    .rows
+                                    .get(row_index)?
+                                    .cells
+                                    .get(col_index)?
+                                    .blocks
+                                    .first()?
+                                    .id;
+                                return Some(DocPos {
+                                    path: smallvec![
+                                        PathSegment::TableCell {
+                                            table_id: table_block.id,
+                                            row: row_index,
+                                            col: col_index,
+                                        },
+                                        PathSegment::Block(para_id),
+                                    ],
+                                    offset: offset - cell_map.range.start,
+                                });
+                            }
+                        }
+                    }
+                }
+                SourceBlockMapping::CodeBlock {
+                    body_lines,
+                    closing_line,
+                    ..
+                } => {
+                    let block_id = self.document.blocks.get(preview.lines.start)?.id;
+                    if body_lines.is_empty() {
+                        let empty_offset = closing_line
+                            .and_then(|line| buffer.lines().get(line).map(|range| range.start))
+                            .or_else(|| {
+                                buffer
+                                    .lines()
+                                    .get(preview.lines.start)
+                                    .map(|range| range.end)
+                            });
+                        if empty_offset == Some(offset) {
+                            return Some(DocPos::top_level(block_id, 0));
+                        }
+                    } else {
+                        let mut local_cursor = 0usize;
+                        for line_range in body_lines {
+                            if line_range.start <= offset && offset <= line_range.end {
+                                return Some(DocPos::top_level(
+                                    block_id,
+                                    local_cursor + (offset - line_range.start),
+                                ));
+                            }
+                            local_cursor += line_range.len() + 1;
+                        }
+                    }
+                }
+                SourceBlockMapping::Opaque => {}
+            }
+        }
+        let (index, local) = buffer.line_position(offset)?;
         Some(DocPos::top_level(
             self.document.blocks.get(index)?.id,
             local,
@@ -362,9 +534,30 @@ impl RichDocumentView {
     }
 
     pub(super) fn source_line_text(&self, pos: &DocPos) -> Option<&str> {
-        let source = self.source_buffer()?;
-        let index = self.document.top_level_index(pos.leaf_block_id()?)?;
-        source.text().get(source.lines().get(index)?.clone())
+        let leaf_id = pos.leaf_block_id()?;
+        if let Some(index) = self.document.top_level_index(leaf_id) {
+            if self.source.as_ref().is_some_and(|source| {
+                source
+                    .previews
+                    .iter()
+                    .any(|preview| preview.projected && preview.lines.start == index)
+            }) {
+                return self
+                    .document
+                    .blocks
+                    .get(index)?
+                    .kind
+                    .inline_content()
+                    .map(|content| content.text.as_str());
+            }
+            let source = self.source_buffer()?;
+            return source.text().get(source.lines().get(index)?.clone());
+        }
+        self.document
+            .find_block(leaf_id)?
+            .kind
+            .inline_content()
+            .map(|content| content.text.as_str())
     }
 
     pub(super) fn map_source_canvas_hit(
@@ -385,10 +578,14 @@ impl RichDocumentView {
         else {
             return hit;
         };
-        let search = source
+        let Ok(preview_index) = source
             .previews
-            .binary_search_by_key(&index, |preview| preview.lines.start);
-        if !search.is_ok_and(|index| source.previews[index].projected) {
+            .binary_search_by_key(&index, |preview| preview.lines.start)
+        else {
+            return hit;
+        };
+        let preview = &source.previews[preview_index];
+        if !preview.projected || preview.interaction == SourceBlockInteraction::Interactive {
             return hit;
         }
         if hit
@@ -559,6 +756,84 @@ impl RichDocumentView {
         changes
     }
 
+    fn sync_table_preview_hidden_ranges(&mut self) {
+        let Some(source) = &self.source else {
+            return;
+        };
+        let mut updates: Vec<(BlockId, Vec<Range<usize>>)> = Vec::new();
+        for preview in &source.previews {
+            if !preview.projected {
+                continue;
+            }
+            let SourceBlockMapping::Table { cells, .. } = &preview.mapping else {
+                continue;
+            };
+            let Some(table) = self
+                .document
+                .blocks
+                .get(preview.lines.start)
+                .and_then(|block| block.kind.table_block())
+            else {
+                continue;
+            };
+            for (row_index, row) in table.rows.iter().enumerate() {
+                for (col_index, cell) in row.cells.iter().enumerate() {
+                    let Some(para) = cell.blocks.first() else {
+                        continue;
+                    };
+                    let hidden = if source.reveal_all || source.revealed_by_focus == Some(para.id) {
+                        Vec::new()
+                    } else {
+                        cells
+                            .get(row_index)
+                            .and_then(|row_cells| row_cells.get(col_index))
+                            .map(|cell_map| cell_map.hidden.clone())
+                            .unwrap_or_default()
+                    };
+                    updates.push((para.id, hidden));
+                }
+            }
+        }
+        for (block_id, ranges) in updates {
+            self.flow
+                .set_source_hidden_ranges(&self.document, block_id, &ranges);
+        }
+    }
+
+    fn lookup_source_hidden_ranges(&self, block_id: BlockId) -> Option<(usize, &[Range<usize>])> {
+        let source = self.source.as_ref()?;
+        if let Some(index) = self.document.top_level_index(block_id) {
+            let line_len = source.buffer.lines().get(index)?.len();
+            let hidden = source.line_presentation(index)?.hidden.as_slice();
+            return Some((line_len, hidden));
+        }
+        for preview in &source.previews {
+            if !preview.projected {
+                continue;
+            }
+            let SourceBlockMapping::Table { cells, .. } = &preview.mapping else {
+                continue;
+            };
+            let Some(table) = self
+                .document
+                .blocks
+                .get(preview.lines.start)
+                .and_then(|block| block.kind.table_block())
+            else {
+                continue;
+            };
+            for (row_index, row) in table.rows.iter().enumerate() {
+                for (col_index, cell) in row.cells.iter().enumerate() {
+                    if cell.blocks.first().is_some_and(|para| para.id == block_id) {
+                        let cell_map = cells.get(row_index)?.get(col_index)?;
+                        return Some((cell_map.range.len(), cell_map.hidden.as_slice()));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     fn refresh_source_previews(&mut self) {
         let Some(source) = &mut self.source else {
             return;
@@ -568,7 +843,7 @@ impl RichDocumentView {
         }
         let selection = match &self.selection {
             Some(DocumentSelection::Text { anchor, focus, .. }) => {
-                anchor.leaf_block_id().zip(focus.leaf_block_id())
+                anchor.top_level_block_id().zip(focus.top_level_block_id())
             }
             _ => None,
         };
@@ -586,9 +861,15 @@ impl RichDocumentView {
         let mut changed = false;
         for preview in &mut source.previews {
             let project = !source.reveal_all
-                && !selected_lines.as_ref().is_some_and(|selection| {
-                    selection.start < preview.lines.end && preview.lines.start < selection.end
-                });
+                && match preview.interaction {
+                    SourceBlockInteraction::Interactive => true,
+                    SourceBlockInteraction::CollapseOnFocus => {
+                        !selected_lines.as_ref().is_some_and(|selection| {
+                            selection.start < preview.lines.end
+                                && preview.lines.start < selection.end
+                        })
+                    }
+                };
             let block = &mut self.document.blocks[preview.lines.start];
             if project != preview.projected {
                 swap_preview(block, preview);
@@ -600,6 +881,7 @@ impl RichDocumentView {
             }
         }
         self.flow.set_source_hidden_blocks(covered);
+        self.sync_table_preview_hidden_ranges();
         if changed {
             let scroll = self.flow.capture_anchor(self.scroll_y);
             self.resync_layout_with_anchor(scroll);
@@ -608,11 +890,8 @@ impl RichDocumentView {
 
     pub(crate) fn refresh_source_reveal(&mut self) {
         self.refresh_source_previews();
-        let Some(source) = &mut self.source else {
-            return;
-        };
         let focus = match &self.selection {
-            Some(DocumentSelection::Text { focus, .. }) => Some(focus),
+            Some(DocumentSelection::Text { focus, .. }) => Some(focus.clone()),
             _ => None,
         };
         let next = self
@@ -620,13 +899,10 @@ impl RichDocumentView {
             .as_ref()
             .map(|preedit| preedit.block_id)
             .or_else(|| {
-                let focus = focus?;
+                let focus = focus.as_ref()?;
                 let id = focus.leaf_block_id()?;
-                let index = self.document.top_level_index(id)?;
-                let line_len = source.buffer.lines().get(index)?.len();
-                source
-                    .line_presentation(index)?
-                    .hidden
+                let (line_len, hidden) = self.lookup_source_hidden_ranges(id)?;
+                hidden
                     .iter()
                     .any(|range| {
                         if range.end == line_len && range.start != 0 {
@@ -637,18 +913,25 @@ impl RichDocumentView {
                     })
                     .then_some(id)
             });
-        let previous = std::mem::replace(&mut source.revealed_by_focus, next);
-        if previous == next || source.reveal_all {
+        let (previous, reveal_all) = {
+            let Some(source) = &mut self.source else {
+                return;
+            };
+            (
+                std::mem::replace(&mut source.revealed_by_focus, next),
+                source.reveal_all,
+            )
+        };
+        if previous == next || reveal_all {
             return;
         }
-        if let Some(previous) = previous
-            && let Some(index) = self.document.top_level_index(previous)
-        {
-            let ranges = source
-                .line_presentation(index)
-                .map_or(&[][..], |entry| entry.hidden.as_slice());
+        if let Some(previous) = previous {
+            let ranges = self
+                .lookup_source_hidden_ranges(previous)
+                .map(|(_, ranges)| ranges.to_vec())
+                .unwrap_or_default();
             self.flow
-                .set_source_hidden_ranges(&self.document, previous, ranges);
+                .set_source_hidden_ranges(&self.document, previous, &ranges);
         }
         if let Some(next) = next {
             self.flow
@@ -669,6 +952,7 @@ impl RichDocumentView {
             source.project(Some(&change), &mut self.document);
         }
         let changes = self.sync_source_lines();
+        self.refresh_source_previews();
         let selection = selection.and_then(|selection| {
             Some(DocumentSelection::Text {
                 anchor: self.source_doc_pos(selection.anchor)?,
@@ -893,6 +1177,155 @@ impl RichDocumentView {
         }
     }
 
+    fn active_source_table_cell(&self) -> Option<(BlockId, usize, usize, Range<usize>)> {
+        let source = self.source.as_ref()?;
+        let DocumentSelection::Text { focus, .. } = self.selection.as_ref()? else {
+            return None;
+        };
+        let PathSegment::TableCell { table_id, row, col } = *focus.path.first()? else {
+            return None;
+        };
+        let index = self.document.top_level_index(table_id)?;
+        let preview = source
+            .previews
+            .iter()
+            .find(|preview| preview.projected && preview.lines.start == index)?;
+        let SourceBlockMapping::Table { cells, .. } = &preview.mapping else {
+            return None;
+        };
+        let range = cells.get(row)?.get(col)?.range.clone();
+        Some((table_id, row, col, range))
+    }
+
+    fn active_empty_code_block_line_break(&self) -> Option<String> {
+        let source = self.source.as_ref()?;
+        let DocumentSelection::Text { focus, .. } = self.selection.as_ref()? else {
+            return None;
+        };
+        let leaf_id = focus.leaf_block_id()?;
+        let index = self.document.top_level_index(leaf_id)?;
+        let preview = source
+            .previews
+            .iter()
+            .find(|preview| preview.projected && preview.lines.start == index)?;
+        let SourceBlockMapping::CodeBlock {
+            body_lines,
+            closing_line: Some(_),
+            ..
+        } = &preview.mapping
+        else {
+            return None;
+        };
+        if !body_lines.is_empty() {
+            return None;
+        }
+        Some(source.buffer.line_break_at(preview.lines.start).to_owned())
+    }
+
+    fn active_source_code_block_bounds(&self) -> Option<Range<usize>> {
+        let source = self.source.as_ref()?;
+        let DocumentSelection::Text { focus, .. } = self.selection.as_ref()? else {
+            return None;
+        };
+        let leaf_id = focus.leaf_block_id()?;
+        let index = self.document.top_level_index(leaf_id)?;
+        let preview = source
+            .previews
+            .iter()
+            .find(|preview| preview.projected && preview.lines.start == index)?;
+        let SourceBlockMapping::CodeBlock { body_lines, .. } = &preview.mapping else {
+            return None;
+        };
+        let first = body_lines.first()?;
+        let last = body_lines.last()?;
+        Some(first.start..last.end)
+    }
+
+    fn sanitize_table_cell_text(text: &str) -> String {
+        let normalized = text.replace("\r\n", "<br>").replace(['\n', '\r'], "<br>");
+        let mut output = String::with_capacity(normalized.len());
+        let mut escaped = false;
+        for ch in normalized.chars() {
+            if escaped {
+                output.push(ch);
+                escaped = false;
+            } else if ch == '\\' {
+                output.push(ch);
+                escaped = true;
+            } else if ch == '|' {
+                output.push_str("\\|");
+            } else {
+                output.push(ch);
+            }
+        }
+        output
+    }
+
+    fn execute_source_extension_edit(
+        &mut self,
+        revision: u64,
+        invocation: &ExtensionInvocation,
+        cx: &mut Context<Self>,
+    ) -> CommandOutcome {
+        let CommandExecutionResult::Edit {
+            transaction: Some(transaction),
+            ..
+        } = self.extensions.execute_extension_command(
+            invocation,
+            &self.document,
+            self.selection.as_ref(),
+        )
+        else {
+            return CommandOutcome::NoOp;
+        };
+        if transaction.steps.is_empty() {
+            return CommandOutcome::NoOp;
+        }
+        let mut simulated = self.document.clone();
+        let applied = simulated.apply(*transaction);
+        if !applied.change_set.document_changed() {
+            return CommandOutcome::NoOp;
+        }
+        let edits = {
+            let Some(source) = &mut self.source else {
+                return CommandOutcome::NoOp;
+            };
+            let Some(provider) = source.provider.as_mut() else {
+                return CommandOutcome::RejectedByPolicy;
+            };
+            let mut collected = Vec::new();
+            for preview in &source.previews {
+                if !preview.projected {
+                    continue;
+                }
+                let Some(before) = self.document.blocks.get(preview.lines.start) else {
+                    continue;
+                };
+                let Some(after) = simulated.blocks.get(preview.lines.start) else {
+                    continue;
+                };
+                if before.version != after.version
+                    && let Some(block_edits) =
+                        provider.serialize_block(&source.buffer, preview.lines.clone(), after)
+                {
+                    collected.extend(block_edits);
+                }
+            }
+            collected
+        };
+        if edits.is_empty() {
+            return CommandOutcome::RejectedByPolicy;
+        }
+        match self.apply_source_edits(revision, edits, cx) {
+            Ok(true) => CommandOutcome::Executed,
+            Ok(false) => CommandOutcome::NoOp,
+            Err(error) => {
+                eprintln!("gpui-rich source extension serialize: {error}");
+                CommandOutcome::NoOp
+            }
+        }
+    }
+
     pub(super) fn execute_source_command(
         &mut self,
         command: &RichCommand,
@@ -902,6 +1335,14 @@ impl RichDocumentView {
         let selection = self.current_source_selection();
         let revision = source.revision();
         let selection_range = || selection.map(SourceSelection::range).unwrap_or(0..0);
+        let in_table_cell = self.active_source_table_cell();
+        let in_code_block = self.active_source_code_block_bounds();
+        let has_collapse_previews = self.source.as_ref().is_some_and(|source| {
+            source
+                .previews
+                .iter()
+                .any(|preview| preview.interaction == SourceBlockInteraction::CollapseOnFocus)
+        });
         let outcome = match command {
             RichCommand::SelectAll => {
                 let anchor = self.source_doc_pos(0)?;
@@ -926,17 +1367,40 @@ impl RichDocumentView {
                 direction,
                 unit,
                 extend_selection,
-            } if self
-                .source
-                .as_ref()
-                .is_some_and(|source| !source.previews.is_empty()) =>
-            {
+            } if has_collapse_previews => {
                 self.move_source_caret(*direction, *unit, *extend_selection, cx)
             }
             RichCommand::Undo => self.source_history(false, cx),
             RichCommand::Redo => self.source_history(true, cx),
             RichCommand::InsertText(text) | RichCommand::PasteText(text) => {
-                self.source_replace(revision, selection_range(), text.clone(), cx)
+                if let Some(line_break) = self.active_empty_code_block_line_break() {
+                    let range = selection_range();
+                    let caret = range.start + text.len();
+                    let edit_text = format!("{text}{line_break}");
+                    match self.edit_source(
+                        revision,
+                        vec![SourceEdit {
+                            range,
+                            text: edit_text,
+                        }],
+                        Some(caret),
+                        cx,
+                    ) {
+                        Ok(true) => CommandOutcome::Executed,
+                        Ok(false) => CommandOutcome::NoOp,
+                        Err(error) => {
+                            eprintln!("gpui-rich source edit: {error}");
+                            CommandOutcome::NoOp
+                        }
+                    }
+                } else {
+                    let inserted = if in_table_cell.is_some() {
+                        Self::sanitize_table_cell_text(text)
+                    } else {
+                        text.clone()
+                    };
+                    self.source_replace(revision, selection_range(), inserted, cx)
+                }
             }
             RichCommand::ReplaceText { range, text } => {
                 let Some(start) = self.source_offset(&range.start) else {
@@ -945,12 +1409,22 @@ impl RichDocumentView {
                 let Some(end) = self.source_offset(&range.end) else {
                     return Some(CommandOutcome::NoOp);
                 };
-                self.source_replace(revision, start.min(end)..start.max(end), text.clone(), cx)
+                let inserted = if in_table_cell.is_some() {
+                    Self::sanitize_table_cell_text(text)
+                } else {
+                    text.clone()
+                };
+                self.source_replace(revision, start.min(end)..start.max(end), inserted, cx)
             }
             RichCommand::PasteHtml { html, plain_text } => {
-                let text = plain_text
+                let raw = plain_text
                     .clone()
                     .unwrap_or_else(|| ClipboardFragment::from_html(html).to_plain_text());
+                let text = if in_table_cell.is_some() {
+                    Self::sanitize_table_cell_text(&raw)
+                } else {
+                    raw
+                };
                 self.source_replace(revision, selection_range(), text, cx)
             }
             RichCommand::PasteFragment {
@@ -958,10 +1432,52 @@ impl RichDocumentView {
                 plain_text,
                 ..
             } => {
-                let text = plain_text
+                let raw = plain_text
                     .clone()
                     .unwrap_or_else(|| fragment.to_plain_text());
+                let text = if in_table_cell.is_some() {
+                    Self::sanitize_table_cell_text(&raw)
+                } else {
+                    raw
+                };
                 self.source_replace(revision, selection_range(), text, cx)
+            }
+            RichCommand::InsertSoftBreak if in_table_cell.is_some() => {
+                self.source_replace(revision, selection_range(), "<br>".into(), cx)
+            }
+            RichCommand::SplitBlock if in_table_cell.is_some() => {
+                let Some((table_id, row, col, _)) = in_table_cell else {
+                    return Some(CommandOutcome::NoOp);
+                };
+                let next_pos = self
+                    .document
+                    .find_block(table_id)
+                    .and_then(|block| block.kind.table_block())
+                    .and_then(|table| {
+                        let next_row = table.rows.get(row + 1)?;
+                        let cell = next_row.cells.get(col)?;
+                        let para = cell.blocks.first()?;
+                        Some(DocPos {
+                            path: smallvec![
+                                PathSegment::TableCell {
+                                    table_id,
+                                    row: row + 1,
+                                    col,
+                                },
+                                PathSegment::Block(para.id),
+                            ],
+                            offset: 0,
+                        })
+                    });
+                if let Some(pos) = next_pos {
+                    let next_selection = DocumentSelection::caret(pos, Affinity::Downstream);
+                    self.update_selection(Some(next_selection), cx);
+                    self.reset_caret_blink(cx);
+                    self.ensure_caret_visible();
+                    CommandOutcome::Executed
+                } else {
+                    CommandOutcome::NoOp
+                }
             }
             RichCommand::SplitBlock | RichCommand::InsertSoftBreak => {
                 let range = selection_range();
@@ -984,7 +1500,7 @@ impl RichDocumentView {
                         previous_word_boundary,
                     };
                     let backward = matches!(direction, MoveDirection::Backward | MoveDirection::Up);
-                    let boundary = match (unit, backward) {
+                    let mut boundary = match (unit, backward) {
                         (MoveUnit::Word, true) => previous_word_boundary(text, offset),
                         (MoveUnit::Word, false) => next_word_boundary(text, offset),
                         (MoveUnit::LineBoundary, _) => self
@@ -1003,12 +1519,40 @@ impl RichDocumentView {
                         (_, true) => previous_grapheme_boundary(text, offset),
                         (_, false) => next_grapheme_boundary(text, offset),
                     };
+                    if let Some((_, _, _, cell_bounds)) = &in_table_cell {
+                        boundary = boundary.clamp(cell_bounds.start, cell_bounds.end);
+                    } else if let Some(code_bounds) = &in_code_block {
+                        boundary = boundary.clamp(code_bounds.start, code_bounds.end);
+                    }
                     range = boundary.min(offset)..boundary.max(offset);
                 }
                 self.source_replace(revision, range, String::new(), cx)
             }
-            RichCommand::Indent => {
+            RichCommand::Indent if in_table_cell.is_none() => {
                 self.source_replace(revision, selection_range(), "\t".into(), cx)
+            }
+            RichCommand::Indent | RichCommand::Outdent if in_table_cell.is_some() => {
+                return None;
+            }
+            RichCommand::Extension(invocation) if command.is_document_mutation() => {
+                let planned = {
+                    let source = self.source.as_mut()?;
+                    source.provider.as_mut().and_then(|provider| {
+                        provider.plan_edit(&source.buffer, selection_range(), command)
+                    })
+                };
+                if let Some(edits) = planned {
+                    match self.apply_source_edits(revision, edits, cx) {
+                        Ok(true) => CommandOutcome::Executed,
+                        Ok(false) => CommandOutcome::NoOp,
+                        Err(error) => {
+                            eprintln!("gpui-rich source extension edit: {error}");
+                            CommandOutcome::NoOp
+                        }
+                    }
+                } else {
+                    self.execute_source_extension_edit(revision, invocation, cx)
+                }
             }
             command if command.is_document_mutation() => {
                 let source = self.source.as_mut()?;

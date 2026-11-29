@@ -31,6 +31,7 @@ use crate::model::block::{
     TableBorderStyle, TableCell, TableRow, block_kinds,
 };
 use crate::model::clipboard::ClipboardFragment;
+use crate::model::command::RichCommand;
 use crate::model::extensions::equation::{
     EQUATION_BLOCK_KIND, EquationBlockData, EquationBlockSpec, INLINE_EQUATION_KIND,
     InlineEquationData, InlineEquationSpec,
@@ -42,8 +43,9 @@ use crate::model::inline::{
 };
 use crate::model::payload::CustomPayload;
 use crate::model::source::{
-    SourceBlockPresentation, SourceBuffer, SourceInlinePresentation, SourceLinePresentation,
-    SourceRichPresentation,
+    MarkdownSourcePresentation, SourceBlockMapping, SourceBlockPresentation, SourceBuffer,
+    SourceEdit, SourceInlinePresentation, SourceLinePresentation, SourceRichPresentation,
+    SourceTableCellMap,
 };
 use crate::model::style::{
     BaselineShift, BlockStyle, FontWeight, InlineStyle, StyleId, TextAlign, UnderlineKind,
@@ -1390,8 +1392,9 @@ fn parse_markdown_blocks(
 
 pub(crate) fn project_markdown_source(
     source: &SourceBuffer,
-    config: MarkdownCodecConfig,
+    presentation: &MarkdownSourcePresentation,
 ) -> SourceRichPresentation {
+    let config = presentation.config;
     let lines: Vec<_> = source
         .lines()
         .iter()
@@ -1403,18 +1406,23 @@ pub(crate) fn project_markdown_source(
     while let Some(&text) = lines.get(line) {
         let trimmed = text.trim();
         let heading = parse_atx_heading(trimmed);
-        if let Some((block, len)) = parse_markdown_fence(&lines[line..], config, &mut document)
-            .or_else(|| {
-                (heading.is_none() && !trimmed.starts_with('>'))
-                    .then(|| parse_markdown_table(&lines[line..], config, &mut document))
-                    .flatten()
-            })
-        {
-            projection.blocks.push(SourceBlockPresentation {
-                lines: line..line + len,
-                block,
-            });
-            line += len;
+        if let Some(block_presentation) = parse_source_markdown_fence(
+            source,
+            &lines,
+            line,
+            presentation,
+            &mut document,
+        )
+        .or_else(|| {
+            (heading.is_none() && !trimmed.starts_with('>'))
+                .then(|| {
+                    parse_source_markdown_table(source, &lines, line, presentation, &mut document)
+                })
+                .flatten()
+        }) {
+            let next_line = block_presentation.lines.end;
+            projection.blocks.push(block_presentation);
+            line = next_line;
             continue;
         }
         let mut entry = SourceLinePresentation {
@@ -1462,6 +1470,23 @@ pub(crate) fn project_markdown_source(
         line += 1;
     }
     projection
+}
+
+fn code_fence_language_range(line_text: &str, line_start: usize, fence_len: usize) -> Range<usize> {
+    let leading_ws = line_text.len() - line_text.trim_start().len();
+    let after_fence = leading_ws + fence_len;
+    let rest = line_text.get(after_fence..).unwrap_or("");
+    let ws_before_lang = rest.len() - rest.trim_start().len();
+    let lang_start_local = after_fence + ws_before_lang;
+    let lang_rest = line_text.get(lang_start_local..).unwrap_or("");
+    let lang_len = lang_rest.split_whitespace().next().map_or(0, str::len);
+    if lang_len == 0 {
+        let insertion = line_start + after_fence;
+        insertion..insertion
+    } else {
+        let start = line_start + lang_start_local;
+        start..start + lang_len
+    }
 }
 
 fn parse_markdown_fence(
@@ -1549,6 +1574,644 @@ fn parse_markdown_table(
         BlockStyle::default(),
     );
     Some((block, len))
+}
+
+fn parse_source_markdown_fence(
+    source: &SourceBuffer,
+    all_lines: &[&str],
+    line_index: usize,
+    presentation: &MarkdownSourcePresentation,
+    document: &mut Document,
+) -> Option<SourceBlockPresentation> {
+    let config = presentation.config;
+    let lines = all_lines.get(line_index..)?;
+    let opening_line = *lines.first()?;
+    let (fence_char, fence_len, language) = parse_code_fence_open(opening_line.trim())?;
+    let body = lines.get(1..).unwrap_or(&[]);
+    let close = body
+        .iter()
+        .position(|line| is_code_fence_close(line.trim(), fence_char, fence_len));
+    let body_line_count = close.unwrap_or(body.len());
+    let len = close.map_or(lines.len(), |end| end + 2);
+    let text = body.get(..body_line_count).unwrap_or(&[]).join("\n");
+
+    if let Some(language_name) = language.as_deref() {
+        for codec in &presentation.custom_fences {
+            if codec.language.eq_ignore_ascii_case(language_name)
+                && let Some(mut block) = (codec.parse)(&text)
+            {
+                block.id = document.alloc_block_id();
+                return Some(SourceBlockPresentation {
+                    lines: line_index..line_index + len,
+                    block,
+                    interaction: codec.interaction,
+                    mapping: SourceBlockMapping::Opaque,
+                });
+            }
+        }
+    }
+
+    match language.as_deref() {
+        Some(language_name)
+            if config.mermaid_fences && language_name.eq_ignore_ascii_case("mermaid") =>
+        {
+            let block = BlockNode::new(
+                document.alloc_block_id(),
+                BlockKind::leaf::<MermaidSpec>(MermaidData::new(text)),
+                BlockStyle {
+                    space_before_pt: Some(6.0),
+                    space_after_pt: Some(10.0),
+                    ..BlockStyle::default()
+                },
+            );
+            Some(SourceBlockPresentation {
+                lines: line_index..line_index + len,
+                block,
+                interaction: presentation.fence_interaction,
+                mapping: SourceBlockMapping::Opaque,
+            })
+        }
+        Some(language_name)
+            if config.math_expressions && language_name.eq_ignore_ascii_case("math") =>
+        {
+            let block = BlockNode::new(
+                document.alloc_block_id(),
+                BlockKind::leaf::<EquationBlockSpec>(EquationBlockData::new(text)),
+                BlockStyle {
+                    space_before_pt: Some(8.0),
+                    space_after_pt: Some(10.0),
+                    ..BlockStyle::default()
+                },
+            );
+            Some(SourceBlockPresentation {
+                lines: line_index..line_index + len,
+                block,
+                interaction: presentation.fence_interaction,
+                mapping: SourceBlockMapping::Opaque,
+            })
+        }
+        _ => {
+            let open_range = source.lines().get(line_index)?;
+            let language_range =
+                code_fence_language_range(opening_line, open_range.start, fence_len);
+            let body_lines = source
+                .lines()
+                .get(line_index + 1..line_index + 1 + body_line_count)
+                .unwrap_or(&[])
+                .to_vec();
+            let closing_line = close.map(|end| line_index + 1 + end);
+            let block = BlockNode::new(
+                document.alloc_block_id(),
+                BlockKind::code_block(language, InlineContent::plain(text)),
+                BlockStyle::named(StyleId::CODE_BLOCK),
+            );
+            Some(SourceBlockPresentation {
+                lines: line_index..line_index + len,
+                block,
+                interaction: presentation.code_block_interaction,
+                mapping: SourceBlockMapping::CodeBlock {
+                    language: language_range,
+                    body_lines,
+                    closing_line,
+                },
+            })
+        }
+    }
+}
+
+fn source_inline_from_spans(text: &str, spans: &[StyleSpan]) -> InlineContent {
+    let mut content = InlineContent::empty();
+    let mut end = 0;
+    for span in spans {
+        if span.range.start >= end && span.range.end <= text.len() {
+            content.push_text(&text[end..span.range.start], InlineStyle::default());
+            content.push_text(&text[span.range.clone()], span.style.clone());
+            end = span.range.end;
+        }
+    }
+    content.push_text(&text[end..], InlineStyle::default());
+    content
+}
+
+fn split_table_row_ranges(line: &str, line_start: usize) -> Vec<Range<usize>> {
+    let trim_start = line.len() - line.trim_start().len();
+    let trim_end = line.trim_end().len();
+    if trim_start >= trim_end {
+        return Vec::new();
+    }
+    let trimmed = &line[trim_start..trim_end];
+    let inner_start_rel = if trimmed.starts_with('|') { 1 } else { 0 };
+    let inner_end_rel = if trimmed.len() > inner_start_rel && trimmed.ends_with('|') {
+        let mut backslashes = 0usize;
+        for byte in trimmed[..trimmed.len() - 1].bytes().rev() {
+            if byte == b'\\' {
+                backslashes += 1;
+            } else {
+                break;
+            }
+        }
+        if backslashes.is_multiple_of(2) {
+            trimmed.len() - 1
+        } else {
+            trimmed.len()
+        }
+    } else {
+        trimmed.len()
+    };
+    let inner = &trimmed[inner_start_rel..inner_end_rel];
+    let base = line_start + trim_start + inner_start_rel;
+    let mut ranges = Vec::new();
+    let mut seg_start = 0usize;
+    let mut escaped = false;
+    let push_cell_range = |ranges: &mut Vec<Range<usize>>, start: usize, end: usize| {
+        let segment = &inner[start..end];
+        let mut cell_start = start;
+        let mut cell_end = end;
+        if segment.starts_with(' ') && cell_start < cell_end {
+            cell_start += 1;
+        }
+        if inner[cell_start..cell_end].ends_with(' ') && cell_start < cell_end {
+            cell_end -= 1;
+        }
+        ranges.push(base + cell_start..base + cell_end);
+    };
+    for (byte_offset, ch) in inner.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '|' {
+            push_cell_range(&mut ranges, seg_start, byte_offset);
+            seg_start = byte_offset + 1;
+        }
+    }
+    push_cell_range(&mut ranges, seg_start, inner.len());
+    ranges
+}
+
+fn build_source_table_row(
+    source: &SourceBuffer,
+    line_index: usize,
+    alignments: &[TextAlign],
+    col_count: usize,
+    is_header: bool,
+    config: MarkdownCodecConfig,
+    document: &mut Document,
+) -> (TableRow, Vec<SourceTableCellMap>) {
+    let line_range = source.lines().get(line_index).cloned().unwrap_or(0..0);
+    let line_text = source.text().get(line_range.clone()).unwrap_or("");
+    let raw_ranges = split_table_row_ranges(line_text, line_range.start);
+    let fallback_offset = raw_ranges.last().map_or(line_range.end, |range| range.end);
+    let mut cells = Vec::with_capacity(col_count);
+    let mut cell_maps = Vec::with_capacity(col_count);
+    for col in 0..col_count {
+        let range = raw_ranges
+            .get(col)
+            .cloned()
+            .unwrap_or(fallback_offset..fallback_offset);
+        let cell_text = source.text().get(range.clone()).unwrap_or("");
+        let mut hidden = Vec::new();
+        let mut spans = Vec::new();
+        parse_markdown_inline_into(
+            cell_text,
+            0,
+            &InlineStyle::default(),
+            config,
+            &mut SourceMarkdownInline {
+                hidden: &mut hidden,
+                spans: &mut spans,
+            },
+        );
+        let content = source_inline_from_spans(cell_text, &spans);
+        let align = alignments.get(col).copied().unwrap_or(TextAlign::Left);
+        let cell_id = document.alloc_block_id();
+        let para_id = document.alloc_block_id();
+        cells.push(TableCell::simple(
+            cell_id,
+            vec![BlockNode::new(
+                para_id,
+                BlockKind::paragraph(content),
+                BlockStyle::default().with_align(align),
+            )],
+        ));
+        cell_maps.push(SourceTableCellMap { range, hidden });
+    }
+    (TableRow { is_header, cells }, cell_maps)
+}
+
+fn parse_source_markdown_table(
+    source: &SourceBuffer,
+    all_lines: &[&str],
+    line_index: usize,
+    presentation: &MarkdownSourcePresentation,
+    document: &mut Document,
+) -> Option<SourceBlockPresentation> {
+    let config = presentation.config;
+    let lines = all_lines.get(line_index..)?;
+    let header = lines.first()?.trim();
+    if !looks_like_table_row(header) {
+        return None;
+    }
+    let alignments = parse_table_separator(lines.get(1)?.trim())?;
+    let header_cells = split_table_row(header);
+    let col_count = header_cells.len().max(alignments.len()).max(1);
+    let mut rows = Vec::new();
+    let mut row_lines = Vec::new();
+    let mut cell_maps = Vec::new();
+
+    let (header_row, header_map) = build_source_table_row(
+        source,
+        line_index,
+        &alignments,
+        col_count,
+        true,
+        config,
+        document,
+    );
+    rows.push(header_row);
+    row_lines.push(line_index);
+    cell_maps.push(header_map);
+
+    for (offset, row_text) in lines
+        .get(2..)
+        .unwrap_or(&[])
+        .iter()
+        .enumerate()
+        .take_while(|(_, line)| looks_like_table_row(line.trim()))
+    {
+        let _ = row_text;
+        let abs_line = line_index + 2 + offset;
+        let (body_row, body_map) = build_source_table_row(
+            source,
+            abs_line,
+            &alignments,
+            col_count,
+            false,
+            config,
+            document,
+        );
+        rows.push(body_row);
+        row_lines.push(abs_line);
+        cell_maps.push(body_map);
+    }
+
+    let len = rows.len() + 1;
+    let block = BlockNode::new(
+        document.alloc_block_id(),
+        BlockKind::table(TableBlock {
+            columns: vec![ColumnSpec::Auto; col_count],
+            rows,
+            column_kinds: Default::default(),
+            border_style: TableBorderStyle::default(),
+        }),
+        BlockStyle::default(),
+    );
+    Some(SourceBlockPresentation {
+        lines: line_index..line_index + len,
+        block,
+        interaction: presentation.table_interaction,
+        mapping: SourceBlockMapping::Table {
+            row_lines,
+            separator_line: line_index + 1,
+            cells: cell_maps,
+        },
+    })
+}
+
+fn replace_fence_body_edits(
+    source: &SourceBuffer,
+    lines: Range<usize>,
+    new_body: &str,
+) -> Option<Vec<SourceEdit>> {
+    let open_range = source.lines().get(lines.start)?;
+    let open_text = source.text().get(open_range.clone())?;
+    let (fence_char, fence_len, _) = parse_code_fence_open(open_text.trim())?;
+    let line_break = source.line_break_at(lines.start);
+    let normalized = new_body.replace("\r\n", "\n").replace('\n', line_break);
+    let has_closing = lines.end > lines.start + 1
+        && source
+            .lines()
+            .get(lines.end - 1)
+            .and_then(|range| source.text().get(range.clone()))
+            .is_some_and(|line| is_code_fence_close(line.trim(), fence_char, fence_len));
+    if has_closing {
+        let close_line = lines.end - 1;
+        let body_start = source.lines().get(lines.start + 1)?.start;
+        let body_end = source.lines().get(close_line)?.start;
+        let replacement = if normalized.is_empty() {
+            String::new()
+        } else {
+            format!("{normalized}{line_break}")
+        };
+        Some(vec![SourceEdit {
+            range: body_start..body_end,
+            text: replacement,
+        }])
+    } else if lines.start + 1 < lines.end {
+        let body_start = source.lines().get(lines.start + 1)?.start;
+        let body_end = source.lines().get(lines.end - 1)?.end;
+        Some(vec![SourceEdit {
+            range: body_start..body_end,
+            text: normalized,
+        }])
+    } else {
+        let insertion = open_range.end;
+        let replacement = if normalized.is_empty() {
+            String::new()
+        } else {
+            format!("{line_break}{normalized}")
+        };
+        Some(vec![SourceEdit {
+            range: insertion..insertion,
+            text: replacement,
+        }])
+    }
+}
+
+pub(crate) fn serialize_markdown_source_block(
+    source: &SourceBuffer,
+    lines: Range<usize>,
+    block: &BlockNode,
+    presentation: &MarkdownSourcePresentation,
+) -> Option<Vec<SourceEdit>> {
+    if lines.is_empty() || lines.end > source.lines().len() {
+        return None;
+    }
+    for codec in &presentation.custom_fences {
+        if let Some(body) = (codec.serialize)(block) {
+            return replace_fence_body_edits(source, lines, &body);
+        }
+    }
+    if let Ok(mermaid) = block.kind.read_data::<MermaidSpec>() {
+        return replace_fence_body_edits(source, lines, &mermaid.source);
+    }
+    if let Ok(equation) = block.kind.read_data::<EquationBlockSpec>() {
+        return replace_fence_body_edits(source, lines, &equation.source);
+    }
+    if let Some(code_data) = block.kind.code_block_data()
+        && let Some(content) = block.kind.inline_content()
+    {
+        let open_range = source.lines().get(lines.start)?;
+        let open_text = source.text().get(open_range.clone())?;
+        let (_, fence_len, _) = parse_code_fence_open(open_text.trim())?;
+        let language_range = code_fence_language_range(open_text, open_range.start, fence_len);
+        let mut edits = Vec::new();
+        edits.push(SourceEdit {
+            range: language_range,
+            text: code_data.language.clone().unwrap_or_default(),
+        });
+        if let Some(body_edits) = replace_fence_body_edits(source, lines, &content.text) {
+            edits.extend(body_edits);
+        }
+        return Some(edits);
+    }
+    None
+}
+
+fn find_markdown_table_containing(
+    source: &SourceBuffer,
+    target_line: usize,
+) -> Option<(usize, usize, usize)> {
+    let lines: Vec<&str> = source
+        .lines()
+        .iter()
+        .map(|range| &source.text()[range.clone()])
+        .collect();
+    let mut line = 0;
+    while let Some(&text) = lines.get(line) {
+        let trimmed = text.trim();
+        if let Some((fence_char, fence_len, _)) = parse_code_fence_open(trimmed) {
+            let body = lines.get(line + 1..).unwrap_or(&[]);
+            let close = body
+                .iter()
+                .position(|candidate| is_code_fence_close(candidate.trim(), fence_char, fence_len));
+            line += close.map_or(lines.len() - line, |end| end + 2);
+            continue;
+        }
+        if parse_atx_heading(trimmed).is_none()
+            && !trimmed.starts_with('>')
+            && looks_like_table_row(trimmed)
+            && let Some(alignments) = lines
+                .get(line + 1)
+                .and_then(|sep| parse_table_separator(sep.trim()))
+        {
+            let col_count = split_table_row(trimmed).len().max(alignments.len()).max(1);
+            let body_count = lines
+                .get(line + 2..)
+                .unwrap_or(&[])
+                .iter()
+                .take_while(|candidate| looks_like_table_row(candidate.trim()))
+                .count();
+            let end = line + 2 + body_count;
+            if target_line >= line && target_line < end {
+                return Some((line, end, col_count));
+            }
+            line = end;
+            continue;
+        }
+        line += 1;
+    }
+    None
+}
+
+fn table_column_at_offset(source: &SourceBuffer, line_index: usize, offset: usize) -> usize {
+    let Some(line_range) = source.lines().get(line_index) else {
+        return 0;
+    };
+    let Some(line_text) = source.text().get(line_range.clone()) else {
+        return 0;
+    };
+    let ranges = split_table_row_ranges(line_text, line_range.start);
+    for (col, range) in ranges.iter().enumerate() {
+        if offset <= range.end {
+            return col;
+        }
+    }
+    ranges.len().saturating_sub(1)
+}
+
+fn table_pipe_positions(line: &str, line_start: usize) -> Vec<usize> {
+    let mut positions = Vec::new();
+    let mut escaped = false;
+    for (offset, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '|' {
+            positions.push(line_start + offset);
+        }
+    }
+    positions
+}
+
+pub(crate) fn plan_markdown_source_edit(
+    source: &SourceBuffer,
+    selection: Range<usize>,
+    command: &RichCommand,
+) -> Option<Vec<SourceEdit>> {
+    let (target_line, _) = source.line_position(selection.start)?;
+    match command {
+        RichCommand::SetCodeBlockLanguage(language) => {
+            let lines: Vec<&str> = source
+                .lines()
+                .iter()
+                .map(|range| &source.text()[range.clone()])
+                .collect();
+            let mut line = 0;
+            while let Some(&text) = lines.get(line) {
+                if let Some((fence_char, fence_len, _)) = parse_code_fence_open(text.trim()) {
+                    let body = lines.get(line + 1..).unwrap_or(&[]);
+                    let close = body.iter().position(|candidate| {
+                        is_code_fence_close(candidate.trim(), fence_char, fence_len)
+                    });
+                    let end = line + close.map_or(lines.len() - line, |close_at| close_at + 2);
+                    if target_line >= line && target_line < end {
+                        let open_range = source.lines().get(line)?;
+                        let lang_range =
+                            code_fence_language_range(text, open_range.start, fence_len);
+                        return Some(vec![SourceEdit {
+                            range: lang_range,
+                            text: language.clone().unwrap_or_default(),
+                        }]);
+                    }
+                    line = end;
+                    continue;
+                }
+                line += 1;
+            }
+            None
+        }
+        RichCommand::InsertTableRow { after } => {
+            let (table_start, table_end, col_count) =
+                find_markdown_table_containing(source, target_line)?;
+            let header_range = source.lines().get(table_start)?;
+            let header_text = source.text().get(header_range.clone())?;
+            let indent = &header_text[..header_text.len() - header_text.trim_start().len()];
+            let mut row_text = String::from(indent);
+            row_text.push('|');
+            for _ in 0..col_count {
+                row_text.push_str("  |");
+            }
+            let line_break = source.line_break_at(table_start);
+            let insert_line = if target_line == table_start {
+                table_start + 2
+            } else if *after {
+                (target_line + 1).max(table_start + 2)
+            } else {
+                target_line.max(table_start + 2)
+            };
+            if insert_line < table_end {
+                let offset = source.lines().get(insert_line)?.start;
+                Some(vec![SourceEdit {
+                    range: offset..offset,
+                    text: format!("{row_text}{line_break}"),
+                }])
+            } else {
+                let last_end = source.lines().get(table_end - 1)?.end;
+                Some(vec![SourceEdit {
+                    range: last_end..last_end,
+                    text: format!("{line_break}{row_text}"),
+                }])
+            }
+        }
+        RichCommand::DeleteTableRow => {
+            let (table_start, table_end, _) = find_markdown_table_containing(source, target_line)?;
+            if target_line < table_start + 2 || target_line >= table_end {
+                return None;
+            }
+            let line_range = source.lines().get(target_line)?.clone();
+            let delete_range = if let Some(next) = source.lines().get(target_line + 1) {
+                line_range.start..next.start
+            } else if let Some(prev) = target_line
+                .checked_sub(1)
+                .and_then(|prev| source.lines().get(prev))
+            {
+                prev.end..line_range.end
+            } else {
+                line_range
+            };
+            Some(vec![SourceEdit {
+                range: delete_range,
+                text: String::new(),
+            }])
+        }
+        RichCommand::InsertTableColumn { after } => {
+            let (table_start, table_end, col_count) =
+                find_markdown_table_containing(source, target_line)?;
+            let col_index = table_column_at_offset(source, target_line, selection.start)
+                .min(col_count.saturating_sub(1));
+            let insert_col = if *after { col_index + 1 } else { col_index };
+            let mut edits = Vec::new();
+            for line_index in table_start..table_end {
+                let line_range = source.lines().get(line_index)?;
+                let line_text = source.text().get(line_range.clone())?;
+                let pipes = table_pipe_positions(line_text, line_range.start);
+                let is_sep = line_index == table_start + 1;
+                let cell_snippet = if is_sep { " --- |" } else { "  |" };
+                let insert_at = if let Some(&pipe_offset) = pipes.get(insert_col) {
+                    pipe_offset + 1
+                } else {
+                    line_range.end
+                };
+                let text = if pipes.get(insert_col).is_some() || line_text.trim_end().ends_with('|')
+                {
+                    cell_snippet.to_owned()
+                } else {
+                    format!(" |{cell_snippet}")
+                };
+                edits.push(SourceEdit {
+                    range: insert_at..insert_at,
+                    text,
+                });
+            }
+            Some(edits)
+        }
+        RichCommand::DeleteTableColumn => {
+            let (table_start, table_end, col_count) =
+                find_markdown_table_containing(source, target_line)?;
+            if col_count <= 1 {
+                return None;
+            }
+            let col_index =
+                table_column_at_offset(source, target_line, selection.start).min(col_count - 1);
+            let mut edits = Vec::new();
+            for line_index in table_start..table_end {
+                let line_range = source.lines().get(line_index)?;
+                let line_text = source.text().get(line_range.clone())?;
+                let pipes = table_pipe_positions(line_text, line_range.start);
+                if let (Some(&left), Some(&right)) =
+                    (pipes.get(col_index), pipes.get(col_index + 1))
+                {
+                    edits.push(SourceEdit {
+                        range: left + 1..right + 1,
+                        text: String::new(),
+                    });
+                }
+            }
+            (!edits.is_empty()).then_some(edits)
+        }
+        RichCommand::SetTextAlign(align) => {
+            let (table_start, _, col_count) = find_markdown_table_containing(source, target_line)?;
+            let col_index = table_column_at_offset(source, target_line, selection.start)
+                .min(col_count.saturating_sub(1));
+            let sep_line = table_start + 1;
+            let sep_range = source.lines().get(sep_line)?;
+            let sep_text = source.text().get(sep_range.clone())?;
+            let sep_cells = split_table_row_ranges(sep_text, sep_range.start);
+            let target_cell = sep_cells.get(col_index)?.clone();
+            let marker = match align {
+                TextAlign::Center => ":---:",
+                TextAlign::Right => "---:",
+                TextAlign::Left | TextAlign::Justify => "---",
+            };
+            Some(vec![SourceEdit {
+                range: target_cell,
+                text: marker.to_owned(),
+            }])
+        }
+        _ => None,
+    }
 }
 
 fn parse_code_fence_open(trimmed: &str) -> Option<(char, usize, Option<String>)> {
