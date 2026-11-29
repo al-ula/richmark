@@ -8,6 +8,7 @@ use crate::app_commands::{
 use gpui_kit::assets::{IconName, icon_assets};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -348,6 +349,7 @@ pub fn render_sidebar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
     let items: Vec<AnyElement> = if headings.is_empty() {
         vec![
             div()
+                .flex_shrink_0()
                 .px_2()
                 .py_1()
                 .text_xs()
@@ -366,6 +368,8 @@ pub fn render_sidebar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
 
                 div()
                     .id(("outline-heading", index))
+                    .flex_shrink_0()
+                    .w_full()
                     .pl(indent)
                     .pr_2()
                     .py_1()
@@ -401,24 +405,39 @@ pub fn render_sidebar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
         div()
             .w(px(210.0))
             .h_full()
+            .min_h_0()
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap_1()
-            .p_2()
+            .overflow_hidden()
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.border)
             .child(
                 div()
-                    .px_2()
-                    .py_1()
+                    .flex_shrink_0()
+                    .px_4()
+                    .pt_3()
+                    .pb_2()
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.muted_foreground)
                     .child("Outline"),
             )
-            .children(items)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_2()
+                    .pb_2()
+                    .overflow_y_scrollbar()
+                    .id("outline-list")
+                    .children(items),
+            )
             .into_any_element(),
     )
 }
