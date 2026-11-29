@@ -1,6 +1,6 @@
 [package]
 name = "gpui-rich"
-version = "0.1.0-pre.2"
+version = "0.1.0-pre.3"
 edition = "2024"
 license = "Apache-2.0 OR MIT"
 description = "Non-paginated rich text document model, layout engine, and GPUI editor/renderer"
