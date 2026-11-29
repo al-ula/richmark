@@ -12,7 +12,7 @@ use crate::gpui::overlay::{
     resolve_overlay_origin,
 };
 use crate::gpui::shaper::{GpuiGlyphBackend, GpuiShaper, rgba_to_hsla};
-use crate::gpui::theme::{RichTheme, ScrollbarVisibility};
+use crate::gpui::theme::RichTheme;
 use crate::gpui::view::{
     ActiveSmartChipPopover, DropdownMenuRenderer, ImageResizeCorner, ImePreedit, RichDocumentView,
     SmartChipPopoverContext, SmartChipPopoverRenderer, image_resize_handle_rects,
@@ -526,6 +526,7 @@ impl Element for RichDocumentElement {
         ) = self.view.update(cx, |view, cx| {
             let policy = view.policy();
             view.last_viewport_bounds = bounds;
+            let scrollbar_scrolled = view.apply_pending_scrollbar_scroll();
             let focused = view.focus_handle.is_focused(window);
             view.sync_focus_state(focused, cx);
             view.refresh_source_reveal();
@@ -536,7 +537,7 @@ impl Element for RichDocumentElement {
             view.scroll_x = view.scroll_x.clamp(0.0, max_scroll_x);
 
             let pending_reveal = view.pending_reveal.take();
-            let anchor = if pending_reveal.is_none() {
+            let anchor = if pending_reveal.is_none() && !scrollbar_scrolled {
                 view.flow.capture_anchor(view.scroll_y)
             } else {
                 None
@@ -590,6 +591,7 @@ impl Element for RichDocumentElement {
                 let max_scroll_y = (view.flow.total_height() - viewport_height).max(0.0);
                 view.scroll_y = view.scroll_y.clamp(0.0, max_scroll_y);
             }
+            view.sync_scrollbar_handle(bounds, horizontal.canvas_width, view.flow.total_height());
 
             let selection_rects = view
                 .selection
@@ -1624,7 +1626,6 @@ impl Element for RichDocumentElement {
 
         let origin_x: f32 = bounds.origin.x.into();
         let origin_y: f32 = bounds.origin.y.into();
-        let viewport_width: f32 = bounds.size.width.into();
         let viewport_height: f32 = bounds.size.height.into();
         let canvas_to_window = |canvas_x: f32, canvas_y: f32| -> Point<Pixels> {
             point(
@@ -1885,99 +1886,6 @@ impl Element for RichDocumentElement {
                     ));
                 } else {
                     window.paint_quad(fill(caret_bounds, theme.canvas.caret_color));
-                }
-            }
-
-            if theme.scrollbar.visibility != ScrollbarVisibility::Hidden {
-                let show_vertical = theme.scrollbar.visibility == ScrollbarVisibility::Always
-                    || prepaint.total_height > viewport_height + 1.0;
-                let show_horizontal = theme.scrollbar.visibility == ScrollbarVisibility::Always
-                    || prepaint.horizontal.canvas_width > viewport_width + 1.0;
-                let track_padding = 4.0;
-                let thumb_thickness = theme.scrollbar.width.max(2.0);
-                let thumb_radius = theme.scrollbar.radius.max(0.0);
-
-                if show_vertical {
-                    let track_height = (viewport_height - 2.0 * track_padding).max(20.0);
-                    let track_x = origin_x + viewport_width - thumb_thickness - track_padding;
-                    if let Some(track_color) = theme.scrollbar.track {
-                        let track_bounds = Bounds::new(
-                            point(px(track_x), px(origin_y + track_padding)),
-                            size(px(thumb_thickness), px(track_height)),
-                        );
-                        window.paint_quad(quad(
-                            track_bounds,
-                            Corners::all(px(thumb_radius)),
-                            track_color,
-                            Edges::all(px(0.0)),
-                            gpui_kit::transparent_black(),
-                            BorderStyle::Solid,
-                        ));
-                    }
-                    let visible_ratio = if prepaint.total_height > 0.0 {
-                        (viewport_height / prepaint.total_height).clamp(0.05, 1.0)
-                    } else {
-                        1.0
-                    };
-                    let thumb_height = (track_height * visible_ratio)
-                        .clamp(28.0_f32.min(track_height), track_height);
-                    let max_scroll = (prepaint.total_height - viewport_height).max(1.0);
-                    let progress = (prepaint.scroll_y / max_scroll).clamp(0.0, 1.0);
-                    let thumb_y =
-                        origin_y + track_padding + progress * (track_height - thumb_height);
-                    let thumb_bounds = Bounds::new(
-                        point(px(track_x), px(thumb_y)),
-                        size(px(thumb_thickness), px(thumb_height)),
-                    );
-                    window.paint_quad(quad(
-                        thumb_bounds,
-                        Corners::all(px(thumb_radius)),
-                        theme.scrollbar.thumb,
-                        Edges::all(px(0.0)),
-                        gpui_kit::transparent_black(),
-                        BorderStyle::Solid,
-                    ));
-                }
-
-                if show_horizontal {
-                    let track_width = (viewport_width - 2.0 * track_padding - 12.0).max(20.0);
-                    let track_y = origin_y + viewport_height - thumb_thickness - track_padding;
-                    if let Some(track_color) = theme.scrollbar.track {
-                        let track_bounds = Bounds::new(
-                            point(px(origin_x + track_padding), px(track_y)),
-                            size(px(track_width), px(thumb_thickness)),
-                        );
-                        window.paint_quad(quad(
-                            track_bounds,
-                            Corners::all(px(thumb_radius)),
-                            track_color,
-                            Edges::all(px(0.0)),
-                            gpui_kit::transparent_black(),
-                            BorderStyle::Solid,
-                        ));
-                    }
-                    let visible_ratio = if prepaint.horizontal.canvas_width > 0.0 {
-                        (viewport_width / prepaint.horizontal.canvas_width).clamp(0.05, 1.0)
-                    } else {
-                        1.0
-                    };
-                    let thumb_width =
-                        (track_width * visible_ratio).clamp(28.0_f32.min(track_width), track_width);
-                    let max_scroll_x = (prepaint.horizontal.canvas_width - viewport_width).max(1.0);
-                    let progress = (prepaint.scroll_x / max_scroll_x).clamp(0.0, 1.0);
-                    let thumb_x = origin_x + track_padding + progress * (track_width - thumb_width);
-                    let thumb_bounds = Bounds::new(
-                        point(px(thumb_x), px(track_y)),
-                        size(px(thumb_width), px(thumb_thickness)),
-                    );
-                    window.paint_quad(quad(
-                        thumb_bounds,
-                        Corners::all(px(thumb_radius)),
-                        theme.scrollbar.thumb,
-                        Edges::all(px(0.0)),
-                        gpui_kit::transparent_black(),
-                        BorderStyle::Solid,
-                    ));
                 }
             }
         });

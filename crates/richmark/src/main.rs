@@ -3,7 +3,8 @@
 #[cfg(not(target_family = "wasm"))]
 fn main() {
     use gpui_kit::assets::Assets;
-    use gpui_kit::component::TitleBar;
+    use gpui_kit::component::scroll::ScrollbarMode;
+    use gpui_kit::component::{Theme, TitleBar};
     use gpui_kit::{
         App, AppContext as _, AssetSource, Bounds, SharedString, WindowBounds, WindowOptions, px,
         size,
@@ -34,6 +35,7 @@ fn main() {
         .with_assets(DesktopAssets)
         .run(|context: &mut App| {
             gpui_kit::init(context);
+            Theme::set_scrollbar_mode(ScrollbarMode::Hover, context);
             register_default_keybindings(context);
 
             let bounds = Bounds::centered(None, size(px(1080.0), px(780.0)), context);

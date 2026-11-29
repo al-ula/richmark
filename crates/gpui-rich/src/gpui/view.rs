@@ -13,7 +13,7 @@ use crate::gpui::overlay::{
     OverlayId, OverlayKeyAction, OverlayKeyResult, OverlayRegistry, OverlaySpec,
 };
 use crate::gpui::shaper::{FontResolver, GpuiGlyphBackend, GpuiShaper};
-use crate::gpui::theme::RichTheme;
+use crate::gpui::theme::{RichTheme, ScrollbarVisibility};
 use crate::layout::block::BlockChromeMetrics;
 use crate::layout::flow::{FlowLayout, TableColumnDividerHit, resolve_horizontal_metrics};
 use crate::layout::geometry::{Point, Rect, pt_to_px};
@@ -42,14 +42,17 @@ use crate::model::sync::{CrdtSyncBridge, SyncDelta};
 use crate::model::transaction::{
     BoundaryDeleteOutcome, ChangeSet, History, HistoryMergeGroup, Step, Transaction,
 };
+use gpui_kit::base::{Scrollbar, ScrollbarAxis, ScrollbarHandle, ScrollbarMode};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Bounds, ClipboardItem, Context, Element, ElementId, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId,
     InspectorElementId, InteractiveElement, IntoElement, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point as GpuiPoint,
-    Refineable, Render, ScrollDelta, ScrollEvent, StyleRefinement, Styled, Task, UTF16Selection,
-    Window, actions, div, point, px, size,
+    Refineable, Render, ScrollDelta, ScrollEvent, Size as GpuiSize, StyleRefinement, Styled, Task,
+    UTF16Selection, Window, actions, div, point, px, size,
 };
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -338,6 +341,89 @@ impl<'render> SmartChipPopoverContext<'render> {
 pub type SmartChipPopoverRenderer =
     Rc<dyn Fn(&SmartChipPopoverContext<'_>, &mut Window, &mut App) -> AnyElement>;
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RichScrollMetrics {
+    pub viewport_bounds: Bounds<Pixels>,
+    pub content_size: GpuiSize<Pixels>,
+    pub scroll_x: f32,
+    pub scroll_y: f32,
+    pub pending_scroll: Option<(f32, f32)>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct RichScrollbarHandle(Rc<Cell<RichScrollMetrics>>);
+
+impl RichScrollbarHandle {
+    fn sync_from_view(
+        &self,
+        viewport_bounds: Bounds<Pixels>,
+        canvas_width: f32,
+        total_height: f32,
+        scroll_x: f32,
+        scroll_y: f32,
+    ) {
+        let viewport_width = f32::from(viewport_bounds.size.width).max(0.0);
+        let viewport_height = f32::from(viewport_bounds.size.height).max(0.0);
+        // Avoid showing a scrollbar for sub-pixel layout rounding when content fits.
+        let content_width = if canvas_width > viewport_width + 1.0 {
+            canvas_width
+        } else {
+            viewport_width
+        };
+        let content_height = if total_height > viewport_height + 1.0 {
+            total_height
+        } else {
+            viewport_height
+        };
+        let mut metrics = self.0.get();
+        metrics.viewport_bounds = viewport_bounds;
+        metrics.content_size = size(px(content_width), px(content_height));
+        if metrics.pending_scroll.is_none() {
+            metrics.scroll_x = scroll_x;
+            metrics.scroll_y = scroll_y;
+        }
+        self.0.set(metrics);
+    }
+
+    fn take_pending_scroll(&self) -> Option<(f32, f32)> {
+        let mut metrics = self.0.get();
+        let pending = metrics.pending_scroll.take()?;
+        self.0.set(metrics);
+        Some(pending)
+    }
+}
+
+impl ScrollbarHandle for RichScrollbarHandle {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.0.get().viewport_bounds
+    }
+
+    fn offset(&self) -> GpuiPoint<Pixels> {
+        let metrics = self.0.get();
+        point(px(-metrics.scroll_x), px(-metrics.scroll_y))
+    }
+
+    fn set_offset(&self, offset: GpuiPoint<Pixels>) {
+        let mut metrics = self.0.get();
+        let max_x = (f32::from(metrics.content_size.width)
+            - f32::from(metrics.viewport_bounds.size.width))
+        .max(0.0);
+        let max_y = (f32::from(metrics.content_size.height)
+            - f32::from(metrics.viewport_bounds.size.height))
+        .max(0.0);
+        let next_x = (-f32::from(offset.x)).clamp(0.0, max_x);
+        let next_y = (-f32::from(offset.y)).clamp(0.0, max_y);
+        metrics.scroll_x = next_x;
+        metrics.scroll_y = next_y;
+        metrics.pending_scroll = Some((next_x, next_y));
+        self.0.set(metrics);
+    }
+
+    fn content_size(&self) -> GpuiSize<Pixels> {
+        self.0.get().content_size
+    }
+}
+
 /// Interactive viewer and rich text editor host for a non-paginated document.
 pub struct RichDocumentView {
     pub(crate) document: Document,
@@ -349,6 +435,7 @@ pub struct RichDocumentView {
     pub focus_handle: FocusHandle,
     pub(crate) scroll_x: f32,
     pub(crate) scroll_y: f32,
+    pub(crate) scrollbar_handle: RichScrollbarHandle,
     pub(crate) zoom: f32,
     pub(crate) debug_overlay: bool,
     policy: InteractionPolicy,
@@ -433,6 +520,7 @@ impl RichDocumentView {
             focus_handle: cx.focus_handle(),
             scroll_x: 0.0,
             scroll_y: 0.0,
+            scrollbar_handle: RichScrollbarHandle::default(),
             zoom: 1.0,
             debug_overlay: false,
             policy: InteractionPolicy::viewer(),
@@ -1589,9 +1677,75 @@ impl Focusable for RichDocumentView {
     }
 }
 
+impl RichDocumentView {
+    pub(crate) fn apply_pending_scrollbar_scroll(&mut self) -> bool {
+        let Some((scroll_x, scroll_y)) = self.scrollbar_handle.take_pending_scroll() else {
+            return false;
+        };
+        self.scroll_x = scroll_x;
+        self.scroll_y = scroll_y;
+        true
+    }
+
+    pub(crate) fn sync_scrollbar_handle(
+        &self,
+        viewport_bounds: Bounds<Pixels>,
+        canvas_width: f32,
+        total_height: f32,
+    ) {
+        self.scrollbar_handle.sync_from_view(
+            viewport_bounds,
+            canvas_width,
+            total_height,
+            self.scroll_x,
+            self.scroll_y,
+        );
+    }
+}
+
 impl Render for RichDocumentView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.active_theme(cx);
+        let scrollbar_visibility = theme.scrollbar.visibility;
+        let scrollbar_overlay = (scrollbar_visibility != ScrollbarVisibility::Hidden).then(|| {
+            let mut scrollbar = Scrollbar::new(&self.scrollbar_handle)
+                .id(("rich-document-scrollbar", cx.entity_id()))
+                .axis(ScrollbarAxis::Both)
+                .viewport_from_layout();
+            if scrollbar_visibility == ScrollbarVisibility::Always {
+                scrollbar = scrollbar.mode(ScrollbarMode::Always);
+            } else if !self.follow_app_theme {
+                let thumb = theme.scrollbar.thumb;
+                let track = theme.scrollbar.track;
+                let width = px(theme.scrollbar.width.max(2.0));
+                let radius = px(theme.scrollbar.radius.max(0.0));
+                scrollbar = scrollbar.mode(ScrollbarMode::Hover).styles(move |styles| {
+                    let styles = styles
+                        .thumb(|style| style.bg(thumb).width(width).radius(radius))
+                        .thumb_hover(|style| {
+                            style
+                                .bg(thumb.alpha((thumb.a + 0.18).min(1.0)))
+                                .width(width + px(2.0))
+                                .radius(radius)
+                        })
+                        .thumb_active(|style| {
+                            style
+                                .bg(thumb.alpha((thumb.a + 0.30).min(1.0)))
+                                .width(width + px(2.0))
+                                .radius(radius)
+                        });
+                    if let Some(track_color) = track {
+                        styles.track(|style| style.bg(track_color))
+                    } else {
+                        styles
+                    }
+                });
+            }
+            div().absolute().inset_0().child(scrollbar)
+        });
+
         div()
+            .relative()
             .size_full()
             .key_context(RICH_DOCUMENT_KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -2074,6 +2228,9 @@ impl Render for RichDocumentView {
             .on_drag_move(cx.listener(Self::handle_external_drag_move))
             .on_drop(cx.listener(Self::handle_external_drop))
             .child(RichDocumentElement::new(cx.entity()))
+            .when_some(scrollbar_overlay, |container, overlay| {
+                container.child(overlay)
+            })
     }
 }
 

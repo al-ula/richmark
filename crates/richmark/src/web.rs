@@ -20,7 +20,8 @@ use crate::app_commands::{
     SidebarOpen, SoftBreaksVisible, SourceRevealed, TabCount,
 };
 use crate::chrome::RichmarkIcons;
-use gpui_kit::component::TitleBar;
+use gpui_kit::component::scroll::ScrollbarMode;
+use gpui_kit::component::{Theme, TitleBar};
 use gpui_kit::web::{CanvasFontFallback, WebBackendPreference, WebPlatform};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Application, AssetSource, AsyncApp, Entity, SharedString,
@@ -232,6 +233,7 @@ pub fn start(fonts: js_sys::Array) -> Result<(), JsValue> {
 
     application.run(move |context: &mut App| {
         gpui_kit::init(context);
+        Theme::set_scrollbar_mode(ScrollbarMode::Hover, context);
         register_default_keybindings(context);
 
         if let Err(error) = context.text_system().add_fonts(font_blobs) {
