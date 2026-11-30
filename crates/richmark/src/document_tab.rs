@@ -151,7 +151,10 @@ pub struct DocumentTab {
     id: u64,
     title: SharedString,
     path: Option<PathBuf>,
+    is_untitled: bool,
     saved_source: String,
+    #[cfg(not(target_family = "wasm"))]
+    save_generation: u64,
     pending_external_source: Option<String>,
     dismissed_external_source: Option<String>,
     document_view: Entity<RichDocumentView>,
@@ -195,12 +198,31 @@ impl DocumentTab {
             id,
             title: title.into(),
             path,
+            is_untitled: false,
             saved_source,
+            #[cfg(not(target_family = "wasm"))]
+            save_generation: 0,
             pending_external_source: None,
             dismissed_external_source: None,
             document_view,
             _observer: observer,
         }
+    }
+
+    pub(crate) fn new_untitled<V: 'static>(
+        id: u64,
+        title: impl Into<SharedString>,
+        source: String,
+        show_soft_breaks: bool,
+        context: &mut Context<V>,
+    ) -> Self {
+        let mut tab = Self::new(id, title, None, source, show_soft_breaks, context);
+        tab.is_untitled = true;
+        tab
+    }
+
+    pub(crate) fn is_empty_untitled(&self, context: &App) -> bool {
+        self.is_untitled && self.source(context).is_some_and(str::is_empty)
     }
 
     pub(crate) fn set_soft_breaks_visible<V: 'static>(
@@ -231,6 +253,55 @@ impl DocumentTab {
     /// Filesystem path associated with this document tab, if opened from disk.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
+    }
+
+    pub(crate) fn suggested_save_name(&self) -> String {
+        let name = Path::new(self.title.as_ref())
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Untitled");
+        if Path::new(name).extension().is_some() {
+            name.to_owned()
+        } else {
+            format!("{name}.md")
+        }
+    }
+
+    pub(crate) fn source<'a>(&self, context: &'a App) -> Option<&'a str> {
+        self.document_view
+            .read(context)
+            .source_buffer()
+            .map(|buffer| buffer.text())
+    }
+
+    pub(crate) fn record_saved_source(&mut self, source: String) {
+        self.is_untitled = false;
+        self.saved_source = source;
+        self.pending_external_source = None;
+        self.dismissed_external_source = None;
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn record_saved_path(&mut self, path: PathBuf, source: String) {
+        if self.path.as_ref() != Some(&path) {
+            if let Some(name) = path.file_name() {
+                self.title = SharedString::from(name.to_string_lossy().into_owned());
+            }
+            self.path = Some(path);
+        }
+        self.save_generation += 1;
+        self.record_saved_source(source);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn save_generation(&self) -> u64 {
+        self.save_generation
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn can_overwrite(&self, disk_source: &str) -> bool {
+        disk_source == self.saved_source
+            || self.dismissed_external_source.as_deref() == Some(disk_source)
     }
 
     /// Underlying editor entity for this tab.
@@ -271,9 +342,7 @@ impl DocumentTab {
                 true
             }
             ExternalChangeDecision::SyncClean => {
-                self.saved_source = disk_source;
-                self.pending_external_source = None;
-                self.dismissed_external_source = None;
+                self.record_saved_source(disk_source);
                 true
             }
             ExternalChangeDecision::ClearConflict => {
@@ -329,9 +398,7 @@ impl DocumentTab {
     }
 
     fn replace_source<V: 'static>(&mut self, source: String, context: &mut Context<V>) {
-        self.saved_source = source.clone();
-        self.pending_external_source = None;
-        self.dismissed_external_source = None;
+        self.record_saved_source(source.clone());
 
         self.document_view.update(context, |view, view_context| {
             let was_revealed = view.source_syntax_revealed().unwrap_or(false);

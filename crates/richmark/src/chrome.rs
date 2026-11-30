@@ -5,6 +5,7 @@ use crate::app_commands::{
     ActiveDocumentStats, ActiveExternalChangePending, ActiveOutlineHeadings, ActiveTabIndex,
     ActiveWindowTitle, AppCommand, FooterVisible, SidebarOpen, SoftBreaksVisible, SourceRevealed,
 };
+use gpui_kit::WeakEntity;
 use gpui_kit::assets::{IconName, icon_assets};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -18,6 +19,7 @@ use gpui_kit::{
     Anchor, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px,
 };
+use gpui_rich::gpui::view::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
 // Static SVG icons embedded directly for both native desktop and WebAssembly builds.
 icon_assets!(
@@ -43,8 +45,7 @@ icon_assets!(
     ]
 );
 
-/// Renders the window title bar with left sidebar/Open/New buttons, a full-window centered title,
-/// and a right hamburger menu.
+/// Renders the title bar with document shortcuts, a centered title, and the app menu.
 pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> AnyElement {
     let theme = context.theme();
     let sidebar_open = app.query(SidebarOpen, context);
@@ -53,7 +54,11 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
     let footer_visible = app.query(FooterVisible, context);
     let window_title = app.query(ActiveWindowTitle, context);
     let active_tab_id = app.active_tab_id();
+    let editor_focus = app
+        .editor(context)
+        .map(|editor| editor.focus_handle.clone());
     let app_entity = context.entity().downgrade();
+    let file_app = app_entity.clone();
 
     let sidebar_icon = if sidebar_open {
         IconName::PanelLeftClose
@@ -154,94 +159,136 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
                                 .tooltip("Menu")
                                 .dropdown_menu_with_anchor(
                                     Anchor::TopRight,
-                                    move |menu, _window, _menu_context| {
-                                        let app_for_new = app_entity.clone();
-                                        let app_for_source = app_entity.clone();
-                                        let app_for_soft_breaks = app_entity.clone();
-                                        let app_for_footer = app_entity.clone();
-                                        let app_for_close = app_entity.clone();
+                                    move |menu, window, context| {
+                                        let file_app = file_app.clone();
+                                        let view_app = app_entity.clone();
+                                        let menu = menu.submenu(
+                                            "File",
+                                            window,
+                                            context,
+                                            move |menu, _, _| {
+                                                #[cfg(target_family = "wasm")]
+                                                let (open_label, save_label) =
+                                                    ("Upload…", "Download");
+                                                #[cfg(not(target_family = "wasm"))]
+                                                let (open_label, save_label) = ("Open…", "Save");
 
-                                        menu.item(PopupMenuItem::new("New Document").on_click(
-                                            move |_event, window, application| {
-                                                if let Some(entity) = app_for_new.upgrade() {
-                                                    entity.update(application, |app, context| {
-                                                        app.dispatch_command_in_window(
-                                                            AppCommand::NewTab,
-                                                            window,
-                                                            context,
-                                                        );
-                                                    });
-                                                }
-                                            },
-                                        ))
-                                        .item(PopupMenuItem::new("Close Tab").on_click(
-                                            move |_event, window, application| {
-                                                if let (Some(entity), Some(tab_id)) =
-                                                    (app_for_close.upgrade(), active_tab_id)
-                                                {
-                                                    entity.update(application, |app, context| {
-                                                        app.dispatch_command_in_window(
-                                                            AppCommand::CloseTab(tab_id),
-                                                            window,
-                                                            context,
-                                                        );
-                                                    });
-                                                }
-                                            },
-                                        ))
-                                        .separator()
-                                        .item(
-                                            PopupMenuItem::new("Source Mode")
-                                                .checked(source_revealed)
-                                                .on_click(move |_event, _window, application| {
-                                                    if let Some(entity) = app_for_source.upgrade() {
-                                                        entity.update(
-                                                            application,
-                                                            |app, context| {
-                                                                app.dispatch_command(
-                                                                    AppCommand::SetSourceRevealed(
-                                                                        !source_revealed,
-                                                                    ),
-                                                                    context,
+                                                let open_app = file_app.clone();
+                                                let menu = menu
+                                                    .item(command_item(
+                                                        "New Document",
+                                                        &file_app,
+                                                        || AppCommand::NewTab,
+                                                    ))
+                                                    .item(PopupMenuItem::new(open_label).on_click(
+                                                        move |_, window, application| {
+                                                            if let Some(entity) = open_app.upgrade()
+                                                            {
+                                                                entity.update(
+                                                                    application,
+                                                                    |app, context| {
+                                                                        app.prompt_open_document(
+                                                                            window, context,
+                                                                        );
+                                                                    },
                                                                 );
-                                                            },
-                                                        );
-                                                    }
-                                                }),
-                                        )
-                                        .item(
-                                            PopupMenuItem::new("Show Soft Breaks in Rich Mode")
-                                                .checked(soft_breaks_visible)
-                                                .on_click(move |_event, _window, application| {
-                                                    if let Some(entity) = app_for_soft_breaks.upgrade() {
-                                                        entity.update(application, |app, context| {
-                                                            app.dispatch_command(
-                                                                AppCommand::SetSoftBreaksVisible(!soft_breaks_visible),
-                                                                context,
-                                                            );
-                                                        });
-                                                    }
-                                                }),
-                                        )
-                                        .item(
-                                            PopupMenuItem::new("Footer Bar")
-                                                .checked(footer_visible)
-                                                .on_click(move |_event, _window, application| {
-                                                    if let Some(entity) = app_for_footer.upgrade() {
-                                                        entity.update(
-                                                            application,
-                                                            |app, context| {
-                                                                app.dispatch_command(
-                                                                    AppCommand::SetFooterVisible(
-                                                                        !footer_visible,
-                                                                    ),
-                                                                    context,
-                                                                );
-                                                            },
-                                                        );
-                                                    }
-                                                }),
-                                        )
+                                                            }
+                                                        },
+                                                    ))
+                                                    .separator()
+                                                    .item(command_item(
+                                                        save_label,
+                                                        &file_app,
+                                                        || AppCommand::SaveDocument,
+                                                    ));
+                                                #[cfg(not(target_family = "wasm"))]
+                                                let menu = menu.item(command_item(
+                                                    "Save As…",
+                                                    &file_app,
+                                                    || AppCommand::SaveDocumentAs,
+                                                ));
+                                                menu.separator().item(match active_tab_id {
+                                                    Some(tab_id) => command_item(
+                                                        "Close Tab",
+                                                        &file_app,
+                                                        move || AppCommand::CloseTab(tab_id),
+                                                    ),
+                                                    None => PopupMenuItem::new("Close Tab")
+                                                        .disabled(true),
+                                                })
+                                            },
+                                        );
+                                        let menu = if let Some(focus) = editor_focus.clone() {
+                                            menu.submenu(
+                                                "Edit",
+                                                window,
+                                                context,
+                                                move |menu, _, _| {
+                                                    menu.action_context(focus.clone())
+                                                        .item(
+                                                            PopupMenuItem::new("Undo")
+                                                                .action(Box::new(Undo)),
+                                                        )
+                                                        .item(
+                                                            PopupMenuItem::new("Redo")
+                                                                .action(Box::new(Redo)),
+                                                        )
+                                                        .separator()
+                                                        .item(
+                                                            PopupMenuItem::new("Cut")
+                                                                .action(Box::new(Cut)),
+                                                        )
+                                                        .item(
+                                                            PopupMenuItem::new("Copy")
+                                                                .action(Box::new(Copy)),
+                                                        )
+                                                        .item(
+                                                            PopupMenuItem::new("Paste")
+                                                                .action(Box::new(Paste)),
+                                                        )
+                                                        .separator()
+                                                        .item(
+                                                            PopupMenuItem::new("Select All")
+                                                                .action(Box::new(SelectAll)),
+                                                        )
+                                                },
+                                            )
+                                        } else {
+                                            menu.item(PopupMenuItem::new("Edit").disabled(true))
+                                        };
+                                        menu.submenu("View", window, context, move |menu, _, _| {
+                                            menu.item(
+                                                command_item("Source Mode", &view_app, move || {
+                                                    AppCommand::SetSourceRevealed(!source_revealed)
+                                                })
+                                                .checked(source_revealed),
+                                            )
+                                            .item(
+                                                command_item(
+                                                    "Show Soft Breaks in Rich Mode",
+                                                    &view_app,
+                                                    move || {
+                                                        AppCommand::SetSoftBreaksVisible(
+                                                            !soft_breaks_visible,
+                                                        )
+                                                    },
+                                                )
+                                                .checked(soft_breaks_visible),
+                                            )
+                                            .separator()
+                                            .item(
+                                                command_item("Sidebar", &view_app, move || {
+                                                    AppCommand::SetSidebarOpen(!sidebar_open)
+                                                })
+                                                .checked(sidebar_open),
+                                            )
+                                            .item(
+                                                command_item("Footer Bar", &view_app, move || {
+                                                    AppCommand::SetFooterVisible(!footer_visible)
+                                                })
+                                                .checked(footer_visible),
+                                            )
+                                        })
                                     },
                                 ),
                         ),
@@ -267,6 +314,21 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
                 ),
         )
         .into_any_element()
+}
+
+fn command_item(
+    label: &'static str,
+    app: &WeakEntity<RichmarkApp>,
+    command: impl Fn() -> AppCommand + 'static,
+) -> PopupMenuItem {
+    let app = app.clone();
+    PopupMenuItem::new(label).on_click(move |_, window, application| {
+        if let Some(entity) = app.upgrade() {
+            entity.update(application, |app, context| {
+                app.dispatch_command_in_window(command(), window, context);
+            });
+        }
+    })
 }
 
 /// Renders the auto-hiding document tab strip when more than one tab is open.

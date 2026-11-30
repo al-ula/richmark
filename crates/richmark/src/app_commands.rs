@@ -27,6 +27,12 @@ pub enum AppCommand {
         #[cfg_attr(target_family = "wasm", serde(default))]
         path: Option<PathBuf>,
     },
+    /// Save the active document to its associated path, or choose one for an untitled tab.
+    /// In the browser, download the Markdown instead.
+    SaveDocument,
+    /// Choose a new path for the active document and save it there.
+    #[cfg(not(target_family = "wasm"))]
+    SaveDocumentAs,
     /// Apply an externally detected disk change to the tab with `tab_id`.
     ExternalFileChanged {
         /// Identifier of the affected tab.

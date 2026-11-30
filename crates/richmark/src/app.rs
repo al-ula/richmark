@@ -15,20 +15,24 @@ use crate::file_watcher::FileWatcher;
 use gpui_kit::base::FocusableExt as _;
 use gpui_kit::base::Theme as BaseTheme;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Context, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString, Styled as _,
-    Subscription, Window, div,
+    AnyWindowHandle, App, Context, IntoElement, ParentElement as _, Render, ScrollHandle,
+    SharedString, Styled as _, Subscription, Window, div,
 };
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::{AppContext as _, Task};
 use gpui_rich::gpui::view::{RichDocumentView, RichEditor};
 use gpui_rich::model::command::CommandOutcome;
 use std::path::PathBuf;
+#[cfg(not(target_family = "wasm"))]
+use std::{io::Write as _, path::Path};
 
 /// Main Richmark window view containing the title bar, auto-hiding tab strip, sidebar,
 /// active Markdown editor, and footer status bar.
 pub struct RichmarkApp {
+    window: AnyWindowHandle,
     tabs: Vec<DocumentTab>,
     active_tab_index: usize,
     next_tab_id: u64,
@@ -57,7 +61,7 @@ impl RichmarkApp {
         window: &mut Window,
         context: &mut Context<Self>,
     ) -> Self {
-        let initial_tab = DocumentTab::new(1, "Untitled", None, source.into(), false, context);
+        let initial_tab = DocumentTab::new_untitled(1, "Untitled", source.into(), false, context);
         let initial_focus = initial_tab
             .document_view()
             .read(context)
@@ -87,6 +91,7 @@ impl RichmarkApp {
         };
 
         Self {
+            window: window.window_handle(),
             tabs: vec![initial_tab],
             active_tab_index: 0,
             next_tab_id: 2,
@@ -128,7 +133,10 @@ impl RichmarkApp {
             AppCommand::NewTab => {
                 let title = format!("Untitled {}", self.next_untitled_number);
                 self.next_untitled_number += 1;
-                self.push_tab(title, None, String::new(), context);
+                let tab = self.new_untitled_tab(title, context);
+                self.tabs.push(tab);
+                self.active_tab_index = self.tabs.len() - 1;
+                context.notify();
                 CommandOutcome::Executed
             }
             AppCommand::OpenDocument {
@@ -143,9 +151,12 @@ impl RichmarkApp {
                 } else {
                     title
                 };
-                self.push_tab(normalized_title, path, source, context);
+                self.open_document(normalized_title, path, source, context);
                 CommandOutcome::Executed
             }
+            AppCommand::SaveDocument => self.save_document(context),
+            #[cfg(not(target_family = "wasm"))]
+            AppCommand::SaveDocumentAs => self.prompt_save_document(context),
             AppCommand::ExternalFileChanged { tab_id, source } => {
                 let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id() == tab_id) else {
                     return CommandOutcome::NoOp;
@@ -201,15 +212,7 @@ impl RichmarkApp {
                 }
 
                 if self.tabs.len() <= 1 {
-                    let replacement_id = self.allocate_tab_id();
-                    let replacement = DocumentTab::new(
-                        replacement_id,
-                        "Untitled",
-                        None,
-                        String::new(),
-                        self.soft_breaks_visible,
-                        context,
-                    );
+                    let replacement = self.new_untitled_tab("Untitled", context);
                     self.tabs.clear();
                     self.tabs.push(replacement);
                     self.active_tab_index = 0;
@@ -397,6 +400,155 @@ impl RichmarkApp {
         }
     }
 
+    #[cfg(target_family = "wasm")]
+    fn save_document(&mut self, context: &mut Context<Self>) -> CommandOutcome {
+        let Some(tab) = self.tabs.get_mut(self.active_tab_index) else {
+            return CommandOutcome::Unsupported;
+        };
+        let Some(source) = tab.source(context) else {
+            return CommandOutcome::Unsupported;
+        };
+        if let Err(error) = crate::web::download_document(&tab.suggested_save_name(), source) {
+            log::error!("richmark: Markdown download failed: {error:?}");
+            self.report_save_error("Could not download the Markdown document.", context);
+            return CommandOutcome::Cancelled;
+        }
+        tab.record_saved_source(source.to_owned());
+        context.notify();
+        CommandOutcome::Executed
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn save_document(&mut self, context: &mut Context<Self>) -> CommandOutcome {
+        let Some(tab) = self.active_tab() else {
+            return CommandOutcome::Unsupported;
+        };
+        match tab.path() {
+            Some(path) => self.save_to_path(tab.id(), path.to_path_buf(), true, context),
+            None => self.prompt_save_document(context),
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn prompt_save_document(&mut self, context: &mut Context<Self>) -> CommandOutcome {
+        let Some(tab) = self.active_tab() else {
+            return CommandOutcome::Unsupported;
+        };
+        let tab_id = tab.id();
+        let name = tab.suggested_save_name();
+        let directory = tab
+            .path()
+            .and_then(Path::parent)
+            .filter(|path| path.is_absolute())
+            .map_or_else(std::env::current_dir, |path| Ok(path.to_path_buf()));
+        let directory = match directory {
+            Ok(directory) => directory,
+            Err(error) => {
+                self.report_save_error(format!("Could not open the save dialog: {error}"), context);
+                return CommandOutcome::Cancelled;
+            }
+        };
+
+        let receiver = context.prompt_for_new_path(&directory, Some(&name));
+        context
+            .spawn(async move |weak_app, async_app| {
+                let selection = receiver.await;
+                if let Err(error) = weak_app.update(async_app, |app, context| match selection {
+                    Ok(Ok(Some(path))) => {
+                        app.save_to_path(tab_id, path, false, context);
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(error)) => app.report_save_error(
+                        format!("Could not open the save dialog: {error}"),
+                        context,
+                    ),
+                    Err(error) => app.report_save_error(
+                        format!("The save dialog did not respond: {error}"),
+                        context,
+                    ),
+                }) {
+                    eprintln!("richmark: could not apply save dialog result: {error}");
+                }
+            })
+            .detach();
+        CommandOutcome::Executed
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn save_to_path(
+        &mut self,
+        tab_id: u64,
+        path: PathBuf,
+        check_disk: bool,
+        context: &mut Context<Self>,
+    ) -> CommandOutcome {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id() == tab_id) else {
+            return CommandOutcome::NoOp;
+        };
+        let Some(source) = tab.source(context) else {
+            return CommandOutcome::Unsupported;
+        };
+        let should_write = if check_disk {
+            match std::fs::read_to_string(&path) {
+                Ok(disk_source) if disk_source == source => false,
+                Ok(disk_source) if !tab.can_overwrite(&disk_source) => {
+                    if tab.apply_external_change(disk_source, context) {
+                        context.notify();
+                    }
+                    self.report_save_error(
+                        "File changed on disk. Review the changes or use Save As.",
+                        context,
+                    );
+                    return CommandOutcome::Cancelled;
+                }
+                Ok(_) => true,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                Err(error) => {
+                    self.report_save_error(
+                        format!("Could not read {} before saving: {error}", path.display()),
+                        context,
+                    );
+                    return CommandOutcome::Cancelled;
+                }
+            }
+        } else {
+            true
+        };
+        if should_write && let Err(error) = write_markdown(&path, source) {
+            self.report_save_error(
+                format!("Could not save {}: {error}", path.display()),
+                context,
+            );
+            return CommandOutcome::Cancelled;
+        }
+
+        let source = source.to_owned();
+        if tab.path() != Some(path.as_path())
+            && let Some(watcher) = self.file_watcher.as_mut()
+            && let Err(error) = watcher.watch_tab(tab_id, &path)
+        {
+            eprintln!("richmark: failed to watch {}: {error}", path.display());
+        }
+        tab.record_saved_path(path, source);
+        context.notify();
+        CommandOutcome::Executed
+    }
+
+    fn report_save_error(&self, message: impl Into<SharedString>, context: &mut App) {
+        let window = self.window;
+        let message = message.into();
+        context.defer(move |context| {
+            if let Err(error) = window.update(context, |_, window, context| {
+                window.push_notification(Notification::error(message), context);
+            }) {
+                #[cfg(not(target_family = "wasm"))]
+                eprintln!("richmark: could not show save error: {error}");
+                #[cfg(target_family = "wasm")]
+                log::error!("richmark: could not show save error: {error}");
+            }
+        });
+    }
+
     /// Evaluates a read-only query against the current app and editor state.
     pub fn query<Q: AppQuery>(&self, query: Q, context: &App) -> Q::Output {
         query.execute(self, context)
@@ -465,11 +617,17 @@ impl RichmarkApp {
     fn matching_watched_tabs(
         &self,
         changed_paths: &std::collections::HashSet<PathBuf>,
-    ) -> Vec<(u64, PathBuf)> {
+    ) -> Vec<(u64, PathBuf, u64)> {
         self.file_watcher
             .as_ref()
             .map(|watcher| watcher.matching_tabs(changed_paths))
             .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(tab_id, path)| {
+                let tab = self.tabs.iter().find(|tab| tab.id() == tab_id)?;
+                Some((tab_id, path, tab.save_generation()))
+            })
+            .collect()
     }
 
     pub(crate) fn active_cursor_byte_offset(&self, context: &App) -> usize {
@@ -493,7 +651,21 @@ impl RichmarkApp {
         id
     }
 
-    fn push_tab(
+    fn new_untitled_tab(
+        &mut self,
+        title: impl Into<SharedString>,
+        context: &mut Context<Self>,
+    ) -> DocumentTab {
+        DocumentTab::new_untitled(
+            self.allocate_tab_id(),
+            title,
+            String::new(),
+            self.soft_breaks_visible,
+            context,
+        )
+    }
+
+    fn open_document(
         &mut self,
         title: impl Into<SharedString>,
         path: Option<PathBuf>,
@@ -511,8 +683,14 @@ impl RichmarkApp {
             );
         }
         let tab = DocumentTab::new(id, title, path, source, self.soft_breaks_visible, context);
-        self.tabs.push(tab);
-        self.active_tab_index = self.tabs.len().saturating_sub(1);
+        if let [existing] = self.tabs.as_mut_slice()
+            && existing.is_empty_untitled(context)
+        {
+            *existing = tab;
+        } else {
+            self.tabs.push(tab);
+        }
+        self.active_tab_index = self.tabs.len() - 1;
         context.notify();
     }
 
@@ -570,6 +748,36 @@ impl Render for RichmarkApp {
 }
 
 #[cfg(not(target_family = "wasm"))]
+fn write_markdown(path: &Path, source: &str) -> std::io::Result<()> {
+    // Replace the target, not a symlink the user opened to reach it.
+    let resolved_path = match path.canonicalize() {
+        Ok(resolved) => Some(resolved),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match path.symlink_metadata() {
+                Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => None,
+                Ok(_) => return Err(error),
+                Err(error) => return Err(error),
+            }
+        }
+        Err(error) => return Err(error),
+    };
+    let target = resolved_path.as_deref().unwrap_or(path);
+    let directory = target
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(source.as_bytes())?;
+    if resolved_path.is_some() {
+        file.as_file()
+            .set_permissions(target.metadata()?.permissions())?;
+    }
+    file.as_file().sync_all()?;
+    file.persist(target)?;
+    Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn spawn_file_watch_task(
     receiver: async_channel::Receiver<Vec<PathBuf>>,
     context: &mut Context<RichmarkApp>,
@@ -605,9 +813,9 @@ fn spawn_file_watch_task(
                 .background_executor()
                 .spawn(async move {
                     let mut read_updates = Vec::with_capacity(matched_tabs.len());
-                    for (tab_id, path) in matched_tabs {
+                    for (tab_id, path, generation) in matched_tabs {
                         match std::fs::read_to_string(&path) {
-                            Ok(source) => read_updates.push((tab_id, source)),
+                            Ok(source) => read_updates.push((tab_id, generation, source)),
                             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                             Err(error) => {
                                 eprintln!(
@@ -627,7 +835,15 @@ fn spawn_file_watch_task(
 
             if weak_app
                 .update(async_app, |app, context| {
-                    for (tab_id, source) in updates {
+                    for (tab_id, generation, source) in updates {
+                        // A read started before a save may still contain the old disk contents.
+                        if !app
+                            .tabs
+                            .iter()
+                            .any(|tab| tab.id() == tab_id && tab.save_generation() == generation)
+                        {
+                            continue;
+                        }
                         app.dispatch_command(
                             AppCommand::ExternalFileChanged { tab_id, source },
                             context,
@@ -640,4 +856,26 @@ fn spawn_file_watch_task(
             }
         }
     })
+}
+
+#[cfg(all(test, unix, not(target_family = "wasm")))]
+mod tests {
+    use super::write_markdown;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn save_preserves_a_symlink_and_writes_exact_markdown() -> std::io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let target = directory.path().join("original.md");
+        let link = directory.path().join("document.md");
+        let source = "\u{feff}# Résumé\r\n\r\nA hard break.  \r\nLast line";
+        fs::write(&target, "longer old contents\n".repeat(8))?;
+        symlink(&target, &link)?;
+
+        write_markdown(&link, source)?;
+
+        assert_eq!(fs::read_link(&link)?, target);
+        assert_eq!(fs::read(&target)?, source.as_bytes());
+        Ok(())
+    }
 }

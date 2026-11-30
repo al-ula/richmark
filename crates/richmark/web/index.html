@@ -238,6 +238,21 @@
         input.click();
       }
 
+      function downloadDocument(name, source) {
+        const url = URL.createObjectURL(new Blob([source], { type: "text/markdown;charset=utf-8" }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = name;
+        link.hidden = true;
+        document.body.append(link);
+        try {
+          link.click();
+        } finally {
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 0);
+        }
+      }
+
       async function boot() {
         try {
           const [_, fontBuffers] = await Promise.all([init(), fetchAllFonts()]);
@@ -248,6 +263,7 @@
             dispatchCommand: (command) => dispatch_command_json(JSON.stringify(command)),
             query: (query) => JSON.parse(query_json(JSON.stringify(query))),
             uploadDocument: openUploadDialog,
+            downloadDocument,
           });
           start(fontBuffers);
         } catch (error) {

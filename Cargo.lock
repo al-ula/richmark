@@ -6214,6 +6214,7 @@ dependencies = [
  "notify",
  "serde",
  "serde_json",
+ "tempfile",
  "wasm-bindgen",
  "web-sys",
 ]

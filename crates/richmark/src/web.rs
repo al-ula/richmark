@@ -40,6 +40,12 @@ use std::sync::Arc;
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::prelude::*;
 
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(catch, js_namespace = ["window", "richmark"], js_name = downloadDocument)]
+    pub(crate) fn download_document(name: &str, source: &str) -> Result<(), JsValue>;
+}
+
 type WebApp = (AsyncApp, AnyWindowHandle, Entity<RichmarkApp>);
 
 thread_local! {
