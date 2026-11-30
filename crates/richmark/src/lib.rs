@@ -4,6 +4,8 @@ pub mod app;
 pub mod app_commands;
 pub mod chrome;
 pub mod document_tab;
+#[cfg(not(target_family = "wasm"))]
+pub mod file_watcher;
 mod flowchart;
 pub mod markdown_source;
 pub mod slash_commands;

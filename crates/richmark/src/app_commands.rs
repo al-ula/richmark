@@ -5,6 +5,7 @@ use crate::document_tab::{DocumentStats, OutlineHeading};
 use gpui_kit::{App, SharedString};
 use gpui_rich::gpui::view::ViewQuery;
 use gpui_rich::model::command::RichCommand;
+use std::path::PathBuf;
 
 /// A change requested by an app control or host integration.
 #[derive(Debug)]
@@ -16,13 +17,27 @@ pub enum AppCommand {
     SetSoftBreaksVisible(bool),
     /// Open a fresh empty document tab and make it active.
     NewTab,
-    /// Open a document with `title` and exact UTF-8 `source` in a new tab.
+    /// Open a document with `title`, optional filesystem `path`, and exact UTF-8 `source` in a new tab.
     OpenDocument {
         /// Display title or file name for the opened tab.
         title: String,
         /// Exact UTF-8 Markdown source text.
         source: String,
+        /// Optional filesystem path watched for external changes on native targets.
+        #[cfg_attr(target_family = "wasm", serde(default))]
+        path: Option<PathBuf>,
     },
+    /// Apply an externally detected disk change to the tab with `tab_id`.
+    ExternalFileChanged {
+        /// Identifier of the affected tab.
+        tab_id: u64,
+        /// Latest UTF-8 Markdown text read from disk.
+        source: String,
+    },
+    /// Reload the tab matching `tab_id` from disk, discarding local unsaved edits.
+    ReloadFromDisk(u64),
+    /// Dismiss the external change warning ribbon for the tab matching `tab_id`.
+    DismissExternalChange(u64),
     /// Activate the document tab at the given zero-based index.
     SelectTab(usize),
     /// Close the document tab matching the given tab identifier.
@@ -145,6 +160,17 @@ impl AppQuery for ActiveOutlineHeadings {
 
     fn execute(self, app: &RichmarkApp, context: &App) -> Self::Output {
         app.active_outline_headings(context)
+    }
+}
+
+/// Whether the active document tab has an unresolved external disk change.
+pub struct ActiveExternalChangePending;
+
+impl AppQuery for ActiveExternalChangePending {
+    type Output = bool;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.active_external_change_pending()
     }
 }
 

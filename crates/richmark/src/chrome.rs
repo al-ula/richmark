@@ -2,8 +2,8 @@
 
 use crate::RichmarkApp;
 use crate::app_commands::{
-    ActiveDocumentStats, ActiveOutlineHeadings, ActiveTabIndex, ActiveWindowTitle, AppCommand,
-    FooterVisible, SidebarOpen, SoftBreaksVisible, SourceRevealed,
+    ActiveDocumentStats, ActiveExternalChangePending, ActiveOutlineHeadings, ActiveTabIndex,
+    ActiveWindowTitle, AppCommand, FooterVisible, SidebarOpen, SoftBreaksVisible, SourceRevealed,
 };
 use gpui_kit::assets::{IconName, icon_assets};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -12,7 +12,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
@@ -32,6 +32,8 @@ icon_assets!(
         PanelLeft,
         PanelLeftClose,
         PanelLeftOpen,
+        RefreshCw,
+        TriangleAlert,
         Upload,
         WindowClose,
         WindowMaximize,
@@ -437,6 +439,59 @@ pub fn render_sidebar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
                     .overflow_y_scrollbar()
                     .id("outline-list")
                     .children(items),
+            )
+            .into_any_element(),
+    )
+}
+
+/// Renders the warning ribbon above the footer when the active document changed on disk
+/// while local unsaved edits exist.
+pub fn render_external_change_ribbon(
+    app: &RichmarkApp,
+    context: &mut Context<RichmarkApp>,
+) -> Option<AnyElement> {
+    if !app.query(ActiveExternalChangePending, context) {
+        return None;
+    }
+
+    let tab_id = app.active_tab_id()?;
+    let theme = context.theme();
+
+    Some(
+        StatusBar::new()
+            .bg(theme.warning.opacity(0.12))
+            .border_color(theme.warning.opacity(0.35))
+            .text_color(theme.foreground)
+            .left(
+                Icon::new(IconName::TriangleAlert)
+                    .small()
+                    .text_color(theme.warning),
+            )
+            .left("File changed on disk while you have unsaved edits.")
+            .right(
+                Button::new("external-change-reload")
+                    .warning()
+                    .xsmall()
+                    .icon(IconName::RefreshCw)
+                    .label("Reload")
+                    .tooltip("Discard local edits and reload from disk")
+                    .on_click(context.listener(move |this, _event, window, context| {
+                        this.dispatch_command_in_window(
+                            AppCommand::ReloadFromDisk(tab_id),
+                            window,
+                            context,
+                        );
+                    })),
+            )
+            .right(
+                Button::new("external-change-keep")
+                    .ghost()
+                    .xsmall()
+                    .label("Keep changes")
+                    .tooltip("Dismiss warning and keep local edits")
+                    .on_click(context.listener(move |this, _event, _window, context| {
+                        this.dispatch_command(AppCommand::DismissExternalChange(tab_id), context);
+                    })),
             )
             .into_any_element(),
     )

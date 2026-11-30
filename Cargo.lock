@@ -6206,10 +6206,12 @@ dependencies = [
 name = "richmark"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "gpui-kit",
  "gpui-rich",
  "js-sys",
  "log",
+ "notify",
  "serde",
  "serde_json",
  "wasm-bindgen",

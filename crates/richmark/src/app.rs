@@ -3,12 +3,15 @@
 //! App chrome uses the active gpui-kit theme; each tab's editor uses its gpui-rich projection.
 
 use crate::app_commands::{AppCommand, AppQuery, SourceRevealed};
-use crate::chrome::{render_footer_bar, render_sidebar, render_tab_bar, render_title_bar};
+use crate::chrome::{
+    render_external_change_ribbon, render_footer_bar, render_sidebar, render_tab_bar,
+    render_title_bar,
+};
 use crate::document_tab::{
     DocumentStats, DocumentTab, OutlineHeading, StatusMetric, next_active_index_after_close,
 };
 #[cfg(not(target_family = "wasm"))]
-use gpui_kit::AppContext as _;
+use crate::file_watcher::FileWatcher;
 use gpui_kit::base::FocusableExt as _;
 use gpui_kit::base::Theme as BaseTheme;
 use gpui_kit::component::ActiveTheme as _;
@@ -17,8 +20,11 @@ use gpui_kit::{
     App, Context, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString, Styled as _,
     Subscription, Window, div,
 };
+#[cfg(not(target_family = "wasm"))]
+use gpui_kit::{AppContext as _, Task};
 use gpui_rich::gpui::view::{RichDocumentView, RichEditor};
 use gpui_rich::model::command::CommandOutcome;
+use std::path::PathBuf;
 
 /// Main Richmark window view containing the title bar, auto-hiding tab strip, sidebar,
 /// active Markdown editor, and footer status bar.
@@ -32,6 +38,10 @@ pub struct RichmarkApp {
     footer_visible: bool,
     soft_breaks_visible: bool,
     status_metric: StatusMetric,
+    #[cfg(not(target_family = "wasm"))]
+    file_watcher: Option<FileWatcher>,
+    #[cfg(not(target_family = "wasm"))]
+    _file_watch_task: Option<Task<()>>,
     _theme_subscription: Subscription,
 }
 
@@ -47,7 +57,7 @@ impl RichmarkApp {
         window: &mut Window,
         context: &mut Context<Self>,
     ) -> Self {
-        let initial_tab = DocumentTab::new(1, "Untitled", source.into(), false, context);
+        let initial_tab = DocumentTab::new(1, "Untitled", None, source.into(), false, context);
         let initial_focus = initial_tab
             .document_view()
             .read(context)
@@ -64,6 +74,18 @@ impl RichmarkApp {
             context.notify();
         });
 
+        #[cfg(not(target_family = "wasm"))]
+        let (file_watcher, file_watch_task) = match FileWatcher::new() {
+            Ok((watcher, receiver)) => {
+                let task = spawn_file_watch_task(receiver, context);
+                (Some(watcher), Some(task))
+            }
+            Err(error) => {
+                eprintln!("richmark: failed to start file watcher: {error}");
+                (None, None)
+            }
+        };
+
         Self {
             tabs: vec![initial_tab],
             active_tab_index: 0,
@@ -74,6 +96,10 @@ impl RichmarkApp {
             footer_visible: true,
             soft_breaks_visible: false,
             status_metric: StatusMetric::default(),
+            #[cfg(not(target_family = "wasm"))]
+            file_watcher,
+            #[cfg(not(target_family = "wasm"))]
+            _file_watch_task: file_watch_task,
             _theme_subscription: theme_subscription,
         }
     }
@@ -102,10 +128,14 @@ impl RichmarkApp {
             AppCommand::NewTab => {
                 let title = format!("Untitled {}", self.next_untitled_number);
                 self.next_untitled_number += 1;
-                self.push_tab(title, String::new(), context);
+                self.push_tab(title, None, String::new(), context);
                 CommandOutcome::Executed
             }
-            AppCommand::OpenDocument { title, source } => {
+            AppCommand::OpenDocument {
+                title,
+                source,
+                path,
+            } => {
                 let normalized_title = if title.trim().is_empty() {
                     let fallback = format!("Untitled {}", self.next_untitled_number);
                     self.next_untitled_number += 1;
@@ -113,8 +143,41 @@ impl RichmarkApp {
                 } else {
                     title
                 };
-                self.push_tab(normalized_title, source, context);
+                self.push_tab(normalized_title, path, source, context);
                 CommandOutcome::Executed
+            }
+            AppCommand::ExternalFileChanged { tab_id, source } => {
+                let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id() == tab_id) else {
+                    return CommandOutcome::NoOp;
+                };
+                if tab.apply_external_change(source, context) {
+                    context.notify();
+                    CommandOutcome::Executed
+                } else {
+                    CommandOutcome::NoOp
+                }
+            }
+            AppCommand::ReloadFromDisk(tab_id) => {
+                let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id() == tab_id) else {
+                    return CommandOutcome::NoOp;
+                };
+                if tab.reload_from_disk(context) {
+                    context.notify();
+                    CommandOutcome::Executed
+                } else {
+                    CommandOutcome::NoOp
+                }
+            }
+            AppCommand::DismissExternalChange(tab_id) => {
+                let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id() == tab_id) else {
+                    return CommandOutcome::NoOp;
+                };
+                if tab.dismiss_external_change() {
+                    context.notify();
+                    CommandOutcome::Executed
+                } else {
+                    CommandOutcome::NoOp
+                }
             }
             AppCommand::SelectTab(index) => {
                 if index >= self.tabs.len() {
@@ -132,11 +195,17 @@ impl RichmarkApp {
                     return CommandOutcome::NoOp;
                 };
 
+                #[cfg(not(target_family = "wasm"))]
+                if let Some(watcher) = self.file_watcher.as_mut() {
+                    watcher.unwatch_tab(tab_id);
+                }
+
                 if self.tabs.len() <= 1 {
                     let replacement_id = self.allocate_tab_id();
                     let replacement = DocumentTab::new(
                         replacement_id,
                         "Untitled",
+                        None,
                         String::new(),
                         self.soft_breaks_visible,
                         context,
@@ -222,6 +291,7 @@ impl RichmarkApp {
             command,
             AppCommand::NewTab
                 | AppCommand::OpenDocument { .. }
+                | AppCommand::ReloadFromDisk(_)
                 | AppCommand::SelectTab(_)
                 | AppCommand::CloseTab(_)
         );
@@ -282,7 +352,11 @@ impl RichmarkApp {
                             if let Some(app_entity) = weak_app.upgrade() {
                                 app_entity.update(application, |app, context| {
                                     app.dispatch_command_in_window(
-                                        AppCommand::OpenDocument { title, source },
+                                        AppCommand::OpenDocument {
+                                            title,
+                                            source,
+                                            path: Some(path),
+                                        },
                                         window,
                                         context,
                                     );
@@ -382,6 +456,22 @@ impl RichmarkApp {
             .unwrap_or_default()
     }
 
+    pub(crate) fn active_external_change_pending(&self) -> bool {
+        self.active_tab()
+            .is_some_and(DocumentTab::has_external_change)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn matching_watched_tabs(
+        &self,
+        changed_paths: &std::collections::HashSet<PathBuf>,
+    ) -> Vec<(u64, PathBuf)> {
+        self.file_watcher
+            .as_ref()
+            .map(|watcher| watcher.matching_tabs(changed_paths))
+            .unwrap_or_default()
+    }
+
     pub(crate) fn active_cursor_byte_offset(&self, context: &App) -> usize {
         self.active_tab()
             .map(|tab| tab.cursor_byte_offset(context))
@@ -406,11 +496,21 @@ impl RichmarkApp {
     fn push_tab(
         &mut self,
         title: impl Into<SharedString>,
+        path: Option<PathBuf>,
         source: String,
         context: &mut Context<Self>,
     ) {
         let id = self.allocate_tab_id();
-        let tab = DocumentTab::new(id, title, source, self.soft_breaks_visible, context);
+        #[cfg(not(target_family = "wasm"))]
+        if let (Some(watcher), Some(watch_path)) = (self.file_watcher.as_mut(), path.as_deref())
+            && let Err(error) = watcher.watch_tab(id, watch_path)
+        {
+            eprintln!(
+                "richmark: failed to watch {}: {error}",
+                watch_path.display()
+            );
+        }
+        let tab = DocumentTab::new(id, title, path, source, self.soft_breaks_visible, context);
         self.tabs.push(tab);
         self.active_tab_index = self.tabs.len().saturating_sub(1);
         context.notify();
@@ -429,6 +529,7 @@ impl Render for RichmarkApp {
         let title_bar = render_title_bar(self, context);
         let tab_bar = render_tab_bar(self, context);
         let sidebar = render_sidebar(self, context);
+        let external_change_ribbon = render_external_change_ribbon(self, context);
         let footer_bar = render_footer_bar(self, context);
         let active_editor = self
             .active_tab()
@@ -461,6 +562,82 @@ impl Render for RichmarkApp {
                             .children(active_editor),
                     ),
             )
+            .when_some(external_change_ribbon, |container, ribbon| {
+                container.child(ribbon)
+            })
             .when_some(footer_bar, |container, bar| container.child(bar))
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn spawn_file_watch_task(
+    receiver: async_channel::Receiver<Vec<PathBuf>>,
+    context: &mut Context<RichmarkApp>,
+) -> Task<()> {
+    context.spawn(async move |weak_app, async_app| {
+        use std::collections::HashSet;
+        use std::time::Duration;
+
+        while let Ok(initial_paths) = receiver.recv().await {
+            let mut changed_paths: HashSet<PathBuf> = initial_paths.into_iter().collect();
+
+            // Coalesce burst filesystem events from atomic save-and-rename editors.
+            async_app
+                .background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
+            while let Ok(more_paths) = receiver.try_recv() {
+                changed_paths.extend(more_paths);
+            }
+
+            let matched_tabs = match weak_app.read_with(async_app, |app, _context| {
+                app.matching_watched_tabs(&changed_paths)
+            }) {
+                Ok(tabs) => tabs,
+                Err(_) => break,
+            };
+
+            if matched_tabs.is_empty() {
+                continue;
+            }
+
+            let updates = async_app
+                .background_executor()
+                .spawn(async move {
+                    let mut read_updates = Vec::with_capacity(matched_tabs.len());
+                    for (tab_id, path) in matched_tabs {
+                        match std::fs::read_to_string(&path) {
+                            Ok(source) => read_updates.push((tab_id, source)),
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(error) => {
+                                eprintln!(
+                                    "richmark: failed to read watched file {}: {error}",
+                                    path.display()
+                                );
+                            }
+                        }
+                    }
+                    read_updates
+                })
+                .await;
+
+            if updates.is_empty() {
+                continue;
+            }
+
+            if weak_app
+                .update(async_app, |app, context| {
+                    for (tab_id, source) in updates {
+                        app.dispatch_command(
+                            AppCommand::ExternalFileChanged { tab_id, source },
+                            context,
+                        );
+                    }
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
 }

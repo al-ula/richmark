@@ -11,6 +11,60 @@ use gpui_rich::gpui::{
     view::{ConfigChange, RichDocumentView, ThemeSource, ViewConfigPatch},
 };
 use gpui_rich::model::source::SourceBuffer;
+use std::path::{Path, PathBuf};
+
+/// Decision taken when a watched document's contents change on disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExternalChangeDecision {
+    /// Disk contents match the active state or were already dismissed.
+    NoOp,
+    /// Document has no unsaved edits, so replace the editor buffer directly.
+    AutoReload,
+    /// Disk contents now match the user's edited buffer; clear dirty and conflict state.
+    SyncClean,
+    /// Disk contents reverted to the original saved snapshot; clear any pending conflict.
+    ClearConflict,
+    /// Document has unsaved edits that diverge from disk; show the conflict warning ribbon.
+    ShowConflict,
+}
+
+/// Evaluates how an external disk update should affect a tab based on its current state.
+pub fn decide_external_change(
+    saved_source: &str,
+    current_source: &str,
+    disk_source: &str,
+    pending_external_source: Option<&str>,
+    dismissed_external_source: Option<&str>,
+) -> ExternalChangeDecision {
+    let is_dirty = current_source != saved_source;
+    if !is_dirty {
+        if disk_source == saved_source {
+            if pending_external_source.is_some() {
+                return ExternalChangeDecision::ClearConflict;
+            }
+            return ExternalChangeDecision::NoOp;
+        }
+        return ExternalChangeDecision::AutoReload;
+    }
+
+    if disk_source == current_source {
+        return ExternalChangeDecision::SyncClean;
+    }
+    if disk_source == saved_source {
+        if pending_external_source.is_some() {
+            return ExternalChangeDecision::ClearConflict;
+        }
+        return ExternalChangeDecision::NoOp;
+    }
+    if dismissed_external_source == Some(disk_source) {
+        return ExternalChangeDecision::NoOp;
+    }
+    if pending_external_source == Some(disk_source) {
+        return ExternalChangeDecision::NoOp;
+    }
+
+    ExternalChangeDecision::ShowConflict
+}
 
 /// A Markdown heading entry shown in the document outline sidebar.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,16 +150,20 @@ impl StatusMetric {
 pub struct DocumentTab {
     id: u64,
     title: SharedString,
+    path: Option<PathBuf>,
     saved_source: String,
+    pending_external_source: Option<String>,
+    dismissed_external_source: Option<String>,
     document_view: Entity<RichDocumentView>,
     _observer: Subscription,
 }
 
 impl DocumentTab {
-    /// Creates a new document tab initialized with `title` and exact UTF-8 `source`.
+    /// Creates a new document tab initialized with `title`, optional filesystem `path`, and exact UTF-8 `source`.
     pub fn new<V: 'static>(
         id: u64,
         title: impl Into<SharedString>,
+        path: Option<PathBuf>,
         source: String,
         show_soft_breaks: bool,
         context: &mut Context<V>,
@@ -136,7 +194,10 @@ impl DocumentTab {
         Self {
             id,
             title: title.into(),
+            path,
             saved_source,
+            pending_external_source: None,
+            dismissed_external_source: None,
             document_view,
             _observer: observer,
         }
@@ -167,9 +228,122 @@ impl DocumentTab {
         &self.title
     }
 
+    /// Filesystem path associated with this document tab, if opened from disk.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
     /// Underlying editor entity for this tab.
     pub fn document_view(&self) -> &Entity<RichDocumentView> {
         &self.document_view
+    }
+
+    /// Returns whether the document has an unresolved external disk modification.
+    pub fn has_external_change(&self) -> bool {
+        self.pending_external_source.is_some()
+    }
+
+    /// Applies an external disk update, auto-reloading clean buffers or flagging a conflict.
+    ///
+    /// Returns `true` when the tab's visible state or buffer changed.
+    pub fn apply_external_change<V: 'static>(
+        &mut self,
+        disk_source: String,
+        context: &mut Context<V>,
+    ) -> bool {
+        let current_source = self
+            .document_view
+            .read(context)
+            .source_buffer()
+            .map(|buffer| buffer.text().to_string())
+            .unwrap_or_default();
+
+        match decide_external_change(
+            &self.saved_source,
+            &current_source,
+            &disk_source,
+            self.pending_external_source.as_deref(),
+            self.dismissed_external_source.as_deref(),
+        ) {
+            ExternalChangeDecision::NoOp => false,
+            ExternalChangeDecision::AutoReload => {
+                self.replace_source(disk_source, context);
+                true
+            }
+            ExternalChangeDecision::SyncClean => {
+                self.saved_source = disk_source;
+                self.pending_external_source = None;
+                self.dismissed_external_source = None;
+                true
+            }
+            ExternalChangeDecision::ClearConflict => {
+                self.pending_external_source = None;
+                self.dismissed_external_source = None;
+                true
+            }
+            ExternalChangeDecision::ShowConflict => {
+                self.pending_external_source = Some(disk_source);
+                self.dismissed_external_source = None;
+                true
+            }
+        }
+    }
+
+    /// Replaces the tab's buffer with the latest external disk contents, discarding local edits.
+    ///
+    /// Returns `true` when a reload was performed.
+    pub fn reload_from_disk<V: 'static>(&mut self, context: &mut Context<V>) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        let disk_source = self
+            .path
+            .as_deref()
+            .and_then(|path| match std::fs::read_to_string(path) {
+                Ok(contents) => Some(contents),
+                Err(error) => {
+                    eprintln!("richmark: failed to reload {}: {error}", path.display());
+                    None
+                }
+            })
+            .or_else(|| self.pending_external_source.take());
+
+        #[cfg(target_family = "wasm")]
+        let disk_source = self.pending_external_source.take();
+
+        let Some(source) = disk_source else {
+            return false;
+        };
+
+        self.replace_source(source, context);
+        true
+    }
+
+    /// Dismisses the pending external change warning ribbon while keeping local unsaved edits.
+    ///
+    /// Returns `true` if a pending warning was dismissed.
+    pub fn dismiss_external_change(&mut self) -> bool {
+        let Some(pending) = self.pending_external_source.take() else {
+            return false;
+        };
+        self.dismissed_external_source = Some(pending);
+        true
+    }
+
+    fn replace_source<V: 'static>(&mut self, source: String, context: &mut Context<V>) {
+        self.saved_source = source.clone();
+        self.pending_external_source = None;
+        self.dismissed_external_source = None;
+
+        self.document_view.update(context, |view, view_context| {
+            let was_revealed = view.source_syntax_revealed().unwrap_or(false);
+            let previous_cursor = view.source_selection().map(|range| range.end).unwrap_or(0);
+            let clamped_cursor = clamp_to_char_boundary(&source, previous_cursor);
+
+            view.set_source_buffer(SourceBuffer::new(source), view_context);
+            if was_revealed {
+                view.reveal_source(true, view_context);
+            }
+            view.select_source(clamped_cursor, clamped_cursor, view_context);
+        });
     }
 
     /// Returns whether the current buffer differs from the last saved or opened snapshot.
@@ -655,9 +829,51 @@ fn configure_document_view(
 #[cfg(test)]
 mod tests {
     use super::{
-        DocumentStats, compute_document_stats, extract_outline_headings,
-        next_active_index_after_close,
+        DocumentStats, ExternalChangeDecision, compute_document_stats, decide_external_change,
+        extract_outline_headings, next_active_index_after_close,
     };
+
+    #[test]
+    fn external_change_decision_handles_auto_reload_and_conflicts() {
+        // Clean tab auto-reloads on external modification, ignores unchanged disk snapshot.
+        assert_eq!(
+            decide_external_change("v1", "v1", "v1", None, None),
+            ExternalChangeDecision::NoOp
+        );
+        assert_eq!(
+            decide_external_change("v1", "v1", "v2", None, None),
+            ExternalChangeDecision::AutoReload
+        );
+
+        // Dirty tab shows conflict on diverging disk content, suppresses duplicates and dismissed content.
+        assert_eq!(
+            decide_external_change("v1", "local", "v2", None, None),
+            ExternalChangeDecision::ShowConflict
+        );
+        assert_eq!(
+            decide_external_change("v1", "local", "v2", Some("v2"), None),
+            ExternalChangeDecision::NoOp
+        );
+        assert_eq!(
+            decide_external_change("v1", "local", "v2", None, Some("v2")),
+            ExternalChangeDecision::NoOp
+        );
+        // Newer disk change after dismissal re-triggers the conflict ribbon.
+        assert_eq!(
+            decide_external_change("v1", "local", "v3", None, Some("v2")),
+            ExternalChangeDecision::ShowConflict
+        );
+        // Disk matching local edits clears dirty and conflict state.
+        assert_eq!(
+            decide_external_change("v1", "local", "local", Some("v2"), None),
+            ExternalChangeDecision::SyncClean
+        );
+        // Disk reverting to original saved snapshot clears pending conflict.
+        assert_eq!(
+            decide_external_change("v1", "local", "v1", Some("v2"), None),
+            ExternalChangeDecision::ClearConflict
+        );
+    }
 
     #[test]
     fn outline_extracts_headings_and_skips_fenced_code() {
