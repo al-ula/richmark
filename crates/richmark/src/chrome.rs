@@ -397,7 +397,7 @@ pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
             .py_1()
             .child(
                 TabBar::new("document-tabs")
-                    .outline()
+                    .segmented()
                     .small()
                     .max_width(px(200.0))
                     .track_scroll(app.tab_scroll_handle())
