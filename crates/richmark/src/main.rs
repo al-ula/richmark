@@ -38,6 +38,7 @@ fn main() {
             richmark::register_bundled_themes(context);
             Theme::set_scrollbar_mode(ScrollbarMode::Hover, context);
             register_default_keybindings(context);
+            richmark::register_keybindings(context);
 
             let bounds = Bounds::centered(None, size(px(1080.0), px(780.0)), context);
             let options = WindowOptions {

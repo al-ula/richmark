@@ -259,6 +259,7 @@ pub fn start(fonts: js_sys::Array) -> Result<(), JsValue> {
         crate::register_bundled_themes(context);
         Theme::set_scrollbar_mode(ScrollbarMode::Hover, context);
         register_default_keybindings(context);
+        crate::register_keybindings(context);
 
         if let Err(error) = context.text_system().add_fonts(font_blobs) {
             log::error!("richmark: failed to register web fonts: {error}");

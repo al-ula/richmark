@@ -2,7 +2,9 @@
 //!
 //! App chrome uses the active gpui-kit theme; each tab's editor uses its gpui-rich projection.
 
-use crate::app_commands::{AppCommand, AppQuery, SourceRevealed};
+#[cfg(not(target_family = "wasm"))]
+use crate::app_commands::SaveAs;
+use crate::app_commands::{AppCommand, AppQuery, RICHMARK_KEY_CONTEXT, Save, SourceRevealed};
 use crate::chrome::{
     render_external_change_ribbon, render_footer_bar, render_sidebar, render_tab_bar,
     render_title_bar,
@@ -19,8 +21,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyWindowHandle, App, Context, IntoElement, ParentElement as _, Render, ScrollHandle,
-    SharedString, Styled as _, Subscription, Window, div,
+    AnyWindowHandle, App, Context, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, ScrollHandle, SharedString, Styled as _, Subscription, Window, div,
 };
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::{AppContext as _, Task};
@@ -34,6 +36,7 @@ use std::{io::Write as _, path::Path};
 /// active Markdown editor, and footer status bar.
 pub struct RichmarkApp {
     window: AnyWindowHandle,
+    focus_handle: FocusHandle,
     tabs: Vec<DocumentTab>,
     active_tab_index: usize,
     next_tab_id: u64,
@@ -100,6 +103,7 @@ impl RichmarkApp {
 
         Self {
             window: window.window_handle(),
+            focus_handle: context.focus_handle(),
             tabs: vec![initial_tab],
             active_tab_index: 0,
             next_tab_id: 2,
@@ -735,6 +739,10 @@ impl RichmarkApp {
         context.notify();
     }
 
+    pub(crate) fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
     fn focus_active_editor(&self, window: &mut Window, context: &mut Context<Self>) {
         if let Some(tab) = self.active_tab() {
             let focus_handle = tab.document_view().read(context).focus_handle.clone();
@@ -756,8 +764,18 @@ impl Render for RichmarkApp {
         let background = context.theme().background;
         let foreground = context.theme().foreground;
 
-        div()
-            .flex()
+        let root = div()
+            .key_context(RICHMARK_KEY_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .on_action(context.listener(|this, _: &Save, _window, context| {
+                this.dispatch_command(AppCommand::SaveDocument, context);
+            }));
+        #[cfg(not(target_family = "wasm"))]
+        let root = root.on_action(context.listener(|this, _: &SaveAs, _window, context| {
+            this.dispatch_command(AppCommand::SaveDocumentAs, context);
+        }));
+
+        root.flex()
             .flex_col()
             .size_full()
             .bg(background)

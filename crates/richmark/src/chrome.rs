@@ -1,9 +1,12 @@
 //! Application chrome rendering: title bar, auto-hiding tab strip, sidebar, and footer status bar.
 
 use crate::RichmarkApp;
+#[cfg(not(target_family = "wasm"))]
+use crate::app_commands::SaveAs;
 use crate::app_commands::{
     ActiveDocumentStats, ActiveExternalChangePending, ActiveOutlineHeadings, ActiveTabIndex,
-    ActiveWindowTitle, AppCommand, FooterVisible, SidebarOpen, SoftBreaksVisible, SourceRevealed,
+    ActiveWindowTitle, AppCommand, FooterVisible, Save, SidebarOpen, SoftBreaksVisible,
+    SourceRevealed,
 };
 use gpui_kit::WeakEntity;
 use gpui_kit::assets::{IconName, icon_assets};
@@ -56,6 +59,7 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
     let footer_visible = app.query(FooterVisible, context);
     let window_title = app.query(ActiveWindowTitle, context);
     let active_tab_id = app.active_tab_id();
+    let app_focus = app.focus_handle();
     let editor_focus = app
         .editor(context)
         .map(|editor| editor.focus_handle.clone());
@@ -163,6 +167,7 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
                                     Anchor::TopRight,
                                     move |menu, window, context| {
                                         let file_app = file_app.clone();
+                                        let file_focus = app_focus.clone();
                                         let view_app = app_entity.clone();
                                         let settings_app = app_entity.clone();
                                         let menu = menu.submenu(
@@ -178,6 +183,7 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
 
                                                 let open_app = file_app.clone();
                                                 let menu = menu
+                                                    .action_context(file_focus.clone())
                                                     .item(command_item(
                                                         "New Document",
                                                         &file_app,
@@ -199,17 +205,15 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
                                                         },
                                                     ))
                                                     .separator()
-                                                    .item(command_item(
-                                                        save_label,
-                                                        &file_app,
-                                                        || AppCommand::SaveDocument,
-                                                    ));
+                                                    .item(
+                                                        PopupMenuItem::new(save_label)
+                                                            .action(Box::new(Save)),
+                                                    );
                                                 #[cfg(not(target_family = "wasm"))]
-                                                let menu = menu.item(command_item(
-                                                    "Save As…",
-                                                    &file_app,
-                                                    || AppCommand::SaveDocumentAs,
-                                                ));
+                                                let menu = menu.item(
+                                                    PopupMenuItem::new("Save As…")
+                                                        .action(Box::new(SaveAs)),
+                                                );
                                                 menu.separator().item(match active_tab_id {
                                                     Some(tab_id) => command_item(
                                                         "Close Tab",

@@ -17,4 +17,5 @@ mod theme_settings;
 pub mod web;
 
 pub use app::RichmarkApp;
+pub use app_commands::register_keybindings;
 pub use theme_settings::register_bundled_themes;

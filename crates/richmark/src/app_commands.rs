@@ -3,10 +3,38 @@
 use crate::RichmarkApp;
 use crate::document_tab::{DocumentStats, OutlineHeading};
 use gpui_kit::component::ThemeMode;
-use gpui_kit::{App, SharedString};
+use gpui_kit::{App, KeyBinding, SharedString};
 use gpui_rich::gpui::view::ViewQuery;
 use gpui_rich::model::command::RichCommand;
 use std::path::PathBuf;
+
+/// GPUI key context active across the Richmark application shell.
+pub const RICHMARK_KEY_CONTEXT: &str = "Richmark";
+
+gpui_kit::actions!(richmark, [Save]);
+#[cfg(not(target_family = "wasm"))]
+gpui_kit::actions!(richmark, [SaveAs]);
+
+/// Registers Richmark application keybindings scoped to [`RICHMARK_KEY_CONTEXT`].
+pub fn register_keybindings(context: &mut App) {
+    let key_context = Some(RICHMARK_KEY_CONTEXT);
+    // Match the runtime host OS so WebAssembly builds follow macOS vs non-macOS conventions.
+    let bindings = if context.platform_info().is_mac() {
+        vec![
+            KeyBinding::new("cmd-s", Save, key_context),
+            #[cfg(not(target_family = "wasm"))]
+            KeyBinding::new("cmd-shift-s", SaveAs, key_context),
+        ]
+    } else {
+        vec![
+            KeyBinding::new("ctrl-s", Save, key_context),
+            #[cfg(not(target_family = "wasm"))]
+            KeyBinding::new("ctrl-shift-s", SaveAs, key_context),
+        ]
+    };
+
+    context.bind_keys(bindings);
+}
 
 /// A change requested by an app control or host integration.
 #[derive(Debug)]
