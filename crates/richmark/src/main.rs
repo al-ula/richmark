@@ -35,6 +35,7 @@ fn main() {
         .with_assets(DesktopAssets)
         .run(|context: &mut App| {
             gpui_kit::init(context);
+            richmark::register_bundled_themes(context);
             Theme::set_scrollbar_mode(ScrollbarMode::Hover, context);
             register_default_keybindings(context);
 

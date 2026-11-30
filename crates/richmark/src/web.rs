@@ -10,6 +10,14 @@
 //! richmark.query({ Editor: "ToolbarState" });
 //! ```
 //!
+//! Theme commands use gpui-kit's theme set format and `light` / `dark` modes:
+//! ```js
+//! richmark.dispatchCommand({ ImportThemeJson: themeFileText });
+//! richmark.dispatchCommand({ AssignTheme: { mode: "dark", name: "Default Dark" } });
+//! richmark.dispatchCommand({ SetThemeSelection: "auto" }); // or "light" / "dark"
+//! richmark.query("ThemeSettings");
+//! ```
+//!
 //! `Editor` takes the serialized form of `gpui-rich`'s `RichCommand`. Rust-only
 //! typed extension invocations cannot be deserialized. Dispatch returns a
 //! camelCase outcome string, including policy rejections; invalid requests throw.
@@ -18,7 +26,7 @@ use crate::RichmarkApp;
 use crate::app_commands::{
     ActiveDocumentStats, ActiveExternalChangePending, ActiveTabIndex, ActiveWindowTitle,
     AppCommand, EditorQuery, FooterVisible, SidebarOpen, SoftBreaksVisible, SourceRevealed,
-    TabCount,
+    TabCount, ThemeSettings,
 };
 use crate::chrome::RichmarkIcons;
 use gpui_kit::component::scroll::ScrollbarMode;
@@ -63,6 +71,7 @@ enum WebQuery {
     FooterVisible,
     ActiveDocumentStats,
     ActiveExternalChangePending,
+    ThemeSettings,
     Editor(WebEditorQuery),
 }
 
@@ -144,6 +153,9 @@ pub fn query_json(query: &str) -> Result<String, JsValue> {
                 }
                 WebQuery::ActiveExternalChangePending => {
                     serde_json::to_string(&app.query(ActiveExternalChangePending, context))
+                }
+                WebQuery::ThemeSettings => {
+                    serde_json::to_string(&app.query(ThemeSettings, context))
                 }
                 WebQuery::Editor(WebEditorQuery::ToolbarState) => {
                     serde_json::to_string(&app.query(EditorQuery(ToolbarState), context))
@@ -244,6 +256,7 @@ pub fn start(fonts: js_sys::Array) -> Result<(), JsValue> {
 
     application.run(move |context: &mut App| {
         gpui_kit::init(context);
+        crate::register_bundled_themes(context);
         Theme::set_scrollbar_mode(ScrollbarMode::Hover, context);
         register_default_keybindings(context);
 

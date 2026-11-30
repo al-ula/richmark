@@ -12,6 +12,7 @@ use crate::document_tab::{
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::file_watcher::FileWatcher;
+use crate::theme_settings;
 use gpui_kit::base::FocusableExt as _;
 use gpui_kit::base::Theme as BaseTheme;
 use gpui_kit::component::ActiveTheme as _;
@@ -47,6 +48,7 @@ pub struct RichmarkApp {
     #[cfg(not(target_family = "wasm"))]
     _file_watch_task: Option<Task<()>>,
     _theme_subscription: Subscription,
+    _appearance_subscription: Subscription,
 }
 
 impl RichmarkApp {
@@ -61,6 +63,12 @@ impl RichmarkApp {
         window: &mut Window,
         context: &mut Context<Self>,
     ) -> Self {
+        theme_settings::follow_appearance(window.appearance(), context);
+        let appearance_subscription = context
+            .observe_window_appearance(window, |_, window, context| {
+                theme_settings::follow_appearance(window.appearance(), context)
+            });
+
         let initial_tab = DocumentTab::new_untitled(1, "Untitled", source.into(), false, context);
         let initial_focus = initial_tab
             .document_view()
@@ -106,6 +114,7 @@ impl RichmarkApp {
             #[cfg(not(target_family = "wasm"))]
             _file_watch_task: file_watch_task,
             _theme_subscription: theme_subscription,
+            _appearance_subscription: appearance_subscription,
         }
     }
 
@@ -116,6 +125,27 @@ impl RichmarkApp {
         context: &mut Context<Self>,
     ) -> CommandOutcome {
         match command {
+            AppCommand::ImportThemeJson(json) => {
+                let outcome = theme_settings::import(&json, context);
+                if outcome == CommandOutcome::Executed {
+                    context.notify();
+                }
+                outcome
+            }
+            AppCommand::AssignTheme { mode, name } => {
+                let outcome = theme_settings::assign(mode, &name, context);
+                if outcome == CommandOutcome::Executed {
+                    context.notify();
+                }
+                outcome
+            }
+            AppCommand::SetThemeSelection(selection) => {
+                let outcome = theme_settings::set_selection(selection, context);
+                if outcome == CommandOutcome::Executed {
+                    context.notify();
+                }
+                outcome
+            }
             AppCommand::SetSourceRevealed(revealed) => match self.query(SourceRevealed, context) {
                 None => CommandOutcome::Unsupported,
                 Some(current) if current == revealed => CommandOutcome::NoOp,
@@ -306,6 +336,17 @@ impl RichmarkApp {
             self.focus_active_editor(window, context);
         }
         outcome
+    }
+
+    /// Opens the modal settings dialog for configuring application preferences.
+    pub fn open_settings(&self, window: &mut Window, context: &mut Context<Self>) {
+        let initial_snapshot = self.query(crate::app_commands::ThemeSettings, context);
+        theme_settings::open_settings_dialog(
+            context.entity().downgrade(),
+            initial_snapshot,
+            window,
+            context,
+        );
     }
 
     /// Opens a native file dialog to load a UTF-8 Markdown document into a new tab.

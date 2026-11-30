@@ -2,6 +2,7 @@
 
 use crate::RichmarkApp;
 use crate::document_tab::{DocumentStats, OutlineHeading};
+use gpui_kit::component::ThemeMode;
 use gpui_kit::{App, SharedString};
 use gpui_rich::gpui::view::ViewQuery;
 use gpui_rich::model::command::RichCommand;
@@ -56,6 +57,12 @@ pub enum AppCommand {
     CycleStatusMetric,
     /// Move the active editor cursor to a UTF-8 byte offset in the source buffer.
     JumpToOffset(usize),
+    /// Import gpui-kit theme-set JSON without assigning it. Existing mode/name pairs are kept.
+    ImportThemeJson(String),
+    /// Assign a theme name to one appearance slot without changing the selection policy.
+    AssignTheme { mode: ThemeMode, name: String },
+    /// Follow system appearance, or always use the light or dark slot.
+    SetThemeSelection(ThemeSelection),
     /// Run an editor command through the active editor's normal user dispatch path.
     Editor(RichCommand),
 }
@@ -178,6 +185,48 @@ impl AppQuery for ActiveExternalChangePending {
     fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
         app.active_external_change_pending()
     }
+}
+
+/// The selection policy, effective appearance slot, assignments, and available themes.
+pub struct ThemeSettings;
+
+impl AppQuery for ThemeSettings {
+    type Output = ThemeSettingsSnapshot;
+
+    fn execute(self, _app: &RichmarkApp, context: &App) -> Self::Output {
+        crate::theme_settings::snapshot(context)
+    }
+}
+
+/// Read-only app theme settings.
+#[derive(Debug)]
+#[cfg_attr(target_family = "wasm", derive(serde::Serialize))]
+pub struct ThemeSettingsSnapshot {
+    pub selection: ThemeSelection,
+    pub system_mode: ThemeMode,
+    pub mode: ThemeMode,
+    pub light: SharedString,
+    pub dark: SharedString,
+    pub available: Vec<ThemeChoice>,
+}
+
+/// Which appearance slot to use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(target_family = "wasm", derive(serde::Deserialize, serde::Serialize))]
+#[cfg_attr(target_family = "wasm", serde(rename_all = "snake_case"))]
+pub enum ThemeSelection {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
+/// A registered theme variant and its declared palette appearance.
+#[derive(Debug)]
+#[cfg_attr(target_family = "wasm", derive(serde::Serialize))]
+pub struct ThemeChoice {
+    pub name: SharedString,
+    pub mode: ThemeMode,
 }
 
 /// Forwards a typed query to the active editor without changing its result.

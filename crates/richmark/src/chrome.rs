@@ -27,6 +27,8 @@ icon_assets!(
     [
         Check,
         ChevronDown,
+        ChevronRight,
+        Close,
         Code,
         FilePlus,
         FolderOpen,
@@ -162,6 +164,7 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
                                     move |menu, window, context| {
                                         let file_app = file_app.clone();
                                         let view_app = app_entity.clone();
+                                        let settings_app = app_entity.clone();
                                         let menu = menu.submenu(
                                             "File",
                                             window,
@@ -289,6 +292,21 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
                                                 .checked(footer_visible),
                                             )
                                         })
+                                        .separator()
+                                        .item(
+                                            PopupMenuItem::new("Settings…").on_click(
+                                                move |_, window, application| {
+                                                    if let Some(entity) = settings_app.upgrade() {
+                                                        entity.update(
+                                                            application,
+                                                            |app, context| {
+                                                                app.open_settings(window, context);
+                                                            },
+                                                        );
+                                                    }
+                                                },
+                                            ),
+                                        )
                                     },
                                 ),
                         ),

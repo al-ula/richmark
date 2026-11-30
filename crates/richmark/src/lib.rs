@@ -11,8 +11,10 @@ pub mod markdown_source;
 pub mod slash_commands;
 pub mod table_picker;
 pub mod table_size_picker;
+mod theme_settings;
 
 #[cfg(target_family = "wasm")]
 pub mod web;
 
 pub use app::RichmarkApp;
+pub use theme_settings::register_bundled_themes;

@@ -718,23 +718,26 @@ impl RichTheme {
         resolved.canvas.text = colors.surface_foreground;
         resolved.canvas.inverse_text = colors.surface;
         resolved.canvas.muted_text = colors.muted_foreground;
+        resolved.canvas.link = colors.ring;
         resolved.canvas.selection_background = colors.selection;
+        resolved.canvas.search_match_background = colors.ring.alpha(0.25);
+        resolved.canvas.search_active_match_background = colors.ring.alpha(0.55);
         resolved.canvas.caret_color = colors.primary;
         resolved.canvas.accent = colors.primary;
         resolved.canvas.accent_foreground = colors.primary_foreground;
+        resolved.canvas.caret_radius = f32::from(radius.none);
 
         // Paper sheet chrome tokens
         resolved.paper.border = colors.border;
         resolved.paper.radius = f32::from(radius.sm);
-        if !shadow.sm.is_empty() {
-            resolved.paper.shadow = shadow.sm.clone();
-        }
+        resolved.paper.shadow.clone_from(&shadow.sm);
 
         // Document block tokens
         resolved.blocks.blockquote_rail = colors.border;
+        resolved.blocks.blockquote_rail_radius = f32::from(radius.sm);
         resolved.blocks.code_background = colors.muted;
         resolved.blocks.code_border = colors.border;
-        resolved.blocks.code_radius = f32::from(radius.md).max(2.0);
+        resolved.blocks.code_radius = f32::from(radius.md);
         resolved.blocks.inline_code_background = colors.muted.alpha(0.65);
         resolved.blocks.inline_code_radius = f32::from(radius.sm);
         resolved.blocks.table_header_background = colors.muted;
@@ -743,11 +746,34 @@ impl RichTheme {
         resolved.blocks.rule_color = colors.border;
         resolved.blocks.image_placeholder_background = colors.muted;
         resolved.blocks.image_placeholder_border = colors.border;
-        resolved.blocks.image_radius = f32::from(radius.sm).max(2.0);
+        resolved.blocks.image_radius = f32::from(radius.sm);
         resolved.blocks.checkbox_unchecked_background = colors.surface;
         resolved.blocks.checkbox_unchecked_border = colors.muted_foreground;
         resolved.blocks.checkbox_checked_background = colors.primary;
         resolved.blocks.checkbox_checked_foreground = colors.primary_foreground;
+        resolved.blocks.checkbox_radius = f32::from(radius.sm);
+        resolved.blocks.smart_chips = SmartChipPalette {
+            person: SmartChipColors {
+                background: colors.accent,
+                border: colors.ring,
+                text: colors.accent_foreground,
+            },
+            date: SmartChipColors {
+                background: colors.secondary,
+                border: colors.border,
+                text: colors.secondary_foreground,
+            },
+            document: SmartChipColors {
+                background: colors.muted,
+                border: colors.border,
+                text: colors.muted_foreground,
+            },
+            tag: SmartChipColors {
+                background: colors.primary,
+                border: colors.primary,
+                text: colors.primary_foreground,
+            },
+        };
 
         // Interactive UI chrome tokens
         if !typography.sans.is_empty() {
@@ -765,12 +791,10 @@ impl RichTheme {
         resolved.ui.popover_background = colors.surface;
         resolved.ui.popover_border = colors.border;
         resolved.ui.popover_radius = f32::from(radius.lg);
-        if !shadow.md.is_empty() {
-            resolved.ui.popover_shadow = shadow.md.clone();
-        }
+        resolved.ui.popover_shadow.clone_from(&shadow.md);
         resolved.ui.separator = colors.border;
         resolved.ui.item_hover_background = colors.accent;
-        resolved.ui.item_selected_background = colors.selection;
+        resolved.ui.item_selected_background = colors.primary.alpha(0.14);
         resolved.ui.item_selected_foreground = colors.primary;
         resolved.ui.control_background = colors.surface;
         resolved.ui.control_hover_background = colors.accent;
@@ -780,7 +804,7 @@ impl RichTheme {
             colors.primary.alpha(if is_dark { 0.18 } else { 0.14 });
         resolved.ui.control_active_border = colors.primary;
         resolved.ui.control_active_foreground = colors.primary;
-        resolved.ui.control_radius = f32::from(radius.sm).max(3.0);
+        resolved.ui.control_radius = f32::from(radius.sm);
         resolved.ui.primary_background = colors.primary;
         resolved.ui.primary_foreground = colors.primary_foreground;
         resolved.ui.primary_hover_background = colors.primary.alpha(0.88);
@@ -799,6 +823,9 @@ impl RichTheme {
 
         // Scrollbar tokens
         resolved.scrollbar.thumb = colors.muted_foreground.alpha(0.4);
+        resolved.scrollbar.radius = f32::from(radius.sm);
+        resolved.debug.line_outline = colors.ring.alpha(0.4);
+        resolved.debug.baseline = colors.destructive.alpha(0.55);
         resolved
     }
 
@@ -966,6 +993,20 @@ mod tests {
         assert_eq!(theme.ui.pill_radius, 512.0);
         assert_eq!(theme.ui.danger_foreground, base.tokens.colors.destructive);
         assert_eq!(theme.ui.focus_ring, base.tokens.colors.ring);
+        assert_eq!(
+            theme.canvas.search_match_background,
+            base.tokens.colors.ring.alpha(0.25)
+        );
+        assert_eq!(
+            theme.canvas.search_active_match_background,
+            base.tokens.colors.ring.alpha(0.55)
+        );
+        assert_eq!(
+            theme.blocks.smart_chips.person.border,
+            base.tokens.colors.ring
+        );
+        assert!(theme.paper.shadow.is_empty());
+        assert!(theme.ui.popover_shadow.is_empty());
 
         let original_popover_border = theme.ui.popover_border;
         theme.paper.border = gpui_kit::transparent_black();
