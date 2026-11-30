@@ -18,9 +18,10 @@ use crate::model::command::{CommandEffectKind, CommandOutcome, RichCommand};
 use crate::model::inline::InlineObject;
 use crate::model::selection::{Affinity, DocumentSelection};
 use crate::model::style::SharedStr;
+use gpui_kit::base::{Scrollbar, ScrollbarAxis, ScrollbarMode};
 use gpui_kit::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
+    ScrollHandle, StatefulInteractiveElement, Styled, WeakEntity, Window, div, point, px,
 };
 use std::ops::Range;
 use std::rc::Rc;
@@ -42,7 +43,7 @@ impl CompletionMenuConfig {
         self
     }
 
-    /// Sets the menu width in logical pixels.
+    /// Sets the maximum menu width in logical pixels.
     pub const fn with_width(mut self, width: f32) -> Self {
         self.width = width;
         self
@@ -863,6 +864,25 @@ impl ActiveCompletionSession {
         self.ensure_selected_in_window();
     }
 
+    pub(crate) fn list_child_index_for_selected(&self) -> usize {
+        let mut child_index = 0usize;
+        let mut previous_category: Option<&str> = None;
+        for (index, entry) in self.merged_items.iter().enumerate() {
+            let category = entry.item.category.as_deref();
+            if category != previous_category {
+                if category.is_some() {
+                    child_index += 1;
+                }
+                previous_category = category;
+            }
+            if index == self.selected_index {
+                return child_index;
+            }
+            child_index += 1;
+        }
+        0
+    }
+
     pub(crate) fn ensure_selected_in_window(&mut self) {
         let len = self.merged_items.len();
         if len <= self.visible_rows {
@@ -917,6 +937,7 @@ pub(crate) struct CompletionManager {
     pub active_session: Option<ActiveCompletionSession>,
     pub custom_renderer: Option<CompletionMenuRenderer>,
     pub menu_config: CompletionMenuConfig,
+    pub scroll_handle: ScrollHandle,
     pub suppress_retrigger: bool,
     next_provider_id: u64,
     next_session_id: u64,
@@ -999,7 +1020,13 @@ pub(crate) fn build_completion_overlay_spec(
             affinity: Affinity::Downstream,
         },
         move |context, window, cx| {
-            let session_opt = context.view.read(cx).completion.active_session.clone();
+            let (session_opt, scroll_handle) = {
+                let view = context.view.read(cx);
+                (
+                    view.completion.active_session.clone(),
+                    view.completion.scroll_handle.clone(),
+                )
+            };
             let Some(session) = session_opt else {
                 return div().into_any_element();
             };
@@ -1018,7 +1045,13 @@ pub(crate) fn build_completion_overlay_spec(
                 };
                 return renderer(&snapshot, context, window, cx);
             }
-            build_default_completion_menu(&session, context.theme, context.view.clone(), window)
+            build_default_completion_menu(
+                &session,
+                &scroll_handle,
+                context.theme,
+                context.view.clone(),
+                window,
+            )
         },
     )
     .with_placement(OverlayPlacement::below_start())
@@ -1030,6 +1063,7 @@ pub(crate) fn build_completion_overlay_spec(
 fn build_highlighted_label(label: &str, match_indices: &[usize], theme: &RichTheme) -> AnyElement {
     if match_indices.is_empty() {
         return div()
+            .whitespace_nowrap()
             .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.canvas.text)
@@ -1037,7 +1071,11 @@ fn build_highlighted_label(label: &str, match_indices: &[usize], theme: &RichThe
             .into_any_element();
     }
 
-    let mut row = div().flex().items_center().text_size(px(12.5));
+    let mut row = div()
+        .flex()
+        .items_center()
+        .whitespace_nowrap()
+        .text_size(px(12.5));
     let mut current_text = String::new();
     let mut current_matched = false;
 
@@ -1090,11 +1128,15 @@ fn build_highlighted_label(label: &str, match_indices: &[usize], theme: &RichThe
 
 fn build_default_completion_menu(
     session: &ActiveCompletionSession,
+    scroll_handle: &ScrollHandle,
     theme: &RichTheme,
     view: Entity<RichDocumentView>,
     window: &Window,
 ) -> AnyElement {
-    let menu_width = px(session.menu_width).min(window.viewport_size().width.max(px(1.0)));
+    let viewport = window.viewport_size();
+    let max_menu_width = px(session.menu_width).min(viewport.width.max(px(1.0)));
+    let max_list_height = px((session.visible_rows.max(1) as f32 * 30.0)
+        .min((f32::from(viewport.height) - 24.0).max(30.0)));
     let shadow = theme.ui.popover_shadow.clone();
     let pad_xs = theme.ui.spacing_xs;
     let pad_sm = theme.ui.spacing_sm;
@@ -1103,38 +1145,14 @@ fn build_default_completion_menu(
     let selected_bg = theme.ui.item_selected_background;
     let hover_bg = theme.ui.item_hover_background;
 
-    let header_status = if session.is_loading() {
-        "Syncing…".to_owned()
-    } else if session.merged_items.len() == 1 {
-        "1 match".to_owned()
-    } else {
-        format!("{} matches", session.merged_items.len())
-    };
-
-    let mut list = div()
-        .w(menu_width)
-        .p(px((pad_xs * 1.25).max(4.0)))
-        .font_family(theme.ui.font_family.clone())
-        .rounded(px(theme.ui.popover_radius))
-        .bg(theme.ui.popover_background)
-        .border_1()
-        .border_color(theme.ui.popover_border)
-        .shadow(shadow.clone())
+    let mut list_items = div()
+        .id("rich-completion-list")
+        .max_h(max_list_height)
+        .overflow_y_scroll()
+        .track_scroll(scroll_handle)
         .flex()
         .flex_col()
-        .gap(px((pad_xs * 0.5).max(2.0)))
-        .child(
-            div()
-                .px(px(pad_sm))
-                .py(px((pad_xs * 0.75).max(2.0)))
-                .flex()
-                .items_center()
-                .justify_between()
-                .text_size(px(text_xs))
-                .text_color(theme.canvas.muted_text)
-                .child(session.header_title.clone())
-                .child(header_status),
-        );
+        .gap(px((pad_xs * 0.5).max(2.0)));
 
     if session.merged_items.is_empty() {
         let empty_text = if session.is_loading() {
@@ -1142,7 +1160,7 @@ fn build_default_completion_menu(
         } else {
             "No matching items"
         };
-        list = list.child(
+        list_items = list_items.child(
             div()
                 .px(px((pad_sm * 1.25).max(8.0)))
                 .py(px(theme.ui.spacing_md))
@@ -1151,20 +1169,12 @@ fn build_default_completion_menu(
                 .child(empty_text),
         );
     } else {
-        let start = session.scroll_offset.min(session.merged_items.len());
-        let end = (start + session.visible_rows).min(session.merged_items.len());
         let mut previous_category: Option<&str> = None;
-        for (absolute_index, entry) in session
-            .merged_items
-            .iter()
-            .enumerate()
-            .take(end)
-            .skip(start)
-        {
+        for (absolute_index, entry) in session.merged_items.iter().enumerate() {
             let category = entry.item.category.as_deref();
             if category != previous_category {
                 if let Some(category) = category {
-                    list = list.child(
+                    list_items = list_items.child(
                         div()
                             .px(px(pad_sm))
                             .pt(px((pad_xs * 1.25).max(4.0)))
@@ -1180,23 +1190,8 @@ fn build_default_completion_menu(
             let view_for_click = view.clone();
             let view_for_hover = view.clone();
 
-            let mut main_col = div()
-                .flex()
-                .flex_col()
-                .gap(px(1.0))
-                .child(build_highlighted_label(
-                    &entry.item.label,
-                    &entry.item.match_indices,
-                    theme,
-                ));
-            if let Some(subtitle) = &entry.item.subtitle {
-                main_col = main_col.child(
-                    div()
-                        .text_size(px(text_xs))
-                        .text_color(theme.canvas.muted_text)
-                        .child(subtitle.clone()),
-                );
-            }
+            let label =
+                build_highlighted_label(&entry.item.label, &entry.item.match_indices, theme);
 
             let left_content: AnyElement = if let Some(icon) = &entry.item.icon {
                 div()
@@ -1209,22 +1204,23 @@ fn build_default_completion_menu(
                         &theme.ui.font_family,
                         window,
                     ))
-                    .child(main_col)
+                    .child(label)
                     .into_any_element()
             } else {
-                main_col.into_any_element()
+                label
             };
 
             let mut row = gpui_kit::base::Button::new(("rich-completion-row", absolute_index))
                 .focusable(false)
                 .selected(is_selected)
                 .w_full()
+                .flex_shrink_0()
                 .px(px(pad_sm))
                 .py(px((pad_xs * 1.25).max(4.0)))
                 .rounded(px(theme.ui.control_radius))
                 .cursor_pointer()
                 .justify_between()
-                .gap(px(pad_sm))
+                .gap(px((pad_sm * 2.0).max(16.0)))
                 .styles(move |styles| styles.selected(move |style| style.bg(selected_bg)))
                 .hover(move |style| {
                     if is_selected {
@@ -1250,6 +1246,7 @@ fn build_default_completion_menu(
             if let Some(badge) = &entry.item.badge {
                 row = row.child(
                     div()
+                        .whitespace_nowrap()
                         .px(px((pad_xs * 1.5).max(4.0)))
                         .py(px(1.5))
                         .rounded(px(theme.ui.control_radius))
@@ -1262,37 +1259,33 @@ fn build_default_completion_menu(
                 );
             }
 
-            list = list.child(row);
+            list_items = list_items.child(row);
         }
     }
 
-    let accept_hint = match session.accept_keys {
-        CompletionAcceptKeys::TabOnly => "↑↓ move · Tab accept",
-        CompletionAcceptKeys::TabOrEnter => "↑↓ move · Tab / Enter accept",
-        CompletionAcceptKeys::TabOrSelectedEnter => {
-            if session.user_navigated {
-                "↑↓ active · Tab / Enter accept"
-            } else {
-                "↑↓ move · Tab accept"
-            }
-        }
-    };
+    let mut list = div()
+        .relative()
+        .max_w(max_menu_width)
+        .p(px((pad_xs * 1.25).max(4.0)))
+        .font_family(theme.ui.font_family.clone())
+        .rounded(px(theme.ui.popover_radius))
+        .bg(theme.ui.popover_background)
+        .border_1()
+        .border_color(theme.ui.popover_border)
+        .shadow(shadow.clone())
+        .flex()
+        .flex_col()
+        .child(list_items);
 
-    list = list.child(
-        div()
-            .mt(px((pad_xs * 0.5).max(2.0)))
-            .pt(px(pad_xs))
-            .px(px(pad_sm))
-            .border_t_1()
-            .border_color(theme.ui.separator)
-            .flex()
-            .items_center()
-            .justify_between()
-            .text_size(px((text_xs - 0.5).max(9.0)))
-            .text_color(theme.canvas.muted_text)
-            .child(accept_hint)
-            .child("Esc dismiss"),
-    );
+    if session.merged_items.len() > session.visible_rows {
+        list = list.child(
+            Scrollbar::new(scroll_handle)
+                .id("rich-completion-scrollbar")
+                .axis(ScrollbarAxis::Vertical)
+                .mode(ScrollbarMode::Hover)
+                .viewport_from_layout(),
+        );
+    }
 
     let side_detail = session
         .selected_item()
@@ -1534,27 +1527,32 @@ impl RichDocumentView {
         action: OverlayKeyAction,
         cx: &mut Context<Self>,
     ) -> OverlayKeyResult {
+        let scroll_handle = self.completion.scroll_handle.clone();
         let Some(session) = self.completion.active_session.as_mut() else {
             return OverlayKeyResult::PassThrough;
         };
         match action {
             OverlayKeyAction::Up | OverlayKeyAction::ShiftTab => {
                 session.move_selection(-1);
+                scroll_handle.scroll_to_item(session.list_child_index_for_selected());
                 cx.notify();
                 OverlayKeyResult::Handled
             }
             OverlayKeyAction::Down => {
                 session.move_selection(1);
+                scroll_handle.scroll_to_item(session.list_child_index_for_selected());
                 cx.notify();
                 OverlayKeyResult::Handled
             }
             OverlayKeyAction::PageUp => {
                 session.move_selection(-(session.visible_rows as isize));
+                scroll_handle.scroll_to_item(session.list_child_index_for_selected());
                 cx.notify();
                 OverlayKeyResult::Handled
             }
             OverlayKeyAction::PageDown => {
                 session.move_selection(session.visible_rows as isize);
+                scroll_handle.scroll_to_item(session.list_child_index_for_selected());
                 cx.notify();
                 OverlayKeyResult::Handled
             }
@@ -1974,7 +1972,16 @@ impl RichDocumentView {
             return false;
         };
 
+        let selected_child = session.list_child_index_for_selected();
+        let reset_scroll = session.selected_index == 0;
         self.completion.active_session = Some(session);
+        if reset_scroll {
+            self.completion
+                .scroll_handle
+                .set_offset(point(px(0.0), px(0.0)));
+        } else {
+            self.completion.scroll_handle.scroll_to_item(selected_child);
+        }
         let spec =
             build_completion_overlay_spec(anchor_pos, self.completion.custom_renderer.clone());
         self.set_overlay(spec, cx);
