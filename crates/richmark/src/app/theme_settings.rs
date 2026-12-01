@@ -1,9 +1,9 @@
 //! Resolves gpui-kit theme files independently from the active light and dark assignments.
 
-use crate::RichmarkApp;
-use crate::app_commands::{
+use super::commands::{
     AppCommand, ThemeChoice, ThemeSelection, ThemeSettings, ThemeSettingsSnapshot,
 };
+use crate::RichmarkApp;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
@@ -132,27 +132,27 @@ pub fn register_bundled_themes(context: &mut App) {
         dark: registry.default_dark_theme().name.clone(),
     };
     for json in [
-        include_str!("../themes/adventure.json"),
-        include_str!("../themes/alduin.json"),
-        include_str!("../themes/asciinema.json"),
-        include_str!("../themes/aurora.json"),
-        include_str!("../themes/ayu.json"),
-        include_str!("../themes/catppuccin.json"),
-        include_str!("../themes/everforest.json"),
-        include_str!("../themes/fahrenheit.json"),
-        include_str!("../themes/flexoki.json"),
-        include_str!("../themes/gruvbox.json"),
-        include_str!("../themes/harper.json"),
-        include_str!("../themes/hybrid.json"),
-        include_str!("../themes/jellybeans.json"),
-        include_str!("../themes/kibble.json"),
-        include_str!("../themes/macos-classic.json"),
-        include_str!("../themes/mellifluous.json"),
-        include_str!("../themes/molokai.json"),
-        include_str!("../themes/solarized.json"),
-        include_str!("../themes/spaceduck.json"),
-        include_str!("../themes/tokyonight.json"),
-        include_str!("../themes/twilight.json"),
+        include_str!("../../themes/adventure.json"),
+        include_str!("../../themes/alduin.json"),
+        include_str!("../../themes/asciinema.json"),
+        include_str!("../../themes/aurora.json"),
+        include_str!("../../themes/ayu.json"),
+        include_str!("../../themes/catppuccin.json"),
+        include_str!("../../themes/everforest.json"),
+        include_str!("../../themes/fahrenheit.json"),
+        include_str!("../../themes/flexoki.json"),
+        include_str!("../../themes/gruvbox.json"),
+        include_str!("../../themes/harper.json"),
+        include_str!("../../themes/hybrid.json"),
+        include_str!("../../themes/jellybeans.json"),
+        include_str!("../../themes/kibble.json"),
+        include_str!("../../themes/macos-classic.json"),
+        include_str!("../../themes/mellifluous.json"),
+        include_str!("../../themes/molokai.json"),
+        include_str!("../../themes/solarized.json"),
+        include_str!("../../themes/spaceduck.json"),
+        include_str!("../../themes/tokyonight.json"),
+        include_str!("../../themes/twilight.json"),
     ] {
         match serde_json::from_str(json) {
             Ok(themes) => {

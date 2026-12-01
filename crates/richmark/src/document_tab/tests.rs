@@ -1,4 +1,4 @@
-use super::{
+use crate::document_tab::{
     DocumentStats, ExternalChangeDecision, compute_document_stats, decide_external_change,
     extract_outline_headings, next_active_index_after_close,
 };
@@ -6,12 +6,13 @@ use super::{
 #[cfg(not(target_family = "wasm"))]
 #[test]
 fn slash_commands_commit_to_markdown_in_one_undo_step() {
-    use super::{
-        MarkdownSourcePresentation, RichDocumentView, SourceBuffer, configure_document_view,
-    };
+    use crate::document_tab::configure_document_view;
+    use crate::markdown_source::MarkdownSourcePresentation;
     use gpui_kit::{App, AppContext as _, WindowOptions};
+    use gpui_rich::gpui::view::RichDocumentView;
     use gpui_rich::gpui::view::{Enter, register_default_keybindings};
     use gpui_rich::model::command::{CommandOutcome, RichCommand};
+    use gpui_rich::model::source::SourceBuffer;
 
     let (finished, result) = std::sync::mpsc::channel();
     gpui_kit::platform::headless().run(move |application: &mut App| {

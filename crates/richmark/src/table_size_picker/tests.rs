@@ -1,4 +1,6 @@
-use super::*;
+use crate::table_size_picker::{
+    TableSizePickerConfig, TableSizePickerState, TableSizeSpec, parse_table_dimensions,
+};
 
 #[test]
 fn state_clamps_dimensions_within_configured_bounds() {

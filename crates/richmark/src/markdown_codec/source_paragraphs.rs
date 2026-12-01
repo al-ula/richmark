@@ -1,4 +1,23 @@
-use super::*;
+use super::blocks::{parse_source_heading, quote_prefix};
+use super::inline::project_source_inline;
+use super::source_edits::{
+    build_markdown_table_row, is_code_fence_close, is_horizontal_rule, looks_like_table_row,
+    parse_code_fence_open, parse_list_item_line, parse_table_separator, split_table_row,
+};
+use super::source_tables::source_table_alignments;
+use super::{MarkdownCodecConfig, MarkdownSourcePresentation};
+use gpui_rich::model::block::{
+    BlockId, BlockKind, BlockNode, ColumnSpec, Document, TableBlock, TableBorderStyle,
+};
+use gpui_rich::model::extensions::equation::{EquationBlockData, EquationBlockSpec};
+use gpui_rich::model::extensions::mermaid::{MermaidData, MermaidSpec};
+use gpui_rich::model::inline::InlineContent;
+use gpui_rich::model::source::{
+    SourceBlockInteraction, SourceBlockMapping, SourceBlockPresentation, SourceBuffer,
+    SourceChange, SourceTextMap,
+};
+use gpui_rich::model::style::{BlockStyle, StyleId};
+use std::ops::Range;
 
 pub(super) fn project_source_quote(
     source: &SourceBuffer,

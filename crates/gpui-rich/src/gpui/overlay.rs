@@ -582,5 +582,4 @@ pub(super) fn is_pointer_in_hover_bridge(anchor: Rect, popup: Rect, pointer: Poi
 }
 
 #[cfg(test)]
-#[path = "overlay/tests.rs"]
 mod tests;

@@ -481,9 +481,11 @@ impl DocumentTab {
     }
 }
 
-#[path = "markdown_metadata.rs"]
-mod markdown_metadata;
-pub use markdown_metadata::{compute_document_stats, extract_outline_headings};
+mod metadata;
+#[cfg(test)]
+mod tests;
+
+pub use self::metadata::{compute_document_stats, extract_outline_headings};
 
 /// Computes the next active tab index after removing the tab at `closed_index` from `tab_count`.
 pub fn next_active_index_after_close(
@@ -502,7 +504,7 @@ pub fn next_active_index_after_close(
     }
 }
 
-fn clamp_to_char_boundary(text: &str, byte_offset: usize) -> usize {
+pub(crate) fn clamp_to_char_boundary(text: &str, byte_offset: usize) -> usize {
     let mut clamped = byte_offset.min(text.len());
     while clamped > 0 && !text.is_char_boundary(clamped) {
         clamped -= 1;
@@ -517,7 +519,7 @@ fn log_registration_error(feature: &str, error: &ExtensionRegistrationError) {
     eprintln!("richmark: failed to register {feature}: {error}");
 }
 
-fn configure_document_view(
+pub(crate) fn configure_document_view(
     view: &mut RichDocumentView,
     view_context: &mut Context<RichDocumentView>,
 ) {
@@ -538,7 +540,3 @@ fn configure_document_view(
         log_registration_error("slash command provider", &error);
     }
 }
-
-#[cfg(test)]
-#[path = "tab_behavior_tests.rs"]
-mod tests;

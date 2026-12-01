@@ -1,4 +1,11 @@
-use super::*;
+use super::MarkdownCodecConfig;
+use gpui_rich::model::extensions::equation::{InlineEquationData, InlineEquationSpec};
+use gpui_rich::model::inline::{
+    ImageAssetId, InlineContent, InlineObject, InlineVAlign, StyleSpan,
+};
+use gpui_rich::model::source::{SourceChange, SourceTextMap};
+use gpui_rich::model::style::{BaselineShift, InlineStyle, UnderlineKind};
+use std::ops::Range;
 
 pub(super) fn parse_markdown_inline_math(rest: &str) -> Option<(&str, usize)> {
     if !rest.starts_with('$') || rest.starts_with("$$") {
@@ -199,10 +206,12 @@ pub(super) fn project_source_inline(
                     new: edit.new.start - removed..edit.new.end - removed,
                 });
             }
-            let start = mapping
-                .source_offset(object.old.start)
-                .expect("object start");
-            let end = mapping.source_offset(object.old.end).expect("object end");
+            let (Some(start), Some(end)) = (
+                mapping.source_offset(object.old.start),
+                mapping.source_offset(object.old.end),
+            ) else {
+                continue;
+            };
             while breaks
                 .next_if(|edit| edit.new.start < object.old.end)
                 .is_some()
@@ -408,6 +417,5 @@ fn parse_inline_html_tag(input: &str) -> Option<(&str, usize, InlineStyle)> {
             ));
         }
     }
-    let _ = ChipKind::Person;
     None
 }

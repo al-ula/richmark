@@ -1,13 +1,19 @@
-use super::*;
+use crate::markdown_codec::{MarkdownFenceCodec, MarkdownSourcePresentation};
+use gpui_rich::model::block::{BlockId, BlockKind, BlockNode, block_kinds};
+use gpui_rich::model::command::RichCommand;
+use gpui_rich::model::extensions::equation::{
+    EquationBlockData, EquationBlockSpec, InlineEquationSpec,
+};
+use gpui_rich::model::extensions::mermaid::{MermaidData, MermaidSpec};
+use gpui_rich::model::inline::{InlineContent, InlineObject};
+use gpui_rich::model::source::{
+    SourceBlockInteraction, SourceBlockMapping, SourceBuffer, SourcePresentation,
+};
+use gpui_rich::model::style::{BlockStyle, TextAlign};
+use std::sync::Arc;
 
 #[test]
 fn markdown_source_restores_structural_and_inline_components() {
-    use gpui_rich::model::block::{BlockId, BlockKind, block_kinds};
-    use gpui_rich::model::extensions::equation::{
-        EquationBlockData, EquationBlockSpec, InlineEquationSpec,
-    };
-    use gpui_rich::model::inline::InlineObject;
-
     let raw = "Text $a\r\n+b$ and ![photo](photo.png)\r\n\r\n\
                    - [ ] task\r\n> quote\r\n\r\n---\r\n\r\n\
                    $$ x^2 $$\r\n\r\n$$\r\ny^2\r\n$$\r\n\r\n\
@@ -129,11 +135,6 @@ fn live_markdown_table_requires_separator_and_body_row() {
 
 #[test]
 fn markdown_source_projects_interactive_blocks_and_extension_codecs() {
-    use gpui_rich::model::block::{BlockId, BlockKind};
-    use gpui_rich::model::extensions::mermaid::{MermaidData, MermaidSpec};
-    use gpui_rich::model::inline::InlineContent;
-    use gpui_rich::model::style::TextAlign;
-
     let text = "```rust\r\nlet a = 1;\r\n```\r\n\r\n\
             | Format | Preview |\r\n| --- | --- |\r\n| Markdown | **Rich** |\r\n\r\n\
             ```mermaid\r\nflowchart LR\r\nA --> B\r\n```\r\n\r\n\

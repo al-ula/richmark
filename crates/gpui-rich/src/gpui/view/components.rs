@@ -424,9 +424,9 @@ pub(super) fn execute_component_command(
     }
 }
 
-mod component_data;
-pub(crate) use component_data::build_dropdown_options;
-use component_data::{
+mod data;
+pub(crate) use data::build_dropdown_options;
+use data::{
     assign_fresh_block_ids, collect_variable_refs, object_data, selected_dropdown_objects,
     valid_inline_offset,
 };

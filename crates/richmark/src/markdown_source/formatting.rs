@@ -1,4 +1,193 @@
-use super::*;
+use gpui_rich::model::{
+    block::ListKind,
+    command::{MarkKind, RichCommand},
+    extensions::{
+        equation::{InsertEquationBlock, InsertInlineEquation},
+        mermaid::{InsertFlowchartDiagram, InsertMermaidDiagram},
+    },
+    source::{SourceBuffer, SourceEdit},
+};
+use std::ops::Range;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ParsedListKind {
+    Bullet,
+    Checklist,
+    Ordered,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ParsedListMarker {
+    kind: ParsedListKind,
+    indent_bytes: usize,
+    marker_end: usize,
+}
+
+fn leading_spaces_up_to_three(line: &str) -> usize {
+    line.bytes()
+        .take(3)
+        .take_while(|&byte| byte == b' ')
+        .count()
+}
+
+fn parse_fence_opener(line: &str) -> Option<(u8, usize)> {
+    let indent = leading_spaces_up_to_three(line);
+    let rest = line.get(indent..)?;
+    let fence_char = *rest.as_bytes().first()?;
+    if !matches!(fence_char, b'`' | b'~') {
+        return None;
+    }
+    let fence_len = rest.bytes().take_while(|&byte| byte == fence_char).count();
+    if fence_len < 3 {
+        return None;
+    }
+    let info = rest.get(fence_len..)?;
+    if fence_char == b'`' && info.contains('`') {
+        return None;
+    }
+    Some((fence_char, fence_len))
+}
+
+fn is_fence_closer(line: &str, fence_char: u8, min_len: usize) -> bool {
+    let indent = leading_spaces_up_to_three(line);
+    let Some(rest) = line.get(indent..) else {
+        return false;
+    };
+    let fence_len = rest.bytes().take_while(|&byte| byte == fence_char).count();
+    if fence_len < min_len {
+        return false;
+    }
+    rest.get(fence_len..)
+        .is_some_and(|trailing| trailing.bytes().all(|byte| matches!(byte, b' ' | b'\t')))
+}
+
+fn parse_atx_heading(line: &str) -> Option<(u8, Range<usize>, Option<Range<usize>>)> {
+    let indent = leading_spaces_up_to_three(line);
+    let rest = line.get(indent..)?;
+    let hashes = rest.bytes().take_while(|&byte| byte == b'#').count();
+    if !(1..=6).contains(&hashes) {
+        return None;
+    }
+    let after_hashes = rest.get(hashes..)?;
+    let whitespace_len = after_hashes
+        .bytes()
+        .take_while(|&byte| matches!(byte, b' ' | b'\t'))
+        .count();
+    if whitespace_len == 0 {
+        return None;
+    }
+    let prefix_end = indent + hashes + whitespace_len;
+    let level = hashes as u8;
+
+    let trimmed_end = line.trim_end_matches([' ', '\t']).len();
+    let trimmed = line.get(..trimmed_end)?;
+    let trailing_hashes = trimmed
+        .bytes()
+        .rev()
+        .take_while(|&byte| byte == b'#')
+        .count();
+    let closing_range = if trailing_hashes > 0 {
+        let hashes_start = trimmed_end.saturating_sub(trailing_hashes);
+        if hashes_start > prefix_end {
+            let before_hashes = line.get(prefix_end..hashes_start)?;
+            let separator_len = before_hashes
+                .bytes()
+                .rev()
+                .take_while(|&byte| matches!(byte, b' ' | b'\t'))
+                .count();
+            if separator_len > 0 {
+                Some((hashes_start - separator_len)..line.len())
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    Some((level, 0..prefix_end, closing_range))
+}
+
+fn parse_blockquote_prefix(line: &str) -> Option<(usize, usize)> {
+    let mut cursor = 0;
+    let mut depth = 0;
+    while let Some(rest) = line.get(cursor..) {
+        let spaces = leading_spaces_up_to_three(rest);
+        let Some(after_spaces) = rest.get(spaces..) else {
+            break;
+        };
+        if !after_spaces.starts_with('>') {
+            break;
+        }
+        cursor += spaces + 1;
+        depth += 1;
+        if let Some(after_marker) = line.get(cursor..)
+            && matches!(after_marker.as_bytes().first(), Some(b' ' | b'\t'))
+        {
+            cursor += 1;
+        }
+    }
+    (depth > 0).then_some((depth, cursor))
+}
+
+fn parse_list_marker(line: &str) -> Option<ParsedListMarker> {
+    let indent_bytes = line
+        .bytes()
+        .take_while(|&byte| matches!(byte, b' ' | b'\t'))
+        .count();
+
+    let rest = line.get(indent_bytes..)?;
+    if let Some(&first) = rest.as_bytes().first()
+        && matches!(first, b'-' | b'*' | b'+')
+        && matches!(rest.as_bytes().get(1), Some(b' ' | b'\t'))
+    {
+        let after_bullet = rest.get(2..)?;
+        if matches!(
+            after_bullet.as_bytes().get(..4),
+            Some([b'[', b' ' | b'x' | b'X', b']', b' ' | b'\t'])
+        ) {
+            return Some(ParsedListMarker {
+                kind: ParsedListKind::Checklist,
+                indent_bytes,
+                marker_end: indent_bytes + 6,
+            });
+        }
+        return Some(ParsedListMarker {
+            kind: ParsedListKind::Bullet,
+            indent_bytes,
+            marker_end: indent_bytes + 2,
+        });
+    }
+
+    let digit_count = rest
+        .bytes()
+        .take(9)
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    if digit_count > 0
+        && matches!(rest.as_bytes().get(digit_count), Some(b'.' | b')'))
+        && matches!(rest.as_bytes().get(digit_count + 1), Some(b' ' | b'\t'))
+    {
+        return Some(ParsedListMarker {
+            kind: ParsedListKind::Ordered,
+            indent_bytes,
+            marker_end: indent_bytes + digit_count + 2,
+        });
+    }
+
+    None
+}
+
+fn selected_line_span(source: &SourceBuffer, selection: &Range<usize>) -> Option<(usize, usize)> {
+    let (start_line, _) = source.line_position(selection.start)?;
+    let (mut end_line, end_local) = source.line_position(selection.end)?;
+    if !selection.is_empty() && end_local == 0 && end_line > start_line {
+        end_line -= 1;
+    }
+    Some((start_line, end_line))
+}
 
 pub(super) fn plan_set_heading(
     source: &SourceBuffer,
@@ -386,10 +575,9 @@ pub(super) fn plan_extension_edit(
         ("```math", equation.source.as_str())
     } else if let Some(diagram) = command.extension_args::<InsertMermaidDiagram>() {
         ("```mermaid", diagram.source.as_str())
-    } else if let Some(diagram) = command.extension_args::<InsertFlowchartDiagram>() {
-        ("```flowchart", diagram.source.as_str())
     } else {
-        return None;
+        let diagram = command.extension_args::<InsertFlowchartDiagram>()?;
+        ("```flowchart", diagram.source.as_str())
     };
     let (line_index, local_offset) = source.line_position(selection.start)?;
     let line_break = source.line_break_at(line_index);

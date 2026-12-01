@@ -1,4 +1,22 @@
-use super::*;
+use super::blocks::quote_prefix;
+use super::inline::{parse_markdown_inline_into, parse_markdown_inline_math};
+use super::source_paragraphs::{
+    code_fence_language_range, is_source_paragraph_line, split_table_row_ranges,
+};
+use super::source_tables::{
+    find_markdown_table_containing, repair_pasted_markdown_table, split_at_source_line_break,
+    table_column_at_offset, table_pipe_positions,
+};
+use super::{MarkdownCodecConfig, MarkdownSourcePresentation};
+use gpui_rich::model::block::{
+    BlockKind, BlockNode, Document, ListKind, NumberStyle, TableCell, TableRow,
+};
+use gpui_rich::model::command::RichCommand;
+use gpui_rich::model::extensions::equation::UpdateInlineEquation;
+use gpui_rich::model::inline::InlineContent;
+use gpui_rich::model::source::{SourceBuffer, SourceEdit};
+use gpui_rich::model::style::{BlockStyle, InlineStyle, TextAlign};
+use std::ops::Range;
 
 pub(crate) fn plan_markdown_source_edit(
     source: &SourceBuffer,

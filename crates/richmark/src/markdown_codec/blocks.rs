@@ -1,4 +1,24 @@
-use super::*;
+use super::inline::{SourceMarkdownInline, parse_markdown_inline_into, project_source_inline};
+use super::source_edits::{
+    is_horizontal_rule, parse_atx_heading, parse_code_fence_open, parse_list_item_line,
+    parse_markdown_inline,
+};
+use super::source_paragraphs::{
+    is_source_paragraph_line, parse_markdown_fence, parse_markdown_table,
+    parse_source_markdown_fence, project_source_paragraph, project_source_quote,
+};
+use super::source_tables::parse_source_markdown_table;
+use super::{MarkdownCodecConfig, MarkdownSourcePresentation};
+use gpui_rich::model::block::{BlockId, BlockKind, BlockNode, Document, ListId, ListKind};
+use gpui_rich::model::extensions::equation::{EquationBlockData, EquationBlockSpec};
+use gpui_rich::model::inline::InlineContent;
+use gpui_rich::model::payload::CustomPayload;
+use gpui_rich::model::source::{
+    SourceBlockInteraction, SourceBlockMapping, SourceBlockPresentation, SourceBuffer,
+    SourceChange, SourceInlinePresentation, SourceLinePresentation, SourceRichPresentation,
+    SourceTextMap,
+};
+use gpui_rich::model::style::{BlockStyle, InlineStyle, StyleId};
 
 // ============================================================================
 // Markdown Decoding (GFM)

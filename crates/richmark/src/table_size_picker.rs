@@ -6,11 +6,7 @@
 //! caret overlays, toolbars, popovers, or modal dialogs.
 
 use gpui_kit::base::{SpacingTokens, TextStyleToken, Theme as BaseTheme};
-use gpui_kit::{
-    App, BoxShadow, Div, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div,
-};
+use gpui_kit::{App, BoxShadow, Hsla, Pixels, SharedString, Window};
 use std::rc::Rc;
 
 /// Callback notified whenever the user adjusts the pending [`TableSizeSpec`].
@@ -432,26 +428,9 @@ impl TableSizePickerPalette {
     }
 }
 
-/// Reusable hybrid table size picker GPUI component.
-///
-/// Renders a hoverable visual grid alongside optional row/column steppers, a
-/// header-row toggle, and a primary confirmation button. Callers supply state
-/// and callbacks via builder methods so the component can be embedded in any
-/// GPUI view or anchored overlay.
-pub struct TableSizePicker {
-    id_prefix: SharedString,
-    selection: TableSizeSpec,
-    config: TableSizePickerConfig,
-    palette: TableSizePickerPalette,
-    title: SharedString,
-    shortcut_hint: Option<SharedString>,
-    on_change: Option<TableSizeChangeCallback>,
-    on_confirm: Option<TableSizeConfirmCallback>,
-}
-
-#[path = "table_picker_controls.rs"]
-mod table_picker_controls;
-
+mod controls;
 #[cfg(test)]
-#[path = "table_picker_tests.rs"]
 mod tests;
+
+/// Reusable hybrid table size picker GPUI component.
+pub use self::controls::TableSizePicker;

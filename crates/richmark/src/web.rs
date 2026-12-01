@@ -23,7 +23,7 @@
 //! camelCase outcome string, including policy rejections; invalid requests throw.
 
 use crate::RichmarkApp;
-use crate::app_commands::{
+use crate::app::commands::{
     ActiveDocumentStats, ActiveExternalChangePending, ActiveTabIndex, ActiveWindowTitle,
     AppCommand, EditorQuery, FooterVisible, HardBreakMarkersVisible, SidebarOpen,
     SoftBreaksVisible, SourceRevealed, TabCount, ThemeSettings,

@@ -235,7 +235,7 @@ impl AppQuery for ThemeSettings {
     type Output = ThemeSettingsSnapshot;
 
     fn execute(self, _app: &RichmarkApp, context: &App) -> Self::Output {
-        crate::theme_settings::snapshot(context)
+        super::theme_settings::snapshot(context)
     }
 }
 

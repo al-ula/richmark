@@ -465,9 +465,9 @@ impl<B: GlyphBackend> LayoutCache<B> {
     }
 }
 
-mod block_layout;
-pub use block_layout::layout_block;
+mod nodes;
+pub use nodes::layout_block;
 
-mod table_layout;
-pub use table_layout::default_list_marker;
-use table_layout::layout_table;
+mod tables;
+pub use tables::default_list_marker;
+use tables::layout_table;

@@ -1,22 +1,22 @@
 //! Application chrome rendering: title bar, auto-hiding tab strip, sidebar, and footer status bar.
 
+mod panes;
+
+pub use self::panes::{render_external_change_ribbon, render_footer_bar};
 use crate::RichmarkApp;
 #[cfg(not(target_family = "wasm"))]
-use crate::app_commands::SaveAs;
-use crate::app_commands::{
-    ActiveDocumentStats, ActiveExternalChangePending, ActiveOutlineHeadings, ActiveTabIndex,
-    ActiveWindowTitle, AppCommand, FooterVisible, HardBreakMarkersVisible, Save, SidebarOpen,
-    SoftBreaksVisible, SourceRevealed,
+use crate::app::commands::SaveAs;
+use crate::app::commands::{
+    ActiveOutlineHeadings, ActiveTabIndex, ActiveWindowTitle, AppCommand, FooterVisible,
+    HardBreakMarkersVisible, Save, SidebarOpen, SoftBreaksVisible, SourceRevealed,
 };
 use gpui_kit::WeakEntity;
 use gpui_kit::assets::{IconName, icon_assets};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::separator::Separator;
-use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, TitleBar};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Anchor, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
@@ -540,7 +540,3 @@ pub fn render_sidebar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
             .into_any_element(),
     )
 }
-
-#[path = "document_panes.rs"]
-mod document_panes;
-pub use document_panes::{render_external_change_ribbon, render_footer_bar};

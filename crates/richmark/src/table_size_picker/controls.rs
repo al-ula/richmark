@@ -1,4 +1,27 @@
-use super::*;
+use crate::table_size_picker::{
+    TableSizeChangeCallback, TableSizeConfirmCallback, TableSizePickerConfig,
+    TableSizePickerPalette, TableSizeSpec,
+};
+use gpui_kit::{
+    App, Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
+};
+use std::rc::Rc;
+
+/// Renders a hoverable visual grid alongside optional row/column steppers, a
+/// header-row toggle, and a primary confirmation button. Callers supply state
+/// and callbacks via builder methods so the component can be embedded in any
+/// GPUI view or anchored overlay.
+pub struct TableSizePicker {
+    id_prefix: SharedString,
+    selection: TableSizeSpec,
+    config: TableSizePickerConfig,
+    palette: TableSizePickerPalette,
+    title: SharedString,
+    shortcut_hint: Option<SharedString>,
+    on_change: Option<TableSizeChangeCallback>,
+    on_confirm: Option<TableSizeConfirmCallback>,
+}
 
 impl TableSizePicker {
     /// Creates a new [`TableSizePicker`] using `id_prefix` to namespace element IDs.
@@ -57,7 +80,7 @@ impl TableSizePicker {
         self
     }
 
-    pub(super) fn render_grid(&self) -> impl IntoElement {
+    fn render_grid(&self) -> impl IntoElement {
         let grid_rows = self.config.effective_grid_rows();
         let grid_columns = self.config.effective_grid_columns();
         let selection = self.selection;
@@ -133,7 +156,7 @@ impl TableSizePicker {
         container
     }
 
-    pub(super) fn render_stepper(
+    fn render_stepper(
         &self,
         label: &'static str,
         id_suffix: &'static str,
@@ -254,7 +277,7 @@ impl TableSizePicker {
             )
     }
 
-    pub(super) fn render_header_toggle(&self) -> impl IntoElement {
+    fn render_header_toggle(&self) -> impl IntoElement {
         let palette = &self.palette;
         let hover_background = palette.control_hover_background;
         let checked = self.selection.with_header;
@@ -305,7 +328,7 @@ impl TableSizePicker {
         row
     }
 
-    pub(super) fn build_element(self) -> Div {
+    fn build_element(self) -> Div {
         let palette = &self.palette;
         let selection = self.selection;
         let max_rows = self.config.effective_max_rows();

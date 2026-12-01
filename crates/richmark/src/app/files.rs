@@ -1,4 +1,16 @@
-use super::*;
+#[cfg(not(target_family = "wasm"))]
+use super::commands::AppCommand;
+use crate::RichmarkApp;
+use gpui_kit::component::{WindowExt as _, notification::Notification};
+use gpui_kit::{App, Context, SharedString, Window};
+#[cfg(not(target_family = "wasm"))]
+use gpui_kit::{AppContext as _, Task};
+use gpui_rich::model::command::CommandOutcome;
+#[cfg(not(target_family = "wasm"))]
+use std::{
+    io::Write as _,
+    path::{Path, PathBuf},
+};
 
 impl RichmarkApp {
     /// Opens a native file dialog to load a UTF-8 Markdown document into a new tab.
@@ -244,7 +256,7 @@ impl RichmarkApp {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(super) fn write_markdown(path: &Path, source: &str) -> std::io::Result<()> {
+fn write_markdown(path: &Path, source: &str) -> std::io::Result<()> {
     // Replace the target, not a symlink the user opened to reach it.
     let resolved_path = match path.canonicalize() {
         Ok(resolved) => Some(resolved),
@@ -352,4 +364,26 @@ pub(super) fn spawn_file_watch_task(
             }
         }
     })
+}
+
+#[cfg(all(test, unix, not(target_family = "wasm")))]
+mod tests {
+    use super::write_markdown;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn save_preserves_a_symlink_and_writes_exact_markdown() -> std::io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let target = directory.path().join("original.md");
+        let link = directory.path().join("document.md");
+        let source = "\u{feff}# Résumé\r\n\r\nA hard break.  \r\nLast line";
+        fs::write(&target, "longer old contents\n".repeat(8))?;
+        symlink(&target, &link)?;
+
+        write_markdown(&link, source)?;
+
+        assert_eq!(fs::read_link(&link)?, target);
+        assert_eq!(fs::read(&target)?, source.as_bytes());
+        Ok(())
+    }
 }

@@ -435,4 +435,4 @@ mod plain_text;
 use plain_text::{block_to_plain_text, clamp_char_boundary};
 
 #[cfg(test)]
-mod clipboard_tests;
+mod tests;

@@ -1,4 +1,13 @@
-use super::*;
+use crate::markdown_codec::MarkdownCodecConfig;
+use gpui_rich::model::block::{BlockKind, BlockNode, ListId, ListKind, TableBlock, block_kinds};
+use gpui_rich::model::codec::CodecError;
+use gpui_rich::model::extensions::equation::{
+    EQUATION_BLOCK_KIND, EquationBlockData, INLINE_EQUATION_KIND, InlineEquationData,
+};
+use gpui_rich::model::extensions::mermaid::{MERMAID_KIND, MermaidData};
+use gpui_rich::model::inline::{InlineContent, InlineObject, OBJECT_REPLACEMENT_CHAR};
+use gpui_rich::model::style::{BaselineShift, FontWeight, TextAlign};
+use std::collections::HashMap;
 
 // ============================================================================
 // Markdown Encoding

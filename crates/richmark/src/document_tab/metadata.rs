@@ -1,4 +1,5 @@
-use super::*;
+use crate::document_tab::{DocumentStats, OutlineHeading, clamp_to_char_boundary};
+use gpui_kit::SharedString;
 
 /// Extracts Markdown ATX headings (`#` through `######`) outside fenced code blocks.
 pub fn extract_outline_headings(source: &str) -> Vec<OutlineHeading> {

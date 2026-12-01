@@ -1,79 +1,31 @@
 //! Markdown import, export, and source-preserving projection for Richmark.
 
-use gpui_rich::model::block::{
-    BlockId, BlockKind, BlockNode, ColumnSpec, Document, ListId, ListKind, NumberStyle, TableBlock,
-    TableBorderStyle, TableCell, TableRow, block_kinds,
-};
+mod blocks;
+mod inline;
+mod source_edits;
+mod source_paragraphs;
+mod source_tables;
+#[cfg(test)]
+mod tests;
+mod writer;
+
+use self::blocks::{parse_markdown_blocks, project_markdown_source};
+use self::source_edits::{complete_markdown_source_fence, plan_markdown_source_edit};
+use self::source_tables::serialize_markdown_source_block;
+use self::writer::encode_markdown_blocks;
+use gpui_rich::model::block::{BlockId, BlockNode, Document};
 use gpui_rich::model::codec::{CodecError, DocumentCodec, EncodedDocument};
 use gpui_rich::model::command::RichCommand;
-use gpui_rich::model::extensions::equation::{
-    EQUATION_BLOCK_KIND, EquationBlockData, EquationBlockSpec, INLINE_EQUATION_KIND,
-    InlineEquationData, InlineEquationSpec, UpdateInlineEquation,
-};
-use gpui_rich::model::extensions::mermaid::{MERMAID_KIND, MermaidData, MermaidSpec};
-use gpui_rich::model::inline::{
-    ChipKind, ImageAssetId, InlineContent, InlineObject, InlineVAlign, OBJECT_REPLACEMENT_CHAR,
-    StyleSpan,
-};
-use gpui_rich::model::payload::CustomPayload;
 use gpui_rich::model::source::{
-    SourceBlockInteraction, SourceBlockMapping, SourceBlockPresentation, SourceBuffer,
-    SourceChange, SourceChangeSet, SourceEdit, SourceInlinePresentation, SourceLinePresentation,
-    SourcePresentation, SourceRichPresentation, SourceTextMap,
+    SourceBlockInteraction, SourceBuffer, SourceChangeSet, SourceEdit, SourceLinePresentation,
+    SourcePresentation, SourceRichPresentation,
 };
-use gpui_rich::model::style::{
-    BaselineShift, BlockStyle, FontWeight, InlineStyle, StyleId, TextAlign, UnderlineKind,
-};
-use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
 /// Format marker for [`MarkdownCodec`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MarkdownFormat;
-
-#[path = "markdown_writer.rs"]
-mod markdown_writer;
-use markdown_writer::encode_markdown_blocks;
-
-#[path = "markdown_blocks.rs"]
-mod markdown_blocks;
-use markdown_blocks::project_markdown_source;
-use markdown_blocks::{parse_markdown_blocks, parse_source_heading, quote_prefix};
-
-#[path = "source_paragraphs.rs"]
-mod source_paragraphs;
-use source_paragraphs::{
-    code_fence_language_range, is_source_paragraph_continuation, is_source_paragraph_line,
-    parse_markdown_fence, parse_markdown_table, parse_source_markdown_fence,
-    project_source_paragraph, project_source_quote, source_paragraph_break, split_table_row_ranges,
-};
-
-#[path = "source_tables.rs"]
-mod source_tables;
-use source_tables::serialize_markdown_source_block;
-use source_tables::{
-    find_markdown_table_containing, parse_source_markdown_table, repair_pasted_markdown_table,
-    source_table_alignments, split_at_source_line_break, table_column_at_offset,
-    table_pipe_positions,
-};
-
-#[path = "source_edits.rs"]
-mod source_edits;
-use source_edits::complete_markdown_source_fence;
-use source_edits::plan_markdown_source_edit;
-use source_edits::{
-    build_markdown_table_row, is_code_fence_close, is_horizontal_rule, looks_like_table_row,
-    parse_atx_heading, parse_code_fence_open, parse_list_item_line, parse_markdown_inline,
-    parse_table_separator, split_table_row,
-};
-
-#[path = "markdown_inline.rs"]
-mod markdown_inline;
-use markdown_inline::{
-    SourceMarkdownInline, parse_markdown_inline_into, parse_markdown_inline_math,
-    project_source_inline,
-};
 
 /// Parser callback turning a fenced Markdown block body into a projected [`BlockNode`].
 pub type MarkdownFenceParser = Arc<dyn Fn(BlockId, &str) -> Option<BlockNode> + Send + Sync>;
@@ -158,7 +110,7 @@ impl MarkdownSourcePresentation {
         self
     }
 
-    /// Registers a custom fenced block codec for third-party [`crate::model::block::BlockSpec`]
+    /// Registers a custom fenced block codec for third-party [`gpui_rich::model::block::BlockSpec`]
     /// extensions.
     pub fn with_fence_codec(mut self, codec: MarkdownFenceCodec) -> Self {
         self.custom_fences.push(codec);
@@ -236,11 +188,11 @@ impl SourcePresentation for MarkdownSourcePresentation {
 /// Configuration options for [`ConfigurableMarkdownCodec`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MarkdownCodecConfig {
-    /// When `true` (default), ```` ```mermaid ```` fenced blocks decode into [`MermaidSpec`] leaf
-    /// blocks and [`MermaidSpec`] blocks encode back to standard ```` ```mermaid ```` fences.
+    /// When `true` (default), ```` ```mermaid ```` fenced blocks decode into [`gpui_rich::model::extensions::mermaid::MermaidSpec`] leaf
+    /// blocks and [`gpui_rich::model::extensions::mermaid::MermaidSpec`] blocks encode back to standard ```` ```mermaid ```` fences.
     pub mermaid_fences: bool,
     /// When `true` (default), `$$ ... $$` / ```` ```math ```` blocks and `$ ... $` inline spans
-    /// round-trip with [`EquationBlockSpec`] and [`InlineEquationSpec`].
+    /// round-trip with [`gpui_rich::model::extensions::equation::EquationBlockSpec`] and [`gpui_rich::model::extensions::equation::InlineEquationSpec`].
     pub math_expressions: bool,
 }
 
@@ -333,7 +285,3 @@ impl DocumentCodec for MarkdownCodec {
         ConfigurableMarkdownCodec::default().decode(input)
     }
 }
-
-#[cfg(test)]
-#[path = "markdown_projection_tests.rs"]
-mod tests;

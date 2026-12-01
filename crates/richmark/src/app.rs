@@ -2,43 +2,36 @@
 //!
 //! App chrome uses the active gpui-kit theme; each tab's editor uses its gpui-rich projection.
 
+pub mod commands;
+mod files;
+pub(crate) mod theme_settings;
+mod window;
+
+use self::commands::{AppCommand, AppQuery, SourceRevealed};
 #[cfg(not(target_family = "wasm"))]
-use crate::app_commands::SaveAs;
-use crate::app_commands::{AppCommand, AppQuery, RICHMARK_KEY_CONTEXT, Save, SourceRevealed};
-use crate::chrome::{
-    render_external_change_ribbon, render_footer_bar, render_sidebar, render_tab_bar,
-    render_title_bar,
-};
+use self::files::spawn_file_watch_task;
 use crate::document_tab::{
     DocumentStats, DocumentTab, OutlineHeading, StatusMetric, next_active_index_after_close,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::file_watcher::FileWatcher;
-use crate::theme_settings;
-use gpui_kit::base::FocusableExt as _;
-use gpui_kit::base::Theme as BaseTheme;
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::{WindowExt as _, notification::Notification};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{
-    AnyWindowHandle, App, Context, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, ScrollHandle, SharedString, Styled as _, Subscription, Window, div,
-};
 #[cfg(not(target_family = "wasm"))]
-use gpui_kit::{AppContext as _, Task};
-use gpui_rich::gpui::view::{RichDocumentView, RichEditor};
+use gpui_kit::Task;
+use gpui_kit::base::Theme as BaseTheme;
+use gpui_kit::{
+    AnyWindowHandle, App, Context, FocusHandle, ScrollHandle, SharedString, Subscription, Window,
+};
+use gpui_rich::gpui::view::RichDocumentView;
 use gpui_rich::model::command::CommandOutcome;
 use std::path::PathBuf;
-#[cfg(not(target_family = "wasm"))]
-use std::{io::Write as _, path::Path};
 
 /// Main Richmark window view containing the title bar, auto-hiding tab strip, sidebar,
 /// active Markdown editor, and footer status bar.
 pub struct RichmarkApp {
-    window: AnyWindowHandle,
+    pub(crate) window: AnyWindowHandle,
     focus_handle: FocusHandle,
-    tabs: Vec<DocumentTab>,
-    active_tab_index: usize,
+    pub(crate) tabs: Vec<DocumentTab>,
+    pub(crate) active_tab_index: usize,
     next_tab_id: u64,
     next_untitled_number: usize,
     tab_scroll_handle: ScrollHandle,
@@ -48,19 +41,13 @@ pub struct RichmarkApp {
     hard_break_markers_visible: bool,
     status_metric: StatusMetric,
     #[cfg(not(target_family = "wasm"))]
-    file_watcher: Option<FileWatcher>,
+    pub(crate) file_watcher: Option<FileWatcher>,
     #[cfg(not(target_family = "wasm"))]
     _file_watch_task: Option<Task<()>>,
     _theme_subscription: Subscription,
     _appearance_subscription: Subscription,
 }
 
-#[path = "document_files.rs"]
-mod document_files;
-#[path = "workspace_window.rs"]
-mod workspace_window;
-#[cfg(not(target_family = "wasm"))]
-use document_files::spawn_file_watch_task;
 impl RichmarkApp {
     /// Creates a new [`RichmarkApp`] initialized with a single empty `"Untitled"` tab.
     pub fn new(window: &mut Window, context: &mut Context<Self>) -> Self {
@@ -363,7 +350,7 @@ impl RichmarkApp {
 
     /// Opens the modal settings dialog for configuring application preferences.
     pub fn open_settings(&self, window: &mut Window, context: &mut Context<Self>) {
-        let initial_snapshot = self.query(crate::app_commands::ThemeSettings, context);
+        let initial_snapshot = self.query(commands::ThemeSettings, context);
         theme_settings::open_settings_dialog(
             context.entity().downgrade(),
             initial_snapshot,
@@ -373,24 +360,167 @@ impl RichmarkApp {
     }
 }
 
-#[cfg(all(test, unix, not(target_family = "wasm")))]
-mod tests {
-    use super::document_files::write_markdown;
-    use std::{fs, os::unix::fs::symlink};
+impl RichmarkApp {
+    /// Evaluates a read-only query against the current app and editor state.
+    pub fn query<Q: AppQuery>(&self, query: Q, context: &App) -> Q::Output {
+        query.execute(self, context)
+    }
 
-    #[test]
-    fn save_preserves_a_symlink_and_writes_exact_markdown() -> std::io::Result<()> {
-        let directory = tempfile::tempdir()?;
-        let target = directory.path().join("original.md");
-        let link = directory.path().join("document.md");
-        let source = "\u{feff}# Résumé\r\n\r\nA hard break.  \r\nLast line";
-        fs::write(&target, "longer old contents\n".repeat(8))?;
-        symlink(&target, &link)?;
+    pub(crate) fn tabs(&self) -> &[DocumentTab] {
+        &self.tabs
+    }
 
-        write_markdown(&link, source)?;
+    pub(crate) fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
 
-        assert_eq!(fs::read_link(&link)?, target);
-        assert_eq!(fs::read(&target)?, source.as_bytes());
-        Ok(())
+    pub(crate) fn active_tab_index(&self) -> usize {
+        self.active_tab_index
+    }
+
+    pub(crate) fn active_tab_id(&self) -> Option<u64> {
+        self.active_tab().map(DocumentTab::id)
+    }
+
+    pub(crate) fn active_window_title(&self, context: &App) -> SharedString {
+        self.active_tab()
+            .map(|tab| tab.window_title(context))
+            .unwrap_or_else(|| SharedString::from("Untitled - Richmark"))
+    }
+
+    pub(crate) fn sidebar_open(&self) -> bool {
+        self.sidebar_open
+    }
+
+    pub(crate) fn footer_visible(&self) -> bool {
+        self.footer_visible
+    }
+
+    pub(crate) fn soft_breaks_visible(&self) -> bool {
+        self.soft_breaks_visible
+    }
+
+    pub(crate) fn hard_break_markers_visible(&self) -> bool {
+        self.hard_break_markers_visible
+    }
+
+    pub(crate) fn status_metric(&self) -> StatusMetric {
+        self.status_metric
+    }
+
+    pub(crate) fn tab_scroll_handle(&self) -> &ScrollHandle {
+        &self.tab_scroll_handle
+    }
+
+    pub(crate) fn active_document_stats(&self, context: &App) -> DocumentStats {
+        self.active_tab()
+            .map(|tab| tab.stats(context))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn active_outline_headings(&self, context: &App) -> Vec<OutlineHeading> {
+        self.active_tab()
+            .map(|tab| tab.outline_headings(context))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn active_external_change_pending(&self) -> bool {
+        self.active_tab()
+            .is_some_and(DocumentTab::has_external_change)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn matching_watched_tabs(
+        &self,
+        changed_paths: &std::collections::HashSet<PathBuf>,
+    ) -> Vec<(u64, PathBuf, u64)> {
+        self.file_watcher
+            .as_ref()
+            .map(|watcher| watcher.matching_tabs(changed_paths))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(tab_id, path)| {
+                let tab = self.tabs.iter().find(|tab| tab.id() == tab_id)?;
+                Some((tab_id, path, tab.save_generation()))
+            })
+            .collect()
+    }
+
+    pub(crate) fn active_cursor_byte_offset(&self, context: &App) -> usize {
+        self.active_tab()
+            .map(|tab| tab.cursor_byte_offset(context))
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn editor<'a>(&self, context: &'a App) -> Option<&'a RichDocumentView> {
+        self.active_tab()
+            .map(|tab| tab.document_view().read(context))
+    }
+
+    pub(crate) fn active_tab(&self) -> Option<&DocumentTab> {
+        self.tabs.get(self.active_tab_index)
+    }
+
+    fn allocate_tab_id(&mut self) -> u64 {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        id
+    }
+
+    fn new_untitled_tab(
+        &mut self,
+        title: impl Into<SharedString>,
+        context: &mut Context<Self>,
+    ) -> DocumentTab {
+        let tab = DocumentTab::new_untitled(
+            self.allocate_tab_id(),
+            title,
+            String::new(),
+            self.soft_breaks_visible,
+            context,
+        );
+        tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
+        tab
+    }
+
+    pub(crate) fn open_document(
+        &mut self,
+        title: impl Into<SharedString>,
+        path: Option<PathBuf>,
+        source: String,
+        context: &mut Context<Self>,
+    ) {
+        let id = self.allocate_tab_id();
+        #[cfg(not(target_family = "wasm"))]
+        if let (Some(watcher), Some(watch_path)) = (self.file_watcher.as_mut(), path.as_deref())
+            && let Err(error) = watcher.watch_tab(id, watch_path)
+        {
+            eprintln!(
+                "richmark: failed to watch {}: {error}",
+                watch_path.display()
+            );
+        }
+        let tab = DocumentTab::new(id, title, path, source, self.soft_breaks_visible, context);
+        tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
+        if let [existing] = self.tabs.as_mut_slice()
+            && existing.is_empty_untitled(context)
+        {
+            *existing = tab;
+        } else {
+            self.tabs.push(tab);
+        }
+        self.active_tab_index = self.tabs.len() - 1;
+        context.notify();
+    }
+
+    pub(crate) fn focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
+    fn focus_active_editor(&self, window: &mut Window, context: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab() {
+            let focus_handle = tab.document_view().read(context).focus_handle.clone();
+            window.focus(&focus_handle, context);
+        }
     }
 }

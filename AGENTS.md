@@ -6,7 +6,7 @@
 
 * `src/model.rs` + `src/model/` (pure Rust, zero GPUI dependency): Hierarchical `BlockNode` tree with stable `BlockId` and `version`, `InlineContent` with normalized contiguous `StyleSpan`s and `\u{FFFC}` sentinels for inline atomic objects, `DocPos` + `Affinity` addressing, `DocumentSelection`, `RichCommand` / `CommandOutcome`, `Transaction` / `Step` mutations with `History` undo/redo, clipboard/HTML codecs, and structural/table edits (`src/model/edit/{structure,table}.rs`).
 * `src/layout.rs` + `src/layout/` (pure Rust, zero GPUI dependency): Generic over `GlyphBackend` and `TextShaper` so headless tests run via `MockShaper` without a GPU window (`cargo test --no-default-features -j 4`). Owns mixed-baseline line composition, UAX #14 wrapping, glyph slicing, tab stops, justification, recursive table/blockquote layout, incremental `LayoutCache`, Fenwick tree `HeightIndex`, collapsible headings, `HorizontalLayout::Fill` vs infinite-length `Paper(PaperSpec)`, and `(BlockId, local_y_offset)` scroll anchoring.
-* `src/gpui.rs` + `src/gpui/` (gated on the default-on `gpui` feature using `gpui-kit 0.10`, `default-features = false`, optional `gpui-fast` feature): `GpuiShaper` over `WindowTextSystem::shape_line`, unified `RichDocumentElement` (`src/gpui/element.rs` + `src/gpui/element/paint.rs`) painting 6 strict z-order layers, and command-driven `RichDocumentView` (`src/gpui/view.rs` + `src/gpui/view/*.rs`, routing all interactions and editing operations through `RichCommand` + `dispatch_command` and `gpui_kit::actions!` scoped to `"RichDocument"`).
+* `src/gpui.rs` + `src/gpui/` (gated on the default-on `gpui` feature using `gpui-kit 0.10`, `default-features = false`, optional `gpui-fast` feature): `GpuiShaper` over `WindowTextSystem::shape_line`, unified `RichDocumentElement` (`src/gpui/element.rs` + `src/gpui/element/paint.rs`) painting 6 strict z-order layers, and command-driven `RichDocumentView` (`src/gpui/view.rs` + `src/gpui/view/*.rs`, routing editing operations through `RichCommand` + `dispatch_command` and `gpui_kit::actions!` scoped to `"RichDocument"`).
 * `examples/minimal_editor.rs`: Standalone example of a format-neutral rich editor.
 * **Keep `gpui-rich` a general-purpose editor component.** Core editing, layout, rendering, and source mapping must not assume a host application, source format, or specific plugin. Use format-neutral interfaces; let hosts supply syntax and editing policy. Markdown codecs, source adapters, typing rules, and Markdown-specific examples belong in `crates/richmark`. Keep optional extensions behind generic registration APIs; core code must not special-case them.
 
@@ -15,8 +15,7 @@
 These apply to `crates/richmark`:
 
 * Use `gpui-kit` components for UI instead of building custom equivalents.
-* Back user-facing app actions with app commands wherever practical. UI handlers dispatch commands for changes and read state through queries. Delegate editor operations to `gpui-rich`; keep transient UI details such as hover and focus local.
-* Keep application module paths flat and descriptive (`src/<module>.rs`); never create `mod.rs`.
+* Back user-facing app actions with app commands wherever practical. UI handlers dispatch commands for changes and read state through queries. Delegate editor operations to `gpui-rich`.
 * Verify UI changes against `just web-serve` with a headless browser. Prefer the harness browser, falling back to installed headless Chromium.
 
 ### Dependency Note (Linux + `gpui-kit`)

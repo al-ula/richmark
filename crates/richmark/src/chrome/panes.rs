@@ -1,4 +1,14 @@
-use super::*;
+use crate::RichmarkApp;
+use crate::app::commands::{
+    ActiveDocumentStats, ActiveExternalChangePending, AppCommand, FooterVisible, SourceRevealed,
+};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::separator::Separator;
+use gpui_kit::component::status_bar::StatusBar;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{AnyElement, Context, IntoElement, Styled as _, px};
 
 /// Renders the warning ribbon above the footer when the active document changed on disk
 /// while local unsaved edits exist.

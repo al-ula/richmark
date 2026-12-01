@@ -1,4 +1,23 @@
-use super::*;
+use super::inline::project_source_inline;
+use super::source_edits::{
+    is_code_fence_close, looks_like_table_row, parse_atx_heading, parse_code_fence_open,
+    parse_table_separator,
+};
+use super::source_paragraphs::{
+    code_fence_language_range, is_source_paragraph_continuation, is_source_paragraph_line,
+    source_paragraph_break, split_table_row_ranges,
+};
+use super::{MarkdownCodecConfig, MarkdownSourcePresentation};
+use gpui_rich::model::block::{
+    BlockKind, BlockNode, ColumnSpec, Document, TableBlock, TableBorderStyle, TableCell, TableRow,
+};
+use gpui_rich::model::extensions::equation::EquationBlockSpec;
+use gpui_rich::model::extensions::mermaid::MermaidSpec;
+use gpui_rich::model::source::{
+    SourceBlockMapping, SourceBlockPresentation, SourceBuffer, SourceEdit, SourceTextMap,
+};
+use gpui_rich::model::style::{BlockStyle, TextAlign};
+use std::ops::Range;
 
 fn build_source_table_row(
     source: &SourceBuffer,

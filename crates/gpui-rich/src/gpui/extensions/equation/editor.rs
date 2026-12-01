@@ -293,5 +293,5 @@ impl Render for EquationBlockSourceEditor {
     }
 }
 
-mod inline_editor;
-pub(crate) use inline_editor::InlineEquationPopoverEditor;
+mod inline;
+pub(crate) use inline::InlineEquationPopoverEditor;
