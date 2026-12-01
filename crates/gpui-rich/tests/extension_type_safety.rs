@@ -1622,7 +1622,7 @@ fn verify_markdown_paragraph_editing(cx: &mut App) {
         let split = third + 2;
         for (command, inserted) in [
             (RichCommand::SplitBlock, "\n\n"),
-            (RichCommand::InsertSoftBreak, "  \n"),
+            (RichCommand::InsertSoftBreak, "\n"),
         ] {
             view.select_source(split, split, cx);
             assert_eq!(view.dispatch_command(command, cx), CommandOutcome::Executed);
@@ -1652,6 +1652,133 @@ fn verify_markdown_paragraph_editing(cx: &mut App) {
         assert_eq!(view.source_selection(), Some(second..second));
         assert_eq!(source_text(view), original);
     });
+
+    let spaced = "Alpha  \r\n    Beta\\\r\nGamma\r\nDelta\r\n\r\n\r\nEpsilon";
+    view.update(cx, |view, cx| {
+        view.set_source_buffer(SourceBuffer::new(spaced.into()), cx);
+    });
+    let alpha = caret_y(0, cx);
+    let beta = caret_y(spaced.find("Beta").unwrap(), cx);
+    let gamma = caret_y(spaced.find("Gamma").unwrap(), cx);
+    assert!(alpha < beta && beta < gamma);
+    assert_eq!(caret_y(spaced.find("Delta").unwrap(), cx), gamma);
+    for line in [4, 5] {
+        let blank = view.read(cx).document().blocks()[line].id();
+        assert!(view.read(cx).query(BlockBounds(blank)).is_none());
+    }
+    view.update(cx, |view, cx| {
+        view.set_source_presentation(
+            Some(Box::new(
+                MarkdownSourcePresentation::default()
+                    .with_paragraph_mode(true)
+                    .with_visible_soft_breaks(true),
+            )),
+            cx,
+        );
+    });
+    let gamma = caret_y(spaced.find("Gamma").unwrap(), cx);
+    assert!(caret_y(spaced.find("Delta").unwrap(), cx) > gamma);
+
+    let boundary = "Alpha  \r\n\r\n\r\nBeta";
+    view.update(cx, |view, cx| {
+        view.set_source_buffer(SourceBuffer::new(boundary.into()), cx);
+    });
+    draw_window(window, cx);
+    for line in [1, 2] {
+        let blank = view.read(cx).document().blocks()[line].id();
+        assert!(view.read(cx).query(BlockBounds(blank)).is_none());
+    }
+    assert_eq!(view.read(cx).source_buffer().unwrap().text(), boundary);
+
+    for original in ["Alpha\r\nBeta", "Alpha  \r\nBeta", "Alpha\\\r\nBeta"] {
+        let caret = original.find("Beta").unwrap();
+        view.update(cx, |view, cx| {
+            view.set_source_buffer(SourceBuffer::new(original.into()), cx);
+            view.select_source(caret, caret, cx);
+            assert_eq!(
+                view.dispatch_command(RichCommand::SplitBlock, cx),
+                CommandOutcome::Executed
+            );
+            assert_eq!(view.source_buffer().unwrap().text(), "Alpha\r\n\r\nBeta");
+            assert_eq!(view.source_selection(), Some(9..9));
+        });
+    }
+
+    for visible in [false, true] {
+        view.update(cx, |view, cx| {
+            view.set_source_buffer(SourceBuffer::new("Alpha Beta".into()), cx);
+            view.set_source_presentation(
+                Some(Box::new(
+                    MarkdownSourcePresentation::default()
+                        .with_paragraph_mode(true)
+                        .with_visible_soft_breaks(visible),
+                )),
+                cx,
+            );
+            view.select_source(6, 6, cx);
+            assert_eq!(
+                view.dispatch_command(RichCommand::InsertSoftBreak, cx),
+                CommandOutcome::Executed
+            );
+            assert_eq!(view.source_buffer().unwrap().text(), "Alpha \nBeta");
+            assert_eq!(view.source_selection(), Some(7..7));
+            assert_eq!(
+                view.dispatch_command(RichCommand::InsertSoftBreak, cx),
+                CommandOutcome::NoOp
+            );
+        });
+        let alpha_y = caret_y(0, cx);
+        let beta_y = caret_y(7, cx);
+        assert_eq!(beta_y > alpha_y, visible);
+    }
+
+    for marker in ["  ", "   ", "\\", "\\\\"] {
+        let hard = marker != "\\\\";
+        let original = format!("Alpha{marker}Beta");
+        let caret = "Alpha".len() + marker.len();
+        view.update(cx, |view, cx| {
+            view.set_source_buffer(SourceBuffer::new(original.clone()), cx);
+            view.set_source_presentation(
+                Some(Box::new(
+                    MarkdownSourcePresentation::default().with_paragraph_mode(true),
+                )),
+                cx,
+            );
+            view.select_source(caret, caret, cx);
+            assert_eq!(
+                view.dispatch_command(RichCommand::InsertSoftBreak, cx),
+                CommandOutcome::Executed
+            );
+            assert_eq!(
+                view.source_buffer().unwrap().text(),
+                format!("Alpha{marker}\nBeta")
+            );
+        });
+        let alpha_y = caret_y(0, cx);
+        assert_eq!(caret_y(caret + 1, cx) > alpha_y, hard);
+    }
+
+    view.update(cx, |view, cx| {
+        view.set_source_buffer(SourceBuffer::new("Alpha".into()), cx);
+        view.select_source(5, 5, cx);
+        assert_eq!(
+            view.dispatch_command(RichCommand::SplitBlock, cx),
+            CommandOutcome::Executed
+        );
+        assert_eq!(view.source_buffer().unwrap().text(), "Alpha\n\n");
+    });
+    draw_window(window, cx);
+    let document = view.read(cx).document();
+    assert!(
+        view.read(cx)
+            .query(BlockBounds(document.blocks()[1].id()))
+            .is_none()
+    );
+    assert!(
+        view.read(cx)
+            .query(BlockBounds(document.blocks()[2].id()))
+            .is_some()
+    );
 }
 
 fn verify_markdown_source_projection(cx: &mut App) {
@@ -1777,6 +1904,26 @@ fn verify_markdown_source_projection(cx: &mut App) {
             CommandOutcome::Executed
         );
         assert_eq!(view.source_buffer().unwrap().text(), opened);
+
+        let malformed = "|||||\r\n| --- | --- | --- |\r\n||||";
+        view.set_source_buffer(SourceBuffer::new(String::new()), cx);
+        view.select_source(0, 0, cx);
+        assert_eq!(
+            view.paste_clipboard_item(&ClipboardItem::new_string(malformed.into()), false, cx),
+            CommandOutcome::Executed
+        );
+        let table = view.document().blocks()[0].kind().table_block().unwrap();
+        assert_eq!(table.columns.len(), 4);
+        assert_eq!(table.rows.len(), 2);
+        assert_eq!(
+            view.source_buffer().unwrap().text(),
+            "|||||\r\n| --- | --- | --- | --- |\r\n|  |  |  |  |"
+        );
+
+        view.dispatch_command(RichCommand::Undo, cx);
+        view.reveal_source(true, cx);
+        view.paste_clipboard_item(&ClipboardItem::new_string(malformed.into()), false, cx);
+        assert_eq!(view.source_buffer().unwrap().text(), malformed);
     });
 }
 
@@ -2545,6 +2692,174 @@ fn verify_range_commits_are_atomic(cx: &mut App) {
     assert_eq!(view.read(cx).query(ToolbarState).undo_len, 1);
 }
 
+fn verify_markdown_code_fence_completion(cx: &mut App) {
+    use gpui_rich::model::source::{MarkdownSourcePresentation, SourceBuffer};
+
+    let editor = cx.new(|cx| {
+        let mut view = RichDocumentView::new_source(SourceBuffer::new("``".into()), cx);
+        view.set_source_presentation(Some(Box::new(MarkdownSourcePresentation::default())), cx);
+        view
+    });
+    editor.update(cx, |view, cx| {
+        view.select_source(2, 2, cx);
+        view.dispatch_command(RichCommand::InsertText("`".into()), cx);
+        assert_eq!(view.source_buffer().unwrap().text(), "```");
+        assert_eq!(view.source_selection(), Some(3..3));
+        assert_eq!(
+            view.dispatch_command(RichCommand::SplitBlock, cx),
+            CommandOutcome::Executed
+        );
+        assert_eq!(view.source_buffer().unwrap().text(), "```\n\n```");
+        assert_eq!(view.source_selection(), Some(4..4));
+        view.dispatch_command(RichCommand::Undo, cx);
+        assert_eq!(view.source_buffer().unwrap().text(), "```");
+        assert_eq!(view.source_selection(), Some(3..3));
+        view.dispatch_command(RichCommand::Redo, cx);
+        view.dispatch_command(RichCommand::InsertText("code".into()), cx);
+        assert_eq!(view.source_buffer().unwrap().text(), "```\ncode\n```");
+
+        let opening = "Intro\r\n\r\n  ~~~~rust";
+        view.set_source_buffer(SourceBuffer::new(opening.into()), cx);
+        view.select_source(opening.len(), opening.len(), cx);
+        view.dispatch_command(RichCommand::SplitBlock, cx);
+        assert_eq!(
+            view.source_buffer().unwrap().text(),
+            "Intro\r\n\r\n  ~~~~rust\r\n\r\n  ~~~~"
+        );
+        let body_start = opening.len() + 2;
+        assert_eq!(view.source_selection(), Some(body_start..body_start));
+        view.dispatch_command(RichCommand::SplitBlock, cx);
+        assert_eq!(
+            view.source_buffer().unwrap().text(),
+            "Intro\r\n\r\n  ~~~~rust\r\n\r\n\r\n  ~~~~"
+        );
+
+        view.set_source_buffer(SourceBuffer::new("```".into()), cx);
+        view.reveal_source(true, cx);
+        view.select_source(3, 3, cx);
+        view.dispatch_command(RichCommand::SplitBlock, cx);
+        assert_eq!(view.source_buffer().unwrap().text(), "```\n");
+    });
+}
+
+fn verify_markdown_typing_and_checklist_scroll(cx: &mut App) {
+    use gpui_rich::gpui::view::ViewState;
+    use gpui_rich::model::block::block_kinds;
+    use gpui_rich::model::source::{MarkdownSourcePresentation, SourceBuffer};
+    use gpui_rich::model::style::StyleId;
+
+    let (window, editor) =
+        gpui_kit::open_window(fixed_window_options(600.0, 360.0), cx, |_, cx| {
+            cx.new(|cx| {
+                let mut view = RichDocumentView::new_source(SourceBuffer::new(String::new()), cx);
+                view.set_source_presentation(
+                    Some(Box::new(
+                        MarkdownSourcePresentation::default().with_paragraph_mode(true),
+                    )),
+                    cx,
+                );
+                view
+            })
+        })
+        .expect("open Markdown editor");
+    editor.update(cx, |view, cx| {
+        let kind = |view: &RichDocumentView| {
+            view.document().blocks()[0]
+                .kind()
+                .semantic_kind()
+                .to_owned()
+        };
+        for (marker, expected) in [
+            (">", block_kinds::BLOCKQUOTE),
+            ("-", block_kinds::LIST_ITEM),
+            ("1.", block_kinds::LIST_ITEM),
+        ] {
+            view.set_source_buffer(SourceBuffer::new(marker.into()), cx);
+            view.select_source(marker.len(), marker.len(), cx);
+            assert_eq!(kind(view), block_kinds::PARAGRAPH);
+            assert_eq!(
+                view.dispatch_command(RichCommand::InsertText(" ".into()), cx),
+                CommandOutcome::Executed
+            );
+            assert_eq!(kind(view), expected);
+        }
+        view.set_source_buffer(SourceBuffer::new("##".into()), cx);
+        view.select_source(2, 2, cx);
+        assert_eq!(
+            view.document().blocks()[0].style().named_style,
+            Some(StyleId::NORMAL)
+        );
+        view.dispatch_command(RichCommand::InsertText(" ".into()), cx);
+        assert_eq!(
+            view.document().blocks()[0].style().named_style,
+            Some(StyleId::heading(2))
+        );
+
+        let quoted = "> alpha\r\n> beta\r\n> > nested";
+        view.set_source_buffer(SourceBuffer::new(quoted.into()), cx);
+        let offset = quoted.find("beta").unwrap() + 2;
+        view.select_source(offset, offset, cx);
+        assert_eq!(kind(view), block_kinds::BLOCKQUOTE);
+        assert_eq!(view.source_selection(), Some(offset..offset));
+        view.dispatch_command(RichCommand::InsertText("!".into()), cx);
+        assert_eq!(
+            view.source_buffer().unwrap().text(),
+            "> alpha\r\n> be!ta\r\n> > nested"
+        );
+        assert_eq!(kind(view), block_kinds::BLOCKQUOTE);
+        view.dispatch_command(RichCommand::SplitBlock, cx);
+        assert_eq!(
+            view.source_buffer().unwrap().text(),
+            "> alpha\r\n> be!\r\n> \r\n> ta\r\n> > nested"
+        );
+        assert_eq!(kind(view), block_kinds::BLOCKQUOTE);
+    });
+
+    let text = format!(
+        "{}- [ ] task\n\n{}",
+        "Paragraph\n\n".repeat(24),
+        "More\n\n".repeat(24)
+    );
+    let task_offset = text.find("- [ ]").unwrap();
+    let task_id = editor.update(cx, |view, cx| {
+        view.set_source_buffer(SourceBuffer::new(text.clone()), cx);
+        view.select_source(0, 0, cx);
+        let line = view
+            .source_buffer()
+            .unwrap()
+            .line_position(task_offset)
+            .unwrap()
+            .0;
+        view.document().blocks()[line].id()
+    });
+    draw_window(window, cx);
+    editor.update(cx, |view, cx| {
+        view.dispatch_command(
+            RichCommand::ScrollBy {
+                delta_x: 0.0,
+                delta_y: -800.0,
+            },
+            cx,
+        );
+    });
+    draw_window(window, cx);
+    let before = editor.read(cx).query(ViewState).scroll_y;
+    assert!(before > 300.0);
+    editor.update(cx, |view, cx| {
+        assert_eq!(
+            view.dispatch_command(RichCommand::ToggleChecklistItem(task_id), cx),
+            CommandOutcome::Executed
+        );
+        assert_eq!(view.source_selection(), Some(0..0));
+        assert_eq!(
+            view.source_buffer().unwrap().text(),
+            text.replace("[ ]", "[x]")
+        );
+    });
+    draw_window(window, cx);
+    assert!((editor.read(cx).query(ViewState).scroll_y - before).abs() < 1.0);
+}
+
 #[test]
 fn gpui_extension_type_safety_end_to_end() {
     let app = gpui_kit::platform::headless();
@@ -2563,7 +2878,9 @@ fn gpui_extension_type_safety_end_to_end() {
             verify_mermaid_extension_commands_and_policy(cx);
             verify_source_preserving_editing(cx);
             verify_markdown_source_projection(cx);
+            verify_markdown_code_fence_completion(cx);
             verify_markdown_paragraph_editing(cx);
+            verify_markdown_typing_and_checklist_scroll(cx);
             verify_nested_source_mapping(cx);
             verify_phase4_table_tab_smart_chip_and_policy_middleware(cx);
             verify_canvas_reorder_and_native_drop(cx);

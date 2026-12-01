@@ -646,7 +646,11 @@ impl Element for RichDocumentElement {
                 HashMap::new();
             let mut decoration_overlays = Vec::new();
 
-            if !view.decoration_providers.is_empty() || !view.navigation.search.matches.is_empty() {
+            let decorate_source = view.source_syntax_revealed() == Some(false);
+            if decorate_source
+                || !view.decoration_providers.is_empty()
+                || !view.navigation.search.matches.is_empty()
+            {
                 let min_y = view.scroll_y - OVERSCAN_PX;
                 let max_y = view.scroll_y + viewport_height + OVERSCAN_PX;
                 let stylesheet = view.effective_stylesheet();
@@ -667,7 +671,7 @@ impl Element for RichDocumentElement {
                             }
                         }
                     }
-                    if view.decoration_providers.is_empty() {
+                    if !decorate_source && view.decoration_providers.is_empty() {
                         return;
                     }
                     let Some(block) = view.document.find_block(block_id) else {
@@ -681,6 +685,9 @@ impl Element for RichDocumentElement {
                     };
                     for (_, provider) in &view.decoration_providers {
                         provider.collect_decorations(&context, &mut writer);
+                    }
+                    if decorate_source {
+                        view.collect_source_text_decorations(block, &mut writer);
                     }
                     let mut aggregated = writer.finish();
                     if aggregated.is_empty() {

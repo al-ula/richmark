@@ -45,6 +45,7 @@ pub struct RichmarkApp {
     sidebar_open: bool,
     footer_visible: bool,
     soft_breaks_visible: bool,
+    hard_break_markers_visible: bool,
     status_metric: StatusMetric,
     #[cfg(not(target_family = "wasm"))]
     file_watcher: Option<FileWatcher>,
@@ -112,6 +113,7 @@ impl RichmarkApp {
             sidebar_open: false,
             footer_visible: true,
             soft_breaks_visible: false,
+            hard_break_markers_visible: false,
             status_metric: StatusMetric::default(),
             #[cfg(not(target_family = "wasm"))]
             file_watcher,
@@ -286,6 +288,17 @@ impl RichmarkApp {
                 self.soft_breaks_visible = visible;
                 for tab in &self.tabs {
                     tab.set_soft_breaks_visible(visible, context);
+                }
+                context.notify();
+                CommandOutcome::Executed
+            }
+            AppCommand::SetHardBreakMarkersVisible(visible) => {
+                if self.hard_break_markers_visible == visible {
+                    return CommandOutcome::NoOp;
+                }
+                self.hard_break_markers_visible = visible;
+                for tab in &self.tabs {
+                    tab.set_hard_break_markers_visible(visible, context);
                 }
                 context.notify();
                 CommandOutcome::Executed
@@ -633,6 +646,10 @@ impl RichmarkApp {
         self.soft_breaks_visible
     }
 
+    pub(crate) fn hard_break_markers_visible(&self) -> bool {
+        self.hard_break_markers_visible
+    }
+
     pub(crate) fn status_metric(&self) -> StatusMetric {
         self.status_metric
     }
@@ -701,13 +718,15 @@ impl RichmarkApp {
         title: impl Into<SharedString>,
         context: &mut Context<Self>,
     ) -> DocumentTab {
-        DocumentTab::new_untitled(
+        let tab = DocumentTab::new_untitled(
             self.allocate_tab_id(),
             title,
             String::new(),
             self.soft_breaks_visible,
             context,
-        )
+        );
+        tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
+        tab
     }
 
     fn open_document(
@@ -728,6 +747,7 @@ impl RichmarkApp {
             );
         }
         let tab = DocumentTab::new(id, title, path, source, self.soft_breaks_visible, context);
+        tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
         if let [existing] = self.tabs.as_mut_slice()
             && existing.is_empty_untitled(context)
         {

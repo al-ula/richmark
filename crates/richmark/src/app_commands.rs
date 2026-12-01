@@ -44,6 +44,8 @@ pub enum AppCommand {
     SetSourceRevealed(bool),
     /// Display soft breaks as line breaks instead of spaces in Rich mode.
     SetSoftBreaksVisible(bool),
+    /// Show a marker at Markdown hard line breaks in Rich mode.
+    SetHardBreakMarkersVisible(bool),
     /// Open a fresh empty document tab and make it active.
     NewTab,
     /// Open a document with `title`, optional filesystem `path`, and exact UTF-8 `source` in a new tab.
@@ -124,6 +126,17 @@ impl AppQuery for SoftBreaksVisible {
 
     fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
         app.soft_breaks_visible()
+    }
+}
+
+/// Whether Rich mode shows hard line break markers.
+pub struct HardBreakMarkersVisible;
+
+impl AppQuery for HardBreakMarkersVisible {
+    type Output = bool;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.hard_break_markers_visible()
     }
 }
 

@@ -293,7 +293,7 @@ impl RichDocumentView {
             );
         }
         if self.source.is_some() {
-            return CommandOutcome::Unsupported;
+            return self.execute_source_completion_edit(command, range, cx);
         }
         if let RichCommand::InsertInlineObject(object) = command {
             return self.execute_insert_inline_object(Some(range), object.clone(), cx);

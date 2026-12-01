@@ -74,6 +74,26 @@ impl BlockSpec for MermaidSpec {
     type Data = MermaidData;
 }
 
+/// Flowchart.js leaf with the same editable payload layout as Mermaid, but a distinct block kind.
+pub struct FlowchartSpec;
+
+impl BlockSpec for FlowchartSpec {
+    const KIND: &'static str = "flowchart";
+    type Shape = block_shape::Leaf;
+    type Data = MermaidData;
+}
+
+/// Inserts a Flowchart.js diagram using Flowchart.js source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InsertFlowchartDiagram {
+    pub source: String,
+}
+
+impl ExtensionCommand for InsertFlowchartDiagram {
+    const ID: &'static str = "flowchart.insert";
+    type Effect = Edit;
+}
+
 /// Platform-agnostic color palette passed to [`MermaidBackend::render_svg`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MermaidThemePalette {

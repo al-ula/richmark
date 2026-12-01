@@ -3,6 +3,7 @@
 //! Supplies `/` block formatting and insertion commands that merge with built-in
 //! `gpui-rich` extension providers (emoji, equations, and Mermaid diagrams).
 
+use crate::flowchart;
 use crate::table_picker::OpenTablePicker;
 use crate::table_size_picker::{TableSizePickerConfig, TableSizeSpec, parse_table_dimensions};
 use gpui_kit::{App, WeakEntity};
@@ -17,6 +18,7 @@ use gpui_rich::gpui::{
 use gpui_rich::model::{
     block::{ListKind, NumberStyle},
     command::RichCommand,
+    extensions::mermaid::InsertFlowchartDiagram,
 };
 
 /// Provider identifier for Richmark's core slash command menu.
@@ -167,6 +169,17 @@ fn core_slash_entries() -> Vec<SlashCommandEntry> {
             badge: "---",
             aliases: &["divider", "hr", "line", "separator", "---"],
             command: RichCommand::InsertHorizontalRule,
+            detail: None,
+        },
+        SlashCommandEntry {
+            id: "flowchart",
+            label: "Flowchart.js",
+            subtitle: "Insert an editable Flowchart.js diagram",
+            badge: "diagram",
+            aliases: &[],
+            command: RichCommand::extension(InsertFlowchartDiagram {
+                source: flowchart::DEFAULT_SOURCE.into(),
+            }),
             detail: None,
         },
         SlashCommandEntry {

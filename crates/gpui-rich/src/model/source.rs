@@ -2,6 +2,7 @@
 
 use crate::model::block::BlockNode;
 use crate::model::command::RichCommand;
+use crate::model::decoration::DecorationWriter;
 use crate::model::inline::StyleSpan;
 use crate::model::style::BlockStyle;
 use std::ops::Range;
@@ -296,22 +297,13 @@ pub enum SourceBlockInteraction {
     CollapseOnFocus,
 }
 
-/// Source byte mapping for a single table cell inside a projected table block.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SourceTableCellMap {
-    /// UTF-8 byte range of the cell's text content in [`SourceBuffer`].
-    pub range: Range<usize>,
-    /// Cell-local byte ranges of inline syntax markers hidden as ghost tags.
-    pub hidden: Vec<Range<usize>>,
-}
-
 /// Byte mapping for a projected inline block that copies source text with substitutions.
 /// Both endpoints of a substitution are caret stops; interior offsets snap to its start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceTextMap {
     /// Absolute byte range covered by the block, including physical line separators.
     pub source: Range<usize>,
-    /// Nonempty, ordered substitutions. `old` is absolute; `new` is block-local.
+    /// Ordered substitutions. `old` is nonempty and absolute; `new` is block-local.
     /// Between substitutions the source and projected text must match byte for byte.
     pub substitutions: Vec<SourceChange>,
     /// Block-local syntax ranges hidden by the formatted view.
@@ -364,7 +356,6 @@ impl SourceTextMap {
         let mut projected_end = 0;
         for edit in &self.substitutions {
             if edit.old.is_empty()
-                || edit.new.is_empty()
                 || edit.old.end > self.source.end
                 || source.get(edit.old.clone()).is_none()
                 || projected.get(edit.new.clone()).is_none()
@@ -415,7 +406,7 @@ pub enum SourceBlockMapping {
         /// Physical line index of the `| --- |` alignment separator line.
         separator_line: usize,
         /// Per-row, per-column cell byte mappings matching `TableBlock::rows`.
-        cells: Vec<Vec<SourceTableCellMap>>,
+        cells: Vec<Vec<SourceTextMap>>,
     },
 }
 
@@ -453,10 +444,22 @@ pub trait SourcePresentation {
         }
     }
 
+    /// Emits paint-only decorations for an active projected text block.
+    /// `mapping` relates its displayed byte offsets to the original source.
+    fn decorate_text(
+        &self,
+        _source: &SourceBuffer,
+        _mapping: &SourceTextMap,
+        _block: &BlockNode,
+        _writer: &mut DecorationWriter<'_>,
+    ) {
+    }
+
     /// Translates a rich edit intent into a source patch, if the dialect supports it.
     /// Returning `None` leaves unsupported structural edits disabled in source mode.
     /// For paragraph and soft breaks, the formatted editor consults this before
     /// its literal-newline fallback. Raw source does not consult it for breaks.
+    /// Formatted paste can also use this to normalize pasted text; raw paste bypasses it.
     fn plan_edit(
         &mut self,
         _source: &SourceBuffer,
@@ -670,6 +673,136 @@ mod tests {
     }
 
     #[test]
+    fn markdown_source_restores_structural_and_inline_components() {
+        use crate::model::block::{BlockId, BlockKind, block_kinds};
+        use crate::model::extensions::equation::{
+            EquationBlockData, EquationBlockSpec, InlineEquationSpec,
+        };
+        use crate::model::inline::InlineObject;
+
+        let raw = "Text $a\r\n+b$ and ![photo](photo.png)\r\n\r\n\
+                   - [ ] task\r\n> quote\r\n\r\n---\r\n\r\n\
+                   $$ x^2 $$\r\n\r\n$$\r\ny^2\r\n$$\r\n\r\n\
+                   | $x+y$ |\r\n| --- |\r\n| body |\r\n";
+        let mut source = SourceBuffer::new(raw.into());
+        let mut presentation = MarkdownSourcePresentation::default().with_paragraph_mode(true);
+        let projected = presentation.project_rich(&source, None);
+        let [paragraph, checklist, quote, divider, single, multi, table] =
+            projected.blocks.as_slice()
+        else {
+            panic!("expected each Markdown component to project");
+        };
+        let inline = paragraph.block.kind().inline_content().unwrap();
+        assert_eq!(
+            inline.objects[0]
+                .object
+                .read_data::<InlineEquationSpec>()
+                .unwrap()
+                .source,
+            "a +b"
+        );
+        assert!(
+            matches!(&inline.objects[1].object, InlineObject::Image { alt, .. } if alt == "photo")
+        );
+        let SourceBlockMapping::Text(map) = &paragraph.mapping else {
+            panic!("expected mapped paragraph");
+        };
+        let start = inline.objects[0].byte_offset;
+        let end = start + crate::model::inline::OBJECT_REPLACEMENT_CHAR.len_utf8();
+        assert_eq!(
+            &raw[map.source_offset(start).unwrap()..map.source_offset(end).unwrap()],
+            "$a\r\n+b$"
+        );
+        assert_eq!(
+            checklist.block.kind().inline_content().unwrap().text,
+            "task"
+        );
+        assert_eq!(
+            checklist.block.kind().list_item_data().unwrap().checked,
+            Some(false)
+        );
+        assert_eq!(quote.block.kind().semantic_kind(), block_kinds::BLOCKQUOTE);
+        assert_eq!(
+            divider.block.kind().semantic_kind(),
+            block_kinds::HORIZONTAL_RULE
+        );
+        let SourceBlockMapping::Table { cells, .. } = &table.mapping else {
+            panic!("expected mapped table");
+        };
+        assert_eq!(cells[0][0].substitutions[0].new, 0..3);
+        assert_eq!(
+            single
+                .block
+                .read_data::<EquationBlockSpec>()
+                .unwrap()
+                .source,
+            "x^2"
+        );
+        assert_eq!(
+            multi.block.read_data::<EquationBlockSpec>().unwrap().source,
+            "y^2"
+        );
+
+        let check_line = source.lines()[checklist.lines.start].start;
+        let mut edits = presentation
+            .plan_edit(
+                &source,
+                check_line..check_line,
+                &RichCommand::ToggleChecklistItem(BlockId(0)),
+            )
+            .unwrap();
+        for equation in [single, multi] {
+            let mut updated = equation.block.clone();
+            *updated.kind_mut() = BlockKind::leaf::<EquationBlockSpec>(EquationBlockData::new("z"));
+            edits.extend(
+                presentation
+                    .serialize_block(&source, equation.lines.clone(), &updated)
+                    .unwrap(),
+            );
+        }
+        let applied = source.apply(0, edits).unwrap().unwrap();
+        assert_eq!(
+            source.text(),
+            raw.replace("[ ]", "[x]")
+                .replace(" x^2 ", "z")
+                .replace("y^2", "z")
+        );
+        source.apply(1, applied.inverse).unwrap();
+        assert_eq!(source.text(), raw);
+    }
+
+    #[test]
+    fn live_markdown_table_requires_separator_and_body_row() {
+        let mut presentation = MarkdownSourcePresentation::default().with_paragraph_mode(true);
+        for (text, expected) in [
+            ("| A | B |", false),
+            ("| A | B |\r\n| --- | --- |", false),
+            ("| A | B |\r\n| --- | --- |\r\n", false),
+            ("| A | B |\r\n| --- |\r\n| x | y |", false),
+            ("| A | B |\r\n| --- | --- |\r\n|", false),
+            ("| A | B |\r\n| --- | --- |\r\n| x | y", false),
+            ("| A | B |\r\n| --- | --- |\r\n| x |", false),
+            ("| A | B |\r\n| --- | --- |\r\n| x | y |", true),
+            ("| A | B |\r\n| --- | --- |\r\n|   |   |", true),
+            ("|||||\r\n| --- | --- | --- |\r\n||||", false),
+            ("| | | |\r\n| --- | --- | --- |\r\n| | | |", true),
+            ("| A | B |\r\n| :--- | ---: |\r\n| x \\| y | z |", true),
+            ("Intro\r\nA | B\r\n--- | ---\r\nx | y", true),
+        ] {
+            let source = SourceBuffer::new(text.into());
+            let projection = presentation.project_rich(&source, None);
+            assert_eq!(
+                projection
+                    .blocks
+                    .iter()
+                    .any(|block| matches!(block.mapping, SourceBlockMapping::Table { .. })),
+                expected,
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
     fn markdown_source_projects_interactive_blocks_and_extension_codecs() {
         use crate::model::block::{BlockId, BlockKind};
         use crate::model::extensions::mermaid::{MermaidData, MermaidSpec};
@@ -714,12 +847,12 @@ mod tests {
         let SourceBlockMapping::Table { cells, .. } = &table.mapping else {
             panic!("expected table mapping");
         };
-        assert_eq!(&source.text()[cells[0][0].range.clone()], "Format");
-        assert_eq!(&source.text()[cells[1][1].range.clone()], "**Rich**");
+        assert_eq!(&source.text()[cells[0][0].source.clone()], "Format");
+        assert_eq!(&source.text()[cells[1][1].source.clone()], "**Rich**");
         assert_eq!(cells[1][1].hidden, vec![0..2, 6..8]);
 
         // Verify table structural edit via plan_edit preserves CRLF and untouched cells.
-        let cell_offset = cells[1][1].range.start;
+        let cell_offset = cells[1][1].source.start;
         let edits = presentation
             .plan_edit(
                 &source,

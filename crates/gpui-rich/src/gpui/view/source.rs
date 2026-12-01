@@ -1,6 +1,7 @@
 //! Source-backed editing integration on [`RichDocumentView`].
 
 use super::*;
+use crate::model::decoration::DecorationWriter;
 use crate::model::inline::StyleSpan;
 use crate::model::selection::PathSegment;
 use crate::model::source::{
@@ -410,6 +411,29 @@ impl RichDocumentView {
         self.source.as_ref().map(|source| &source.buffer)
     }
 
+    pub(crate) fn collect_source_text_decorations(
+        &self,
+        block: &BlockNode,
+        writer: &mut DecorationWriter<'_>,
+    ) {
+        let Some(source) = self.source.as_ref().filter(|source| !source.reveal_all) else {
+            return;
+        };
+        let Some(preview) = self
+            .document
+            .top_level_index(block.id)
+            .and_then(|line| source.preview_at_line(line))
+            .filter(|preview| preview.projected)
+        else {
+            return;
+        };
+        if let Some(provider) = &source.provider
+            && let SourceBlockMapping::Text(mapping) = &preview.mapping
+        {
+            provider.decorate_text(&source.buffer, mapping, block, writer);
+        }
+    }
+
     pub(super) fn source_history_lengths(&self) -> Option<(usize, usize)> {
         let source = self.source.as_ref()?;
         Some((source.undo.len(), source.redo.len()))
@@ -559,7 +583,7 @@ impl RichDocumentView {
                 .find(|preview| preview.projected && preview.lines.start == index)?;
             if let SourceBlockMapping::Table { cells, .. } = &preview.mapping {
                 let cell_map = cells.get(row)?.get(col)?;
-                let offset = cell_map.range.start + position.offset.min(cell_map.range.len());
+                let offset = cell_map.source_offset(position.offset)?;
                 return buffer.text().is_char_boundary(offset).then_some(offset);
             }
         }
@@ -627,10 +651,18 @@ impl RichDocumentView {
             .filter(|preview| preview.projected)
         {
             match &preview.mapping {
-                SourceBlockMapping::Table { cells, .. } => {
-                    for (row_index, row_cells) in cells.iter().enumerate() {
+                SourceBlockMapping::Table {
+                    cells, row_lines, ..
+                } => {
+                    if let Ok(row_index) = row_lines.binary_search(&index) {
+                        let row_cells = cells.get(row_index)?;
                         for (col_index, cell_map) in row_cells.iter().enumerate() {
-                            if cell_map.range.start <= offset && offset <= cell_map.range.end {
+                            let mapped_offset = if col_index + 1 == row_cells.len() {
+                                offset.min(cell_map.source.end)
+                            } else {
+                                offset
+                            };
+                            if let Some(local) = cell_map.projected_offset(mapped_offset) {
                                 let table_block = self.document.blocks.get(preview.lines.start)?;
                                 let table = table_block.kind.table_block()?;
                                 let para_id = table
@@ -650,7 +682,7 @@ impl RichDocumentView {
                                         },
                                         PathSegment::Block(para_id),
                                     ],
-                                    offset: offset - cell_map.range.start,
+                                    offset: local,
                                 });
                             }
                         }
@@ -719,6 +751,24 @@ impl RichDocumentView {
             SourceBlockMapping::TextLeaves(_) => {
                 let (id, mapping) = preview.leaf_at_offset(offset)?;
                 (mapping, self.document.find_block(id)?)
+            }
+            SourceBlockMapping::Table { cells, .. } => {
+                let (table_id, row, col, range) = self.active_source_table_cell()?;
+                if !(range.start..=range.end).contains(&offset) {
+                    return None;
+                }
+                let block = self
+                    .document
+                    .find_block(table_id)?
+                    .kind
+                    .table_block()?
+                    .rows
+                    .get(row)?
+                    .cells
+                    .get(col)?
+                    .blocks
+                    .first()?;
+                (cells.get(row)?.get(col)?, block)
             }
             _ => return None,
         };
@@ -1065,9 +1115,12 @@ impl RichDocumentView {
             };
             for (row_index, row) in table.rows.iter().enumerate() {
                 for (col_index, cell) in row.cells.iter().enumerate() {
-                    if cell.blocks.first().is_some_and(|para| para.id == block_id) {
+                    if let Some(para) = cell.blocks.first().filter(|para| para.id == block_id) {
                         let cell_map = cells.get(row_index)?.get(col_index)?;
-                        return Some((cell_map.range.len(), cell_map.hidden.as_slice()));
+                        return Some((
+                            para.kind.inline_content()?.len(),
+                            cell_map.hidden.as_slice(),
+                        ));
                     }
                 }
             }
@@ -1511,8 +1564,32 @@ impl RichDocumentView {
         let SourceBlockMapping::Table { cells, .. } = &preview.mapping else {
             return None;
         };
-        let range = cells.get(row)?.get(col)?.range.clone();
+        let range = cells.get(row)?.get(col)?.source.clone();
         Some((table_id, row, col, range))
+    }
+
+    fn complete_source_code_fence(
+        &self,
+        selection: SourceSelection,
+    ) -> Option<(SourceEdit, usize)> {
+        let source = self.source.as_ref()?;
+        if source.reveal_all || selection.anchor != selection.focus {
+            return None;
+        }
+        let (line, _) = source.buffer.line_position(selection.focus)?;
+        let preview = source.preview_at_line(line)?;
+        if preview.lines.start != line
+            || !matches!(
+                preview.mapping,
+                SourceBlockMapping::CodeBlock {
+                    closing_line: None,
+                    ..
+                }
+            )
+        {
+            return None;
+        }
+        crate::model::codec::complete_markdown_source_fence(&source.buffer, line)
     }
 
     fn active_empty_code_block_line_break(&self) -> Option<String> {
@@ -1577,6 +1654,64 @@ impl RichDocumentView {
             }
         }
         output
+    }
+
+    pub(super) fn execute_source_completion_edit(
+        &mut self,
+        command: &RichCommand,
+        range: &Range<DocPos>,
+        cx: &mut Context<Self>,
+    ) -> CommandOutcome {
+        let Some(trigger) = self
+            .source_offset(&range.start)
+            .zip(self.source_offset(&range.end))
+            .filter(|(start, end)| start < end)
+            .map(|(start, end)| start..end)
+        else {
+            return CommandOutcome::NoOp;
+        };
+        let Some(source) = self.source.as_mut() else {
+            return CommandOutcome::Unsupported;
+        };
+        let revision = source.buffer.revision();
+        let Some(mut edits) = source
+            .provider
+            .as_mut()
+            .and_then(|provider| provider.plan_edit(&source.buffer, trigger.clone(), command))
+        else {
+            return CommandOutcome::RejectedByPolicy;
+        };
+
+        // Insertions can replace the trigger themselves. Formatting plans leave it intact and
+        // may insert a closing delimiter at its end; keep the caret inside that delimiter.
+        let caret = if edits
+            .iter()
+            .any(|edit| edit.range.start <= trigger.start && edit.range.end >= trigger.end)
+        {
+            None
+        } else {
+            let mut caret = trigger.start;
+            for edit in &edits {
+                if edit.range.end <= trigger.start {
+                    caret = caret.saturating_sub(edit.range.len()) + edit.text.len();
+                } else if edit.range.start < trigger.end {
+                    return CommandOutcome::Unsupported;
+                }
+            }
+            edits.push(SourceEdit {
+                range: trigger,
+                text: String::new(),
+            });
+            Some(caret)
+        };
+        match self.edit_source(revision, edits, caret, cx) {
+            Ok(true) => CommandOutcome::Executed,
+            Ok(false) => CommandOutcome::NoOp,
+            Err(error) => {
+                eprintln!("gpui-rich source completion edit: {error}");
+                CommandOutcome::NoOp
+            }
+        }
     }
 
     fn execute_source_extension_edit(
@@ -1644,6 +1779,52 @@ impl RichDocumentView {
         }
     }
 
+    fn plan_source_text_edit(
+        &mut self,
+        range: Range<usize>,
+        command: &RichCommand,
+    ) -> Option<Vec<SourceEdit>> {
+        let source = self.source.as_mut()?;
+        let (line, _) = source.buffer.line_position(range.start)?;
+        if source.reveal_all
+            || source.preview_at_line(line).is_some_and(|preview| {
+                !matches!(
+                    preview.mapping,
+                    SourceBlockMapping::Text(_) | SourceBlockMapping::TextLeaves(_)
+                )
+            })
+        {
+            return None;
+        }
+        source
+            .provider
+            .as_mut()?
+            .plan_edit(&source.buffer, range, command)
+    }
+
+    fn apply_planned_source_text_edit(
+        &mut self,
+        revision: u64,
+        range: Range<usize>,
+        edits: Vec<SourceEdit>,
+        cx: &mut Context<Self>,
+    ) -> CommandOutcome {
+        let caret = match edits.as_slice() {
+            [edit] if edit.range.start <= range.start && edit.range.end >= range.end => {
+                Some(edit.range.start + edit.text.len())
+            }
+            _ => None,
+        };
+        match self.edit_source(revision, edits, caret, cx) {
+            Ok(true) => CommandOutcome::Executed,
+            Ok(false) => CommandOutcome::NoOp,
+            Err(error) => {
+                eprintln!("gpui-rich source edit: {error}");
+                CommandOutcome::NoOp
+            }
+        }
+    }
+
     pub(super) fn execute_source_command(
         &mut self,
         command: &RichCommand,
@@ -1653,6 +1834,28 @@ impl RichDocumentView {
         let selection = self.current_source_selection();
         let revision = source.revision();
         let selection_range = || selection.map(SourceSelection::range).unwrap_or(0..0);
+        let edit_range = if let Some(update) =
+            command.extension_args::<crate::model::extensions::equation::UpdateInlineEquation>()
+        {
+            let inline = self
+                .document
+                .find_block(update.block_id)?
+                .kind
+                .inline_content()?;
+            let entry = inline.object_by_id(update.object_id)?;
+            let start = self
+                .document
+                .doc_pos_for_block(update.block_id, entry.byte_offset)?;
+            let mut end = start.clone();
+            end.offset += crate::model::inline::OBJECT_REPLACEMENT_CHAR.len_utf8();
+            self.source_offset(&start)?..self.source_offset(&end)?
+        } else if let RichCommand::ToggleChecklistItem(block_id) = command {
+            let line = self.document.top_level_index(*block_id)?;
+            let offset = source.lines().get(line)?.start;
+            offset..offset
+        } else {
+            selection_range()
+        };
         let in_table_cell = self.active_source_table_cell();
         let in_code_block = self.active_source_code_block_bounds();
         let has_collapse_previews = self.source.as_ref().is_some_and(|source| {
@@ -1661,6 +1864,16 @@ impl RichDocumentView {
                 .iter()
                 .any(|preview| preview.interaction == SourceBlockInteraction::CollapseOnFocus)
         });
+        if matches!(
+            command,
+            RichCommand::PasteText(_)
+                | RichCommand::PasteHtml { .. }
+                | RichCommand::PasteFragment { .. }
+        ) && let Some(edits) = self.plan_source_text_edit(edit_range.clone(), command)
+        {
+            return Some(self.apply_planned_source_text_edit(revision, edit_range, edits, cx));
+        }
+        let source = self.source_buffer()?;
         let outcome = match command {
             RichCommand::SelectAll => {
                 let anchor = self.source_doc_pos(0)?;
@@ -1802,44 +2015,26 @@ impl RichDocumentView {
                     CommandOutcome::NoOp
                 }
             }
+            RichCommand::SplitBlock
+                if let Some((edit, caret)) =
+                    selection.and_then(|selection| self.complete_source_code_fence(selection)) =>
+            {
+                match self.edit_source(revision, vec![edit], Some(caret), cx) {
+                    Ok(true) => CommandOutcome::Executed,
+                    Ok(false) => CommandOutcome::NoOp,
+                    Err(error) => {
+                        eprintln!("gpui-rich source fence completion: {error}");
+                        CommandOutcome::NoOp
+                    }
+                }
+            }
             RichCommand::SplitBlock | RichCommand::InsertSoftBreak => {
                 let range = selection_range();
                 let line = source
                     .line_position(range.start)
                     .map_or(0, |(line, _)| line);
-                let planned = self.source.as_mut().and_then(|source| {
-                    if source.reveal_all
-                        || source.preview_at_line(line).is_some_and(|preview| {
-                            !matches!(
-                                preview.mapping,
-                                SourceBlockMapping::Text(_) | SourceBlockMapping::TextLeaves(_)
-                            )
-                        })
-                    {
-                        return None;
-                    }
-                    source
-                        .provider
-                        .as_mut()?
-                        .plan_edit(&source.buffer, range.clone(), command)
-                });
-                if let Some(edits) = planned {
-                    let caret = match edits.as_slice() {
-                        [edit]
-                            if edit.range.start <= range.start && edit.range.end >= range.end =>
-                        {
-                            Some(edit.range.start + edit.text.len())
-                        }
-                        _ => None,
-                    };
-                    match self.edit_source(revision, edits, caret, cx) {
-                        Ok(true) => CommandOutcome::Executed,
-                        Ok(false) => CommandOutcome::NoOp,
-                        Err(error) => {
-                            eprintln!("gpui-rich source line break: {error}");
-                            CommandOutcome::NoOp
-                        }
-                    }
+                if let Some(edits) = self.plan_source_text_edit(range.clone(), command) {
+                    self.apply_planned_source_text_edit(revision, range, edits, cx)
                 } else {
                     let separator = self.source.as_ref()?.buffer.line_break_at(line).to_owned();
                     self.source_replace(revision, range, separator, cx)
@@ -1904,7 +2099,7 @@ impl RichDocumentView {
                 let planned = {
                     let source = self.source.as_mut()?;
                     source.provider.as_mut().and_then(|provider| {
-                        provider.plan_edit(&source.buffer, selection_range(), command)
+                        provider.plan_edit(&source.buffer, edit_range, command)
                     })
                 };
                 if let Some(edits) = planned {
@@ -1922,13 +2117,20 @@ impl RichDocumentView {
             }
             command if command.is_document_mutation() => {
                 let source = self.source.as_mut()?;
-                let Some(edits) = source.provider.as_mut().and_then(|provider| {
-                    provider.plan_edit(&source.buffer, selection_range(), command)
-                }) else {
+                let Some(edits) = source
+                    .provider
+                    .as_mut()
+                    .and_then(|provider| provider.plan_edit(&source.buffer, edit_range, command))
+                else {
                     return Some(CommandOutcome::RejectedByPolicy);
                 };
                 match self.apply_source_edits(revision, edits, cx) {
-                    Ok(true) => CommandOutcome::Executed,
+                    Ok(true) => {
+                        if matches!(command, RichCommand::ToggleChecklistItem(_)) {
+                            self.pending_reveal = None;
+                        }
+                        CommandOutcome::Executed
+                    }
                     Ok(false) => CommandOutcome::NoOp,
                     Err(error) => {
                         eprintln!("gpui-rich source extension edit: {error}");

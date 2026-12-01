@@ -1,9 +1,9 @@
-//! Flowchart.js fence projection and render-time translation for the Mermaid extension.
+//! Flowchart.js fence projection and rendering.
 
 use gpui_rich::model::{
-    block::{BlockId, BlockKind, BlockNode},
+    block::{BlockId, BlockKind, BlockNode, BlockSpec},
     extensions::mermaid::{
-        BuiltInMermaidBackend, MermaidBackend, MermaidData, MermaidRenderError, MermaidSpec,
+        BuiltInMermaidBackend, FlowchartSpec, MermaidBackend, MermaidData, MermaidRenderError,
         MermaidSvg, MermaidThemePalette,
     },
     source::{MarkdownFenceCodec, SourceBlockInteraction},
@@ -11,65 +11,38 @@ use gpui_rich::model::{
 };
 use std::{borrow::Cow, collections::HashMap, fmt::Write as _, sync::Arc};
 
-const LANGUAGE: &str = "flowchart";
+pub(crate) const DEFAULT_SOURCE: &str = "start=>start: Start\nend=>end: Done\nstart->end";
 
 /// Projects Flowchart.js text into a diagram card without changing the text shown or copied by it.
 pub(crate) fn fence_codec() -> MarkdownFenceCodec {
     MarkdownFenceCodec {
-        language: LANGUAGE.to_owned(),
+        language: FlowchartSpec::KIND.to_owned(),
         interaction: SourceBlockInteraction::Interactive,
         parse: Arc::new(|source| {
-            looks_like_flowchart(source).then(|| {
-                BlockNode::new(
-                    BlockId(0),
-                    BlockKind::leaf::<MermaidSpec>(MermaidData::new(source)),
-                    BlockStyle::default().with_spacing(Some(6.0), Some(10.0)),
-                )
-            })
+            // Keep the card mounted while the user edits an incomplete diagram.
+            Some(BlockNode::new(
+                BlockId(0),
+                BlockKind::leaf::<FlowchartSpec>(MermaidData::new(source)),
+                BlockStyle::default().with_spacing(Some(6.0), Some(10.0)),
+            ))
         }),
-        serialize: Arc::new(|_| None),
+        serialize: Arc::new(|block| {
+            Some(block.read_data::<FlowchartSpec>().ok()?.into_owned().source)
+        }),
     }
 }
 
-/// Matches the language token of a Markdown fence opener.
-pub(crate) fn is_flowchart_fence(opening: &str) -> bool {
-    let opening = opening.trim_start();
-    let Some(fence @ ('`' | '~')) = opening.chars().next() else {
-        return false;
-    };
-    let info = opening.trim_start_matches(fence);
-    opening.len() - info.len() >= 3
-        && info
-            .split_whitespace()
-            .next()
-            .is_some_and(|language| language.eq_ignore_ascii_case(LANGUAGE))
-}
+/// Compiles Flowchart.js graphs using the shared diagram layout engine.
+pub(crate) struct FlowchartBackend;
 
-/// Compiles Flowchart.js graphs through the existing Mermaid backend; Mermaid passes through.
-pub(crate) struct FlowchartMermaidBackend;
-
-impl MermaidBackend for FlowchartMermaidBackend {
+impl MermaidBackend for FlowchartBackend {
     fn render_svg(
         &self,
         source: &str,
         palette: &MermaidThemePalette,
     ) -> Result<MermaidSvg, MermaidRenderError> {
-        let backend = BuiltInMermaidBackend::new();
-        if looks_like_flowchart(source) {
-            let translated = translate(source)?;
-            backend.render_svg(&translated, palette)
-        } else {
-            backend.render_svg(source, palette)
-        }
+        BuiltInMermaidBackend::new().render_svg(&translate(source)?, palette)
     }
-}
-
-fn looks_like_flowchart(source: &str) -> bool {
-    source
-        .trim_start()
-        .lines()
-        .next()
-        .is_some_and(|line| declaration(line).is_some())
 }
 
 fn declaration(line: &str) -> Option<(&str, &str)> {
@@ -189,6 +162,9 @@ fn translate(source: &str) -> Result<String, MermaidRenderError> {
                 (from, options) = (to, next_options);
             }
         }
+    }
+    if nodes.is_empty() {
+        return Err(MermaidRenderError::new("Expected a Flowchart.js node"));
     }
     Ok(mermaid)
 }

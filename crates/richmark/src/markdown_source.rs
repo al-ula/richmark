@@ -1,24 +1,28 @@
 //! Richmark's source-edit commands on top of gpui-rich's Markdown presentation.
 
-use crate::flowchart::{fence_codec, is_flowchart_fence};
+use crate::flowchart::fence_codec;
 use gpui_rich::model::{
     block::{BlockNode, ListKind},
     command::{MarkKind, RichCommand},
+    decoration::{BlockByteOffset, DecorationWriter},
     extensions::{
         equation::{InsertEquationBlock, InsertInlineEquation},
-        mermaid::{InsertMermaidDiagram, MERMAID_KIND},
+        mermaid::{InsertFlowchartDiagram, InsertMermaidDiagram},
     },
+    selection::Affinity,
     source::{
         MarkdownSourcePresentation as RichMarkdownPresentation, SourceBuffer, SourceChangeSet,
         SourceEdit, SourceLinePresentation, SourcePresentation, SourceRichPresentation,
+        SourceTextMap,
     },
 };
-use std::ops::Range;
+use std::{cell::Cell, ops::Range, rc::Rc};
 
 /// Uses gpui-rich's Markdown rendering and block editing while retaining Richmark's edit commands.
 #[derive(Clone, Debug)]
 pub struct MarkdownSourcePresentation {
     presentation: RichMarkdownPresentation,
+    hard_break_markers: Rc<Cell<bool>>,
 }
 
 impl Default for MarkdownSourcePresentation {
@@ -27,6 +31,7 @@ impl Default for MarkdownSourcePresentation {
             presentation: RichMarkdownPresentation::default()
                 .with_paragraph_mode(true)
                 .with_fence_codec(fence_codec()),
+            hard_break_markers: Rc::default(),
         }
     }
 }
@@ -34,6 +39,11 @@ impl Default for MarkdownSourcePresentation {
 impl MarkdownSourcePresentation {
     pub(crate) fn with_visible_soft_breaks(mut self, visible: bool) -> Self {
         self.presentation = self.presentation.with_visible_soft_breaks(visible);
+        self
+    }
+
+    pub(crate) fn with_hard_break_markers(mut self, visible: Rc<Cell<bool>>) -> Self {
+        self.hard_break_markers = visible;
         self
     }
 }
@@ -55,21 +65,46 @@ impl SourcePresentation for MarkdownSourcePresentation {
         self.presentation.project_rich(source, change)
     }
 
+    fn decorate_text(
+        &self,
+        source: &SourceBuffer,
+        mapping: &SourceTextMap,
+        block: &BlockNode,
+        writer: &mut DecorationWriter<'_>,
+    ) {
+        if !self.hard_break_markers.get() {
+            return;
+        }
+        let Some(inline) = block.kind().inline_content() else {
+            return;
+        };
+        for change in &mapping.substitutions {
+            if inline.text.get(change.new.clone()) != Some("\n") {
+                continue;
+            }
+            let Some((ending, _)) = source.text()[change.old.clone()].split_once(['\r', '\n'])
+            else {
+                continue;
+            };
+            if ending.ends_with("  ") || ending == "\\" {
+                writer
+                    .push_ghost_text(
+                        BlockByteOffset::new(change.new.start),
+                        Affinity::Upstream,
+                        "\u{2009}↩",
+                        None,
+                    )
+                    .expect("projected break is a valid text offset");
+            }
+        }
+    }
+
     fn serialize_block(
         &mut self,
         source: &SourceBuffer,
         lines: Range<usize>,
         block: &BlockNode,
     ) -> Option<Vec<SourceEdit>> {
-        if block.kind().semantic_kind() == MERMAID_KIND
-            && source
-                .lines()
-                .get(lines.start)
-                .and_then(|opening| source.text().get(opening.clone()))
-                .is_some_and(is_flowchart_fence)
-        {
-            return None;
-        }
         self.presentation.serialize_block(source, lines, block)
     }
 
@@ -80,6 +115,8 @@ impl SourcePresentation for MarkdownSourcePresentation {
         command: &RichCommand,
     ) -> Option<Vec<SourceEdit>> {
         match command {
+            RichCommand::SplitBlock => plan_pipe_table(source, &selection)
+                .or_else(|| self.presentation.plan_edit(source, selection, command)),
             RichCommand::SetHeading(level) => plan_set_heading(source, selection, *level),
             RichCommand::ToggleList(kind) => plan_toggle_list(source, selection, *kind),
             RichCommand::ToggleBlockquote => plan_toggle_blockquote(source, selection),
@@ -473,11 +510,7 @@ fn build_markdown_table(
     line_break: &str,
 ) -> String {
     let column_count = columns.max(1);
-    let body_row_count = if with_header {
-        rows.saturating_sub(1)
-    } else {
-        rows.max(1)
-    };
+    let body_row_count = rows.saturating_sub(usize::from(with_header)).max(1);
 
     let empty_row = |column_total: usize| {
         let mut row = String::with_capacity(column_total * 4 + 1);
@@ -507,6 +540,22 @@ fn build_markdown_table(
     output
 }
 
+fn plan_pipe_table(source: &SourceBuffer, selection: &Range<usize>) -> Option<Vec<SourceEdit>> {
+    let (line_index, _) = source.line_position(selection.start)?;
+    let line = source.lines().get(line_index)?;
+    if !selection.is_empty() || selection.start != line.end {
+        return None;
+    }
+    let pipes = source.text().get(line.clone())?;
+    if pipes.len() < 2 || !pipes.bytes().all(|byte| byte == b'|') {
+        return None;
+    }
+    Some(vec![SourceEdit {
+        range: line.clone(),
+        text: build_markdown_table(3, pipes.len() - 1, true, source.line_break_at(line_index)),
+    }])
+}
+
 fn plan_insert_table(
     source: &SourceBuffer,
     selection: Range<usize>,
@@ -517,10 +566,16 @@ fn plan_insert_table(
     let (line_index, local_offset) = source.line_position(selection.start)?;
     let line_break = source.line_break_at(line_index);
     let prefix = if local_offset == 0 { "" } else { line_break };
+    let (end_line, _) = source.line_position(selection.end)?;
+    let suffix = if selection.end < source.lines().get(end_line)?.end {
+        line_break
+    } else {
+        ""
+    };
     let table = build_markdown_table(rows, columns, with_header, line_break);
     Some(vec![SourceEdit {
         range: selection,
-        text: format!("{prefix}{table}"),
+        text: format!("{prefix}{table}{suffix}"),
     }])
 }
 
@@ -636,34 +691,106 @@ fn plan_extension_edit(
         }]);
     }
 
-    if let Some(equation_block) = command.extension_args::<InsertEquationBlock>() {
-        let (line_index, local_offset) = source.line_position(selection.start)?;
-        let line_break = source.line_break_at(line_index);
-        let prefix = if local_offset == 0 { "" } else { line_break };
-        let body = normalize_newlines(&equation_block.source, line_break);
-        return Some(vec![SourceEdit {
-            range: selection,
-            text: format!("{prefix}$${line_break}{body}{line_break}$$"),
-        }]);
-    }
-
-    if let Some(mermaid_diagram) = command.extension_args::<InsertMermaidDiagram>() {
-        let (line_index, local_offset) = source.line_position(selection.start)?;
-        let line_break = source.line_break_at(line_index);
-        let prefix = if local_offset == 0 { "" } else { line_break };
-        let body = normalize_newlines(&mermaid_diagram.source, line_break);
-        return Some(vec![SourceEdit {
-            range: selection,
-            text: format!("{prefix}```mermaid{line_break}{body}{line_break}```"),
-        }]);
-    }
-
-    None
+    let (fence, body) = if let Some(equation) = command.extension_args::<InsertEquationBlock>() {
+        ("```math", equation.source.as_str())
+    } else if let Some(diagram) = command.extension_args::<InsertMermaidDiagram>() {
+        ("```mermaid", diagram.source.as_str())
+    } else if let Some(diagram) = command.extension_args::<InsertFlowchartDiagram>() {
+        ("```flowchart", diagram.source.as_str())
+    } else {
+        return None;
+    };
+    let (line_index, local_offset) = source.line_position(selection.start)?;
+    let line_break = source.line_break_at(line_index);
+    let prefix = if local_offset == 0 { "" } else { line_break };
+    let body = normalize_newlines(body, line_break);
+    Some(vec![SourceEdit {
+        range: selection,
+        text: format!("{prefix}{fence}{line_break}{body}{line_break}```{line_break}"),
+    }])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pipe_table_shortcut_builds_two_body_rows() {
+        let mut presentation = MarkdownSourcePresentation::default();
+        for (trigger, expected) in [
+            ("||", "|   |\r\n| --- |\r\n|   |\r\n|   |"),
+            (
+                "||||",
+                "|   |   |   |\r\n| --- | --- | --- |\r\n|   |   |   |\r\n|   |   |   |",
+            ),
+        ] {
+            let mut source = SourceBuffer::new(format!("Intro\r\n\r\n{trigger}"));
+            let end = source.text().len();
+            let edits = presentation
+                .plan_edit(&source, end..end, &RichCommand::SplitBlock)
+                .unwrap();
+            source.apply(source.revision(), edits).unwrap();
+            assert_eq!(source.text(), format!("Intro\r\n\r\n{expected}"));
+            let projected = presentation.project_rich(&source, None);
+            let table = projected
+                .blocks
+                .last()
+                .unwrap()
+                .block
+                .kind()
+                .table_block()
+                .unwrap();
+            assert_eq!(table.columns.len(), trigger.len() - 1);
+            assert_eq!(table.rows.len(), 3);
+            assert!(table.rows[0].is_header);
+            assert!(table.rows[1..].iter().all(|row| !row.is_header));
+        }
+        let source = SourceBuffer::new("|".into());
+        assert!(plan_pipe_table(&source, &(1..1)).is_none());
+    }
+
+    #[test]
+    fn hard_break_markers_follow_projected_offsets_without_changing_text() {
+        use gpui_rich::model::{decoration::OverlayDecorationKind, source::SourceBlockMapping};
+
+        let raw = "An equation $x^2$  \r\nthen a backslash\\\r\nsoft\r\ncontinuation\r\n\r\nnext";
+        let source = SourceBuffer::new(raw.into());
+        let visible = Rc::new(Cell::new(false));
+        for soft_breaks in [false, true] {
+            let mut presentation = MarkdownSourcePresentation::default()
+                .with_visible_soft_breaks(soft_breaks)
+                .with_hard_break_markers(Rc::clone(&visible));
+            let projection = presentation.project_rich(&source, None);
+            let paragraph = &projection.blocks[0];
+            let SourceBlockMapping::Text(mapping) = &paragraph.mapping else {
+                panic!("expected a projected paragraph");
+            };
+            let collect = || {
+                let mut writer = DecorationWriter::new(&paragraph.block);
+                presentation.decorate_text(&source, mapping, &paragraph.block, &mut writer);
+                writer.finish()
+            };
+            visible.set(false);
+            assert!(collect().overlays.is_empty());
+            visible.set(true);
+            let decorations = collect();
+            let text = &paragraph.block.kind().inline_content().unwrap().text;
+            let first = "An equation \u{fffc}".len();
+            let second = first + "\nthen a backslash".len();
+            assert_eq!(decorations.overlays.len(), 2);
+            for (marker, offset) in decorations.overlays.iter().zip([first, second]) {
+                assert_eq!(&text[offset..offset + 1], "\n");
+                assert_eq!(marker.offset().get(), offset);
+                assert_eq!(marker.affinity(), Affinity::Upstream);
+                assert!(matches!(
+                    marker.kind(),
+                    OverlayDecorationKind::GhostText { text, .. } if text.trim() == "↩"
+                ));
+            }
+            assert!(!text.contains('↩'));
+            assert_eq!(source.text(), raw);
+        }
+    }
 
     #[test]
     fn projects_multiline_paragraphs_and_fenced_code_without_mutating_source() {
@@ -694,11 +821,12 @@ mod tests {
     }
 
     #[test]
-    fn renders_flowchart_fences_without_serializing_mermaid_back_to_source()
+    fn renders_flowchart_fences_and_preserves_their_source_when_edited()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::flowchart::FlowchartMermaidBackend;
+        use crate::flowchart::FlowchartBackend;
         use gpui_rich::model::extensions::mermaid::{
-            MermaidBackend, MermaidData, MermaidSpec, MermaidThemePalette,
+            BuiltInMermaidBackend, FlowchartSpec, MermaidBackend, MermaidData, MermaidSpec,
+            MermaidThemePalette,
         };
 
         let chart = "start=>start: Start\r\n\
@@ -707,34 +835,47 @@ mod tests {
             end=>end: Finish\r\n\r\n\
             start->guess->check\r\ncheck(yes@correct, right)->end\r\ncheck(no)->guess";
         let raw = format!("Intro\r\n\r\n~~~Flowchart\r\n{chart}\r\n~~~");
-        let buffer = SourceBuffer::new(raw.clone());
+        let mut buffer = SourceBuffer::new(raw);
         let mut presentation = MarkdownSourcePresentation::default();
         let projected = presentation.project_rich(&buffer, None);
         let preview = projected
             .blocks
             .first()
             .ok_or("Expected a diagram preview")?;
-        let diagram = preview.block.read_data::<MermaidSpec>()?;
+        let diagram = preview.block.read_data::<FlowchartSpec>()?;
+        assert!(preview.block.read_data::<MermaidSpec>().is_err());
         assert_eq!(diagram.source, chart.replace("\r\n", "\n"));
         let palette = MermaidThemePalette::light();
-        let svg = FlowchartMermaidBackend.render_svg(&diagram.source, &palette)?;
+        let svg = FlowchartBackend.render_svg(&diagram.source, &palette)?;
         for label in ["between 1-100", "Correct?", "correct", "Finish"] {
             assert!(svg.svg.contains(label), "Missing label: {label}");
         }
-        let ordinary = FlowchartMermaidBackend
-            .render_svg("flowchart TD\n    A[Native Mermaid] --> B[Done]", &palette)?;
+        let mermaid = "flowchart TD\n    A[Native Mermaid] --> B[Done]";
+        assert!(FlowchartBackend.render_svg(mermaid, &palette).is_err());
+        let mermaid_backend = BuiltInMermaidBackend::new();
+        assert!(
+            mermaid_backend
+                .render_svg(&diagram.source, &palette)
+                .is_err()
+        );
+        let ordinary = mermaid_backend.render_svg(mermaid, &palette)?;
         assert!(ordinary.svg.contains("Native Mermaid"));
 
+        // An incomplete edit must keep the card mounted and preserve the original fence.
         let mut replacement = preview.block.clone();
-        *replacement.kind_mut() = gpui_rich::model::block::BlockKind::leaf::<MermaidSpec>(
-            MermaidData::new("flowchart TD\nA"),
-        );
-        assert!(
-            presentation
-                .serialize_block(&buffer, preview.lines.clone(), &replacement)
-                .is_none()
-        );
-        assert_eq!(buffer.text(), raw);
+        *replacement.kind_mut() =
+            gpui_rich::model::block::BlockKind::leaf::<FlowchartSpec>(MermaidData::new(""));
+        let edits = presentation
+            .serialize_block(&buffer, preview.lines.clone(), &replacement)
+            .ok_or("Expected Flowchart.js source edit")?;
+        buffer.apply(buffer.revision(), edits)?;
+        assert_eq!(buffer.text(), "Intro\r\n\r\n~~~Flowchart\r\n~~~");
+        let updated = presentation.project_rich(&buffer, None);
+        let card = updated
+            .blocks
+            .first()
+            .ok_or("Expected edited diagram card")?;
+        assert!(card.block.read_data::<FlowchartSpec>()?.source.is_empty());
         Ok(())
     }
 

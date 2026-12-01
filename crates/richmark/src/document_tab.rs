@@ -1,6 +1,6 @@
 //! Per-tab document state, editor initialization, and live document statistics.
 
-use crate::flowchart::FlowchartMermaidBackend;
+use crate::flowchart::FlowchartBackend;
 use crate::markdown_source::MarkdownSourcePresentation;
 use crate::slash_commands::SlashCommandProvider;
 use crate::table_picker::TablePickerExtension;
@@ -12,6 +12,7 @@ use gpui_rich::gpui::{
 };
 use gpui_rich::model::source::SourceBuffer;
 use std::path::{Path, PathBuf};
+use std::{cell::Cell, rc::Rc};
 
 /// Decision taken when a watched document's contents change on disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +159,7 @@ pub struct DocumentTab {
     pending_external_source: Option<String>,
     dismissed_external_source: Option<String>,
     document_view: Entity<RichDocumentView>,
+    hard_break_markers: Rc<Cell<bool>>,
     _observer: Subscription,
 }
 
@@ -172,6 +174,7 @@ impl DocumentTab {
         context: &mut Context<V>,
     ) -> Self {
         let saved_source = source.clone();
+        let hard_break_markers = Rc::new(Cell::new(false));
         let document_view = context.new(|view_context| {
             let mut view = RichDocumentView::new_source(SourceBuffer::new(source), view_context);
             view.configure(
@@ -181,7 +184,8 @@ impl DocumentTab {
             view.set_source_presentation(
                 Some(Box::new(
                     MarkdownSourcePresentation::default()
-                        .with_visible_soft_breaks(show_soft_breaks),
+                        .with_visible_soft_breaks(show_soft_breaks)
+                        .with_hard_break_markers(Rc::clone(&hard_break_markers)),
                 )),
                 view_context,
             );
@@ -205,6 +209,7 @@ impl DocumentTab {
             pending_external_source: None,
             dismissed_external_source: None,
             document_view,
+            hard_break_markers,
             _observer: observer,
         }
     }
@@ -233,11 +238,23 @@ impl DocumentTab {
         self.document_view.update(context, |view, view_context| {
             view.set_source_presentation(
                 Some(Box::new(
-                    MarkdownSourcePresentation::default().with_visible_soft_breaks(visible),
+                    MarkdownSourcePresentation::default()
+                        .with_visible_soft_breaks(visible)
+                        .with_hard_break_markers(Rc::clone(&self.hard_break_markers)),
                 )),
                 view_context,
             );
         });
+    }
+
+    pub(crate) fn set_hard_break_markers_visible<V: 'static>(
+        &self,
+        visible: bool,
+        context: &mut Context<V>,
+    ) {
+        if self.hard_break_markers.replace(visible) != visible {
+            self.document_view.update(context, |_, cx| cx.notify());
+        }
     }
 
     /// Stable identifier for this tab within the current window session.
@@ -881,7 +898,7 @@ fn configure_document_view(
     if let Err(error) = view.install_equation(view_context) {
         log_registration_error("equation extension", &error);
     }
-    let mermaid = MermaidExtension::with_backend(FlowchartMermaidBackend);
+    let mermaid = MermaidExtension::builtin().with_flowchart_backend(FlowchartBackend);
     if let Err(error) = view.install_mermaid_with(mermaid, view_context) {
         log_registration_error("mermaid extension", &error);
     }
@@ -899,6 +916,104 @@ mod tests {
         DocumentStats, ExternalChangeDecision, compute_document_stats, decide_external_change,
         extract_outline_headings, next_active_index_after_close,
     };
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn slash_commands_commit_to_markdown_in_one_undo_step() {
+        use super::{
+            MarkdownSourcePresentation, RichDocumentView, SourceBuffer, configure_document_view,
+        };
+        use gpui_kit::{App, AppContext as _, WindowOptions};
+        use gpui_rich::gpui::view::{Enter, register_default_keybindings};
+        use gpui_rich::model::command::{CommandOutcome, RichCommand};
+
+        let (finished, result) = std::sync::mpsc::channel();
+        gpui_kit::platform::headless().run(move |application: &mut App| {
+            gpui_kit::init(application);
+            register_default_keybindings(application);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let (window, editor) = gpui_kit::open_window(
+                    WindowOptions::default(),
+                    application,
+                    |_, context| {
+                        context.new(|context| {
+                            let mut editor = RichDocumentView::new_source(
+                                SourceBuffer::new(String::new()),
+                                context,
+                            );
+                            editor.set_source_presentation(
+                                Some(Box::new(MarkdownSourcePresentation::default())),
+                                context,
+                            );
+                            configure_document_view(&mut editor, context);
+                            editor
+                        })
+                    },
+                )
+                .expect("open editor");
+                for (query, suffix, replacement) in [
+                    ("/h2", " café", "## "),
+                    ("/code", "", "```\r\n\r\n```"),
+                    ("/2x2", "tail", "|   |   |\r\n| --- | --- |\r\n|   |   |\r\n"),
+                    (
+                        "/mermaid",
+                        " suffix",
+                        "```mermaid\r\nflowchart LR\r\n    Start[Start] --> Done[Done]\r\n```\r\n",
+                    ),
+                    (
+                        "/flowchart",
+                        "",
+                        "```flowchart\r\nstart=>start: Start\r\nend=>end: Done\r\nstart->end\r\n```\r\n",
+                    ),
+                ] {
+                    let prefix = "Keep **this**.\r\n\r\n";
+                    let original = format!("{prefix}{query}{suffix}");
+                    let caret = prefix.len() + query.len();
+                    window
+                        .update(application, |_, window, application| {
+                            let focus = editor.read(application).focus_handle.clone();
+                            window.focus(&focus, application);
+                            editor.update(application, |editor, context| {
+                                editor.set_source_buffer(
+                                    SourceBuffer::new(original.clone()),
+                                    context,
+                                );
+                                editor.select_source(caret, caret, context);
+                                assert!(editor.trigger_completion(context));
+                            });
+                            window.draw(application).clear(application);
+                            focus.dispatch_action(&Enter, window, application);
+                        })
+                        .expect("accept completion");
+                    editor.update(application, |editor, context| {
+                        assert_eq!(
+                            editor.source_buffer().expect("source").text(),
+                            format!("{prefix}{replacement}{suffix}"),
+                        );
+                        if query == "/code" {
+                            let body_start = prefix.len() + "```\r\n".len();
+                            assert_eq!(editor.source_selection(), Some(body_start..body_start));
+                        }
+                        assert_eq!(
+                            editor.dispatch_command(RichCommand::Undo, context),
+                            CommandOutcome::Executed,
+                        );
+                        assert_eq!(editor.source_buffer().expect("source").text(), original);
+                        assert_eq!(editor.source_selection(), Some(caret..caret));
+                    });
+                }
+            }));
+            finished.send(result).expect("report headless test result");
+            application
+                .spawn(async move |application| {
+                    application.update(|application| application.quit());
+                })
+                .detach();
+        });
+        if let Err(failure) = result.recv().expect("headless test result") {
+            std::panic::resume_unwind(failure);
+        }
+    }
 
     #[test]
     fn external_change_decision_handles_auto_reload_and_conflicts() {

@@ -11,20 +11,21 @@ use crate::gpui::completion::{
     CompletionQueryContext, CompletionQueryResult, CompletionTrigger, fuzzy_match_label,
 };
 use crate::gpui::extension::{
-    BlockRenderContext, BlockRenderer, CustomRenderOutput, ExtensionPlugin,
+    BlockRenderContext, BlockRenderer, CustomRenderOutput, EditCommandContext, ExtensionPlugin,
     ExtensionRegistrationError, ReadCommandOutcome,
 };
 use crate::gpui::shaper::hsla_to_rgba;
 use crate::gpui::theme::RichTheme;
 use crate::gpui::view::RichDocumentView;
 use crate::layout::geometry::{Size, pt_to_px};
-use crate::model::block::{BlockId, BlockKind, BlockNode};
+use crate::model::block::{BlockId, BlockKind, BlockNode, BlockSpec, block_shape};
 use crate::model::command::InteractionPolicy;
 use crate::model::extensions::mermaid::{
-    InsertMermaidDiagram, MermaidBackend, MermaidBlockStatus, MermaidBlockStatusQuery, MermaidData,
-    MermaidRenderError, MermaidRenderStatus, MermaidSpec, MermaidSvgLabel, MermaidThemePalette,
-    MermaidViewMode, SetMermaidCaption, SetMermaidViewMode, SvgViewBox, ToggleMermaidViewMode,
-    UpdateMermaidSource, extract_svg_labels, find_editable_mermaid_label, hash_mermaid_source,
+    FlowchartSpec, InsertFlowchartDiagram, InsertMermaidDiagram, MermaidBackend,
+    MermaidBlockStatus, MermaidBlockStatusQuery, MermaidData, MermaidRenderError,
+    MermaidRenderStatus, MermaidSpec, MermaidSvgLabel, MermaidThemePalette, MermaidViewMode,
+    SetMermaidCaption, SetMermaidViewMode, SvgViewBox, ToggleMermaidViewMode, UpdateMermaidSource,
+    extract_svg_labels, find_editable_mermaid_label, hash_mermaid_source,
 };
 use crate::model::selection::DocumentSelection;
 use crate::model::style::BlockStyle;
@@ -38,6 +39,7 @@ use gpui_kit::{
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -172,6 +174,7 @@ impl MermaidConfig {
 /// commands, view-mode toggles, and status queries onto a [`RichDocumentView`].
 pub struct MermaidExtension {
     backend: Arc<dyn MermaidBackend>,
+    flowchart_backend: Option<Arc<dyn MermaidBackend>>,
     config: MermaidConfig,
 }
 
@@ -186,6 +189,7 @@ impl MermaidExtension {
     pub fn with_backend(backend: impl MermaidBackend) -> Self {
         Self {
             backend: Arc::new(backend),
+            flowchart_backend: None,
             config: MermaidConfig::default(),
         }
     }
@@ -194,8 +198,15 @@ impl MermaidExtension {
     pub fn with_shared_backend(backend: Arc<dyn MermaidBackend>) -> Self {
         Self {
             backend,
+            flowchart_backend: None,
             config: MermaidConfig::default(),
         }
+    }
+
+    /// Registers a separate Flowchart.js block renderer and insertion command.
+    pub fn with_flowchart_backend(mut self, backend: impl MermaidBackend) -> Self {
+        self.flowchart_backend = Some(Arc::new(backend));
+        self
     }
 
     /// Applies custom [`MermaidConfig`] options.
@@ -216,57 +227,48 @@ impl ExtensionPlugin for MermaidExtension {
             None => cx.svg_renderer(),
         };
         let register_slash = self.config.register_slash_completion;
-        let state = Rc::new(RefCell::new(MermaidRuntimeState::new(
-            self.backend,
-            svg_renderer,
-            self.config,
-            cx.entity().downgrade(),
-        )));
-
+        let new_runtime = |backend| {
+            Rc::new(RefCell::new(MermaidRuntimeState::new(
+                backend,
+                svg_renderer.clone(),
+                self.config.clone(),
+                cx.entity().downgrade(),
+            )))
+        };
+        let states = DiagramRuntimes {
+            mermaid: new_runtime(self.backend),
+            flowchart: self.flowchart_backend.map(new_runtime),
+        };
         view.register_block_renderer(
-            MermaidBlockRenderer {
-                state: Rc::clone(&state),
-            },
+            MermaidBlockRenderer::<MermaidSpec>::new(Rc::clone(&states.mermaid)),
             cx,
         )?;
+        if let Some(flowchart) = &states.flowchart {
+            view.register_block_renderer(
+                MermaidBlockRenderer::<FlowchartSpec>::new(Rc::clone(flowchart)),
+                cx,
+            )?;
+            view.register_edit_command::<InsertFlowchartDiagram>(|command, context| {
+                Some(insert_diagram(
+                    BlockKind::leaf::<FlowchartSpec>(MermaidData::new(command.source.clone())),
+                    context,
+                ))
+            })?;
+        }
 
         view.register_edit_command::<InsertMermaidDiagram>(|command, context| {
             let mut data = MermaidData::new(command.source.clone());
             data.caption = command.caption.clone();
-            let block_id = context.reserve_block_id();
-            let block = BlockNode::new(
-                block_id,
+            Some(insert_diagram(
                 BlockKind::leaf::<MermaidSpec>(data),
-                BlockStyle {
-                    space_before_pt: Some(8.0),
-                    space_after_pt: Some(10.0),
-                    ..BlockStyle::default()
-                },
-            );
-            let insert_index = context
-                .selection()
-                .and_then(|selection| match selection {
-                    DocumentSelection::Text { focus, .. } => focus.top_level_block_id(),
-                    DocumentSelection::TableCells { table_id, .. } => Some(*table_id),
-                })
-                .and_then(|active_id| {
-                    context
-                        .document()
-                        .blocks
-                        .iter()
-                        .position(|candidate| candidate.id == active_id)
-                })
-                .map(|position| position + 1)
-                .unwrap_or_else(|| context.document().blocks.len());
-            Some(Transaction::new(vec![Step::InsertBlock {
-                index: insert_index,
-                block,
-            }]))
+                context,
+            ))
         })?;
 
         view.register_edit_command::<UpdateMermaidSource>(|command, context| {
             let block = context.document().find_block(command.block_id)?;
-            let mut data = block.kind.read_data::<MermaidSpec>().ok()?.into_owned();
+            let is_flowchart = block.kind.semantic_kind() == FlowchartSpec::KIND;
+            let mut data = read_diagram_data(&block.kind)?.into_owned();
             if data.source == command.source {
                 return None;
             }
@@ -274,9 +276,12 @@ impl ExtensionPlugin for MermaidExtension {
             context.set_history_group(HistoryMergeGroup::Typing {
                 block_id: command.block_id,
             });
-            Some(Transaction::new(vec![
-                Step::update_block_data::<MermaidSpec>(command.block_id, data),
-            ]))
+            let step = if is_flowchart {
+                Step::update_block_data::<FlowchartSpec>(command.block_id, data)
+            } else {
+                Step::update_block_data::<MermaidSpec>(command.block_id, data)
+            };
+            Some(Transaction::new(vec![step]))
         })?;
 
         view.register_edit_command::<SetMermaidCaption>(|command, context| {
@@ -291,15 +296,15 @@ impl ExtensionPlugin for MermaidExtension {
             ]))
         })?;
 
-        let set_mode_state = Rc::clone(&state);
+        let set_mode_state = states.clone();
         view.register_read_command::<SetMermaidViewMode>(move |command, context| {
             let Some(block) = context.document().find_block(command.block_id) else {
                 return ReadCommandOutcome::NoOp;
             };
-            if block.kind.read_data::<MermaidSpec>().is_err() {
+            let Some(state) = set_mode_state.for_block(&block.kind) else {
                 return ReadCommandOutcome::NoOp;
-            }
-            let mut runtime = set_mode_state.borrow_mut();
+            };
+            let mut runtime = state.borrow_mut();
             let current = runtime.view_mode(command.block_id);
             if current == command.mode {
                 return ReadCommandOutcome::NoOp;
@@ -309,15 +314,15 @@ impl ExtensionPlugin for MermaidExtension {
             ReadCommandOutcome::Executed
         })?;
 
-        let toggle_mode_state = Rc::clone(&state);
+        let toggle_mode_state = states.clone();
         view.register_read_command::<ToggleMermaidViewMode>(move |command, context| {
             let Some(block) = context.document().find_block(command.block_id) else {
                 return ReadCommandOutcome::NoOp;
             };
-            if block.kind.read_data::<MermaidSpec>().is_err() {
+            let Some(state) = toggle_mode_state.for_block(&block.kind) else {
                 return ReadCommandOutcome::NoOp;
-            }
-            let mut runtime = toggle_mode_state.borrow_mut();
+            };
+            let mut runtime = state.borrow_mut();
             let next = match runtime.view_mode(command.block_id) {
                 MermaidViewMode::Diagram => MermaidViewMode::Source,
                 MermaidViewMode::Split | MermaidViewMode::Source => MermaidViewMode::Diagram,
@@ -327,11 +332,10 @@ impl ExtensionPlugin for MermaidExtension {
             ReadCommandOutcome::Executed
         })?;
 
-        let query_state = Rc::clone(&state);
         view.register_query::<MermaidBlockStatusQuery>(move |query, context| {
             let block = context.document().find_block(query.block_id)?;
-            let data = block.kind.read_data::<MermaidSpec>().ok()?;
-            let runtime = query_state.borrow();
+            let data = read_diagram_data(&block.kind)?;
+            let runtime = states.for_block(&block.kind)?.borrow();
             Some(runtime.block_status(query.block_id, &data.source))
         })?;
 
@@ -341,6 +345,52 @@ impl ExtensionPlugin for MermaidExtension {
 
         Ok(())
     }
+}
+
+#[derive(Clone)]
+struct DiagramRuntimes {
+    mermaid: Rc<RefCell<MermaidRuntimeState>>,
+    flowchart: Option<Rc<RefCell<MermaidRuntimeState>>>,
+}
+
+impl DiagramRuntimes {
+    fn for_block(&self, kind: &BlockKind) -> Option<&RefCell<MermaidRuntimeState>> {
+        match kind.semantic_kind() {
+            MermaidSpec::KIND => Some(&self.mermaid),
+            FlowchartSpec::KIND => self.flowchart.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+fn read_diagram_data(kind: &BlockKind) -> Option<std::borrow::Cow<'_, MermaidData>> {
+    match kind.semantic_kind() {
+        MermaidSpec::KIND => kind.read_data::<MermaidSpec>().ok(),
+        FlowchartSpec::KIND => kind.read_data::<FlowchartSpec>().ok(),
+        _ => None,
+    }
+}
+
+fn insert_diagram(kind: BlockKind, context: &mut EditCommandContext<'_>) -> Transaction {
+    let block = BlockNode::new(
+        context.reserve_block_id(),
+        kind,
+        BlockStyle {
+            space_before_pt: Some(8.0),
+            space_after_pt: Some(10.0),
+            ..BlockStyle::default()
+        },
+    );
+    let document = context.document();
+    let index = context
+        .selection()
+        .and_then(|selection| match selection {
+            DocumentSelection::Text { focus, .. } => focus.top_level_block_id(),
+            DocumentSelection::TableCells { table_id, .. } => Some(*table_id),
+        })
+        .and_then(|id| document.blocks.iter().position(|block| block.id == id))
+        .map_or(document.blocks.len(), |index| index + 1);
+    Transaction::new(vec![Step::InsertBlock { index, block }])
 }
 
 struct MermaidSlashCompletionProvider {
@@ -380,10 +430,7 @@ impl CompletionProvider for MermaidSlashCompletionProvider {
     ) -> CompletionQueryResult {
         const DEFAULT_DIAGRAM: &str = "flowchart LR\n    Start[Start] --> Done[Done]";
         let label = "Mermaid Diagram";
-        let matched = fuzzy_match_label(context.query, label).or_else(|| {
-            fuzzy_match_label(context.query, "flowchart").map(|(score, _)| (score - 10, Vec::new()))
-        });
-        let Some((score, indices)) = matched else {
+        let Some((score, indices)) = fuzzy_match_label(context.query, label) else {
             return CompletionQueryResult::Ready(Vec::new());
         };
         let item = CompletionItem::new(
@@ -393,7 +440,6 @@ impl CompletionProvider for MermaidSlashCompletionProvider {
                 InsertMermaidDiagram::new(DEFAULT_DIAGRAM),
             )),
         )
-        .with_keywords(["flowchart"])
         .with_subtitle("Insert an interactive Mermaid diagram")
         .with_badge("diagram")
         .with_category("Media")
@@ -717,8 +763,9 @@ impl MermaidRuntimeState {
     }
 }
 
-struct MermaidBlockRenderer {
+struct MermaidBlockRenderer<S> {
     state: Rc<RefCell<MermaidRuntimeState>>,
+    spec: PhantomData<S>,
 }
 
 fn measure_source_body_height(source: &str, pane_width: f32, zoom: f32) -> f32 {
@@ -821,8 +868,10 @@ fn measure_diagram_body_height(
     pad_top + body_h + pad_bottom + caption_h
 }
 
-impl BlockRenderer for MermaidBlockRenderer {
-    type Spec = MermaidSpec;
+impl<S: BlockSpec<Shape = block_shape::Leaf, Data = MermaidData>> BlockRenderer
+    for MermaidBlockRenderer<S>
+{
+    type Spec = S;
 
     fn measure_leaf(
         &self,
@@ -879,6 +928,12 @@ impl BlockRenderer for MermaidBlockRenderer {
         cx: &mut App,
     ) -> Option<CustomRenderOutput> {
         let block_id = context.block_id;
+        let is_flowchart = S::KIND == FlowchartSpec::KIND;
+        let label = if is_flowchart {
+            "Flowchart.js"
+        } else {
+            "Mermaid"
+        };
         let zoom = context.zoom;
         let theme = context.theme;
         let palette = palette_from_rich_theme(theme);
@@ -895,14 +950,7 @@ impl BlockRenderer for MermaidBlockRenderer {
             let parent = runtime.parent_view.clone();
             let policy = parent
                 .upgrade()
-                .map(|view| {
-                    let view = view.read(cx);
-                    let mut policy = view.policy();
-                    if view.source_buffer().is_some() {
-                        policy.editing.enabled = false;
-                    }
-                    policy
-                })
+                .map(|view| view.read(cx).policy())
                 .unwrap_or_else(InteractionPolicy::viewer);
             let mode = runtime.view_mode(block_id);
             let copied = runtime.copied_block == Some(block_id);
@@ -1020,6 +1068,8 @@ impl BlockRenderer for MermaidBlockRenderer {
                     Rc::clone(&self.state),
                     parent_view.clone(),
                     active_label_edit,
+                    label,
+                    !is_flowchart,
                 )
             }
             MermaidViewMode::Split => {
@@ -1060,6 +1110,8 @@ impl BlockRenderer for MermaidBlockRenderer {
                     Rc::clone(&self.state),
                     parent_view.clone(),
                     active_label_edit,
+                    label,
+                    !is_flowchart,
                 );
 
                 if side_by_side {
@@ -1229,6 +1281,7 @@ impl BlockRenderer for MermaidBlockRenderer {
             Rc::clone(&self.state),
             parent_view,
             editor_entity,
+            label,
         );
 
         let mermaid_theme = MermaidTheme::resolve(theme);
@@ -1251,22 +1304,23 @@ impl BlockRenderer for MermaidBlockRenderer {
     }
 
     fn plain_text(&self, data: &MermaidData) -> Option<String> {
-        Some(format!("```mermaid\n{}\n```", data.source))
+        Some(format!("```{}\n{}\n```", S::KIND, data.source))
     }
 
     fn html(&self, data: &MermaidData) -> Option<String> {
         let escaped_source = escape_html(&data.source);
+        let kind = S::KIND;
         match data
             .caption
             .as_deref()
             .filter(|caption| !caption.trim().is_empty())
         {
             Some(caption) => Some(format!(
-                "<figure data-mermaid=\"true\"><pre><code class=\"language-mermaid\">{escaped_source}</code></pre><figcaption>{}</figcaption></figure>",
+                "<figure data-{kind}=\"true\"><pre><code class=\"language-{kind}\">{escaped_source}</code></pre><figcaption>{}</figcaption></figure>",
                 escape_html(caption)
             )),
             None => Some(format!(
-                "<figure data-mermaid=\"true\"><pre><code class=\"language-mermaid\">{escaped_source}</code></pre></figure>"
+                "<figure data-{kind}=\"true\"><pre><code class=\"language-{kind}\">{escaped_source}</code></pre></figure>"
             )),
         }
     }
@@ -1285,7 +1339,14 @@ enum DiagramVisual {
     Error(MermaidRenderError),
 }
 
-impl MermaidBlockRenderer {
+impl<S> MermaidBlockRenderer<S> {
+    fn new(state: Rc<RefCell<MermaidRuntimeState>>) -> Self {
+        Self {
+            state,
+            spec: PhantomData,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn prepare_diagram_visual(
         &self,
@@ -1665,6 +1726,7 @@ fn build_header_bar(
     state: Rc<RefCell<MermaidRuntimeState>>,
     parent_view: WeakEntity<RichDocumentView>,
     editor_entity: Option<Entity<MermaidSourceEditor>>,
+    label: &'static str,
 ) -> impl IntoElement {
     let show_copy = policy.can_copy_code();
     let show_modes = policy.editing.enabled || policy.can_copy_code();
@@ -1738,7 +1800,7 @@ fn build_header_bar(
                 .text_size(px(pt_to_px(8.5, zoom)))
                 .line_height(px(pt_to_px(8.5 * 1.25, zoom)))
                 .text_color(theme.canvas.muted_text)
-                .child("mermaid"),
+                .child(label),
         )
         .child(
             div()
@@ -1857,6 +1919,8 @@ fn build_diagram_body(
     state: Rc<RefCell<MermaidRuntimeState>>,
     parent_view: WeakEntity<RichDocumentView>,
     active_label_edit: Option<(String, usize, Entity<MermaidLabelEditor>)>,
+    label: &'static str,
+    direct_label_edit: bool,
 ) -> gpui_kit::AnyElement {
     let pad_x = pt_to_px(CARD_PAD_X_PT, zoom);
     let pad_top = pt_to_px(CARD_PAD_TOP_PT, zoom);
@@ -1878,7 +1942,8 @@ fn build_diagram_body(
             inline_error,
         } => {
             footer_error = inline_error;
-            let can_direct_edit = policy.editing.enabled && footer_error.is_none();
+            let can_direct_edit =
+                direct_label_edit && policy.editing.enabled && footer_error.is_none();
 
             let paint_element = canvas(
                 |_bounds, _window, _cx| (),
@@ -2083,7 +2148,7 @@ fn build_diagram_body(
                                 .text_size(px(pt_to_px(9.0, zoom)))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.ui.danger_foreground)
-                                .child(format!("Mermaid error: {error}")),
+                                .child(format!("{label} error: {error}")),
                         )
                         .when(policy.editing.enabled, |row| {
                             row.child(
@@ -2155,7 +2220,7 @@ fn build_diagram_body(
                     .bg(theme.ui.danger_background)
                     .text_size(px(pt_to_px(8.0, zoom)))
                     .text_color(theme.ui.danger_foreground)
-                    .child(format!("Mermaid error: {error}")),
+                    .child(format!("{label} error: {error}")),
             )
         })
         .when_some(clean_caption, |container, text| {

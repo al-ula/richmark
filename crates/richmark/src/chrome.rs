@@ -5,8 +5,8 @@ use crate::RichmarkApp;
 use crate::app_commands::SaveAs;
 use crate::app_commands::{
     ActiveDocumentStats, ActiveExternalChangePending, ActiveOutlineHeadings, ActiveTabIndex,
-    ActiveWindowTitle, AppCommand, FooterVisible, Save, SidebarOpen, SoftBreaksVisible,
-    SourceRevealed,
+    ActiveWindowTitle, AppCommand, FooterVisible, HardBreakMarkersVisible, Save, SidebarOpen,
+    SoftBreaksVisible, SourceRevealed,
 };
 use gpui_kit::WeakEntity;
 use gpui_kit::assets::{IconName, icon_assets};
@@ -56,6 +56,7 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
     let sidebar_open = app.query(SidebarOpen, context);
     let source_revealed = app.query(SourceRevealed, context).unwrap_or(false);
     let soft_breaks_visible = app.query(SoftBreaksVisible, context);
+    let hard_break_markers_visible = app.query(HardBreakMarkersVisible, context);
     let footer_visible = app.query(FooterVisible, context);
     let window_title = app.query(ActiveWindowTitle, context);
     let active_tab_id = app.active_tab_id();
@@ -281,6 +282,18 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
                                                     },
                                                 )
                                                 .checked(soft_breaks_visible),
+                                            )
+                                            .item(
+                                                command_item(
+                                                    "Show Hard Break Markers in Rich Mode",
+                                                    &view_app,
+                                                    move || {
+                                                        AppCommand::SetHardBreakMarkersVisible(
+                                                            !hard_break_markers_visible,
+                                                        )
+                                                    },
+                                                )
+                                                .checked(hard_break_markers_visible),
                                             )
                                             .separator()
                                             .item(
