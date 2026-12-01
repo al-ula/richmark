@@ -1,5 +1,35 @@
 use super::*;
 
+#[allow(clippy::too_many_arguments)]
+fn layout_source_or_plain_paragraph<S: TextShaper>(
+    block_id: BlockId,
+    content: &crate::model::inline::InlineContent,
+    style: &crate::model::style::BlockStyle,
+    sheet: &StyleSheet,
+    config: &DocumentLayoutConfig,
+    max_width: f32,
+    zoom: f32,
+    cache: &LayoutCache<S::Backend>,
+    shaper: &mut S,
+) -> ParagraphLayout<S::Backend> {
+    if let Some(ranges) = cache.source_hidden_ranges.get(&block_id) {
+        layout_source_paragraph(
+            block_id, content, ranges, style, sheet, config, max_width, zoom, shaper,
+        )
+    } else {
+        layout_paragraph_for_block(
+            Some(block_id),
+            content,
+            style,
+            sheet,
+            config,
+            max_width,
+            zoom,
+            shaper,
+        )
+    }
+}
+
 /// Computes the [`BlockLayout`] for a single [`BlockNode`] within `max_width` at `zoom`.
 #[allow(clippy::too_many_arguments)]
 pub fn layout_block<S: TextShaper>(
@@ -22,30 +52,17 @@ pub fn layout_block<S: TextShaper>(
             content,
         } => match kind.as_ref() {
             block_kinds::PARAGRAPH => {
-                let para = if let Some(ranges) = cache.source_hidden_ranges.get(&block.id) {
-                    layout_source_paragraph(
-                        block.id,
-                        content,
-                        ranges,
-                        &block.style,
-                        sheet,
-                        config,
-                        max_width,
-                        zoom,
-                        shaper,
-                    )
-                } else {
-                    layout_paragraph_for_block(
-                        Some(block.id),
-                        content,
-                        &block.style,
-                        sheet,
-                        config,
-                        max_width,
-                        zoom,
-                        shaper,
-                    )
-                };
+                let para = layout_source_or_plain_paragraph(
+                    block.id,
+                    content,
+                    &block.style,
+                    sheet,
+                    config,
+                    max_width,
+                    zoom,
+                    cache,
+                    shaper,
+                );
                 let height = para.height;
                 BlockLayout {
                     id: block.id,
@@ -66,14 +83,15 @@ pub fn layout_block<S: TextShaper>(
                             level: 1,
                             collapsed: false,
                         });
-                let para = layout_paragraph_for_block(
-                    Some(block.id),
+                let para = layout_source_or_plain_paragraph(
+                    block.id,
                     content,
                     &block.style,
                     sheet,
                     config,
                     max_width,
                     zoom,
+                    cache,
                     shaper,
                 );
                 let height = para.height;
@@ -116,14 +134,15 @@ pub fn layout_block<S: TextShaper>(
                             indent_level: 0,
                             checked: None,
                         });
-                let para = layout_paragraph_for_block(
-                    Some(block.id),
+                let para = layout_source_or_plain_paragraph(
+                    block.id,
                     content,
                     &block.style,
                     sheet,
                     config,
                     max_width,
                     zoom,
+                    cache,
                     shaper,
                 );
                 let height = para.height;

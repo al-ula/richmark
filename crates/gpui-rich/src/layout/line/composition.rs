@@ -355,12 +355,32 @@ pub(crate) fn layout_source_paragraph<S: TextShaper>(
     let mut visible = InlineContent::empty();
     let mut cursor = 0;
     let mut spans = content.spans.iter().peekable();
+    let mut objects = content.objects.iter().peekable();
     let mut append_visible = |visible: &mut InlineContent, start: usize, end: usize| {
+        while objects
+            .peek()
+            .is_some_and(|entry| entry.byte_offset < start)
+        {
+            objects.next();
+        }
         while let Some(span) = spans.peek().filter(|span| span.range.start < end) {
             let from = start.max(span.range.start);
             let to = end.min(span.range.end);
             if from < to {
+                let visible_base = visible.len();
                 visible.push_text(&text[from..to], span.style.clone());
+                while let Some(entry) = objects.peek().filter(|entry| entry.byte_offset < to) {
+                    if entry.byte_offset >= from {
+                        visible
+                            .objects
+                            .push(crate::model::inline::InlineObjectEntry {
+                                id: entry.id,
+                                byte_offset: visible_base + (entry.byte_offset - from),
+                                object: entry.object.clone(),
+                            });
+                    }
+                    objects.next();
+                }
             }
             if span.range.end > end {
                 break;

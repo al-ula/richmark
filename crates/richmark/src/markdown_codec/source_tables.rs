@@ -14,11 +14,88 @@ use gpui_rich::model::block::{
 };
 use gpui_rich::model::extensions::equation::EquationBlockSpec;
 use gpui_rich::model::extensions::mermaid::MermaidSpec;
+use gpui_rich::model::inline::InlineContent;
 use gpui_rich::model::source::{
-    SourceBlockMapping, SourceBlockPresentation, SourceBuffer, SourceEdit, SourceTextMap,
+    SourceBlockMapping, SourceBlockPresentation, SourceBuffer, SourceChange, SourceEdit,
+    SourceTextMap,
 };
 use gpui_rich::model::style::{BlockStyle, TextAlign};
 use std::ops::Range;
+
+fn match_html_br_tag(input: &str) -> Option<usize> {
+    let bytes = input.as_bytes();
+    if bytes.len() < 4
+        || bytes[0] != b'<'
+        || !bytes[1].eq_ignore_ascii_case(&b'b')
+        || !bytes[2].eq_ignore_ascii_case(&b'r')
+    {
+        return None;
+    }
+    let mut index = 3;
+    while bytes
+        .get(index)
+        .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
+    {
+        index += 1;
+    }
+    if bytes.get(index) == Some(&b'/') {
+        index += 1;
+    }
+    (bytes.get(index) == Some(&b'>')).then_some(index + 1)
+}
+
+fn project_source_table_cell(
+    cell_text: &str,
+    range: Range<usize>,
+    config: MarkdownCodecConfig,
+    links: &MarkdownLinkContext,
+) -> (InlineContent, SourceTextMap) {
+    let mut projected = String::with_capacity(cell_text.len());
+    let mut substitutions = Vec::new();
+    let mut cursor = 0;
+    let mut copied_from = 0;
+    let mut in_code = false;
+    while let Some(rest) = cell_text.get(cursor..).filter(|rest| !rest.is_empty()) {
+        if rest.starts_with("\\|") {
+            projected.push_str(&cell_text[copied_from..cursor]);
+            let insert_at = projected.len();
+            projected.push('|');
+            substitutions.push(SourceChange {
+                old: range.start + cursor..range.start + cursor + 2,
+                new: insert_at..projected.len(),
+            });
+            cursor += 2;
+            copied_from = cursor;
+        } else if !in_code && let Some(br_len) = match_html_br_tag(rest) {
+            projected.push_str(&cell_text[copied_from..cursor]);
+            let insert_at = projected.len();
+            projected.push('\n');
+            substitutions.push(SourceChange {
+                old: range.start + cursor..range.start + cursor + br_len,
+                new: insert_at..projected.len(),
+            });
+            cursor += br_len;
+            copied_from = cursor;
+        } else {
+            if rest.starts_with('`') {
+                in_code = !in_code;
+            }
+            let Some(character) = rest.chars().next() else {
+                break;
+            };
+            cursor += character.len_utf8();
+        }
+    }
+    projected.push_str(&cell_text[copied_from..]);
+    let mut mapping = SourceTextMap {
+        source: range,
+        substitutions,
+        hidden: Vec::new(),
+    };
+    let content =
+        project_source_inline(&projected, 0..projected.len(), config, links, &mut mapping);
+    (content, mapping)
+}
 
 fn build_source_table_row(
     source: &SourceBuffer,
@@ -42,13 +119,7 @@ fn build_source_table_row(
             .cloned()
             .unwrap_or(fallback_offset..fallback_offset);
         let cell_text = source.text().get(range.clone()).unwrap_or("");
-        let mut mapping = SourceTextMap {
-            source: range,
-            substitutions: Vec::new(),
-            hidden: Vec::new(),
-        };
-        let content =
-            project_source_inline(cell_text, 0..cell_text.len(), config, links, &mut mapping);
+        let (content, mapping) = project_source_table_cell(cell_text, range, config, links);
         let align = alignments.get(col).copied().unwrap_or(TextAlign::Left);
         let cell_id = document.alloc_block_id();
         let para_id = document.alloc_block_id();

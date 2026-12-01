@@ -393,17 +393,22 @@ fn markdown_style_span<'a>(
     {
         return Some((inner, consumed, overlay, false));
     }
-    let (marker, overlay) = if rest.starts_with("**") || rest.starts_with("__") {
-        (&rest[..2], InlineStyle::bold())
-    } else if rest.starts_with("~~") {
-        ("~~", InlineStyle::default().with_strikethrough(true))
-    } else if rest.starts_with(['*', '_']) {
-        (&rest[..1], InlineStyle::italic())
-    } else {
-        return None;
-    };
-    let (inner, consumed) = parse_delimited(rest, marker)?;
-    Some((inner, consumed, overlay, false))
+    for (marker, overlay) in [
+        ("***", InlineStyle::bold().merge(&InlineStyle::italic())),
+        ("___", InlineStyle::bold().merge(&InlineStyle::italic())),
+        ("**", InlineStyle::bold()),
+        ("__", InlineStyle::bold()),
+        ("~~", InlineStyle::default().with_strikethrough(true)),
+        ("*", InlineStyle::italic()),
+        ("_", InlineStyle::italic()),
+    ] {
+        if rest.starts_with(marker)
+            && let Some((inner, consumed)) = parse_delimited(rest, marker)
+        {
+            return Some((inner, consumed, overlay, false));
+        }
+    }
+    None
 }
 
 fn parse_delimited<'a>(input: &'a str, marker: &str) -> Option<(&'a str, usize)> {

@@ -3,8 +3,40 @@
 use crate::model::extensions::mermaid::{
     MermaidBackend, MermaidRenderError, MermaidSvg, MermaidThemePalette,
 };
-use merman::svg::{DiagramThemeCompiler, DiagramThemeSpec, MermaidThemeCompatibility, SvgPipeline};
+use merman::svg::{
+    DeterministicTextMeasurer, DiagramThemeCompiler, DiagramThemeSpec, MeasurementProfileId,
+    MermaidThemeCompatibility, SvgEnvironment, SvgPipeline, TextMeasurementPolicy,
+    TextMeasurementProfile, TextMeasurementProfileIdentity, TextMeasurer as _,
+};
 use merman::{MermaidThemeId, OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest};
+
+// Merman's deterministic measurer targets narrower Trebuchet/Arial metrics than the sans-serif
+// fonts resvg uses at rasterization time, which clips node and edge labels.
+const RESVG_LABEL_WIDTH_SCALE: f64 = 1.16;
+const RESVG_SHORT_LABEL_MAX_WIDTH_PX: f64 = 32.0;
+const RESVG_SHORT_LABEL_PADDING_PX: f64 = 6.0;
+
+fn resvg_svg_environment() -> SvgEnvironment {
+    let base = DeterministicTextMeasurer::default();
+    let measurer = DeterministicTextMeasurer::default().with_width_callback(move |text, style| {
+        let scaled = base.measure(text, style).width * RESVG_LABEL_WIDTH_SCALE;
+        if scaled > 0.0 && scaled < RESVG_SHORT_LABEL_MAX_WIDTH_PX {
+            scaled + RESVG_SHORT_LABEL_PADDING_PX
+        } else {
+            scaled
+        }
+    });
+    let environment = SvgEnvironment::deterministic();
+    let Ok(profile_id) = MeasurementProfileId::new("gpui-rich-resvg-sans") else {
+        return environment;
+    };
+    let Ok(identity) = TextMeasurementProfileIdentity::new(profile_id, "1") else {
+        return environment;
+    };
+    environment.with_text_measurement_policy(TextMeasurementPolicy::uniform(
+        TextMeasurementProfile::new(identity, measurer),
+    ))
+}
 
 /// Pure-Rust [`MermaidBackend`] powered by `merman` with resvg-compatible SVG output.
 ///
@@ -32,6 +64,7 @@ impl MermaidBackend for BuiltInMermaidBackend {
         }
 
         let svg_request = SvgRequest {
+            environment: resvg_svg_environment(),
             pipeline: Some(SvgPipeline::resvg_safe()),
             ..SvgRequest::default()
         };

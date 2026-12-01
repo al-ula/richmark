@@ -444,21 +444,26 @@ pub(crate) fn project_markdown_source(
         } else {
             (text, 0, text.len())
         };
-        if !is_definition_line(text) {
+        let inline_body = if !is_definition_line(text) {
+            Some((body, start, false))
+        } else {
+            footnote_definition_body_offset(text).map(|offset| (&text[offset..], offset, true))
+        };
+        if let Some((inline_slice, inline_start, keep_prefix)) = inline_body {
             let mut styled = SourceMarkdownInline {
                 hidden: &mut entry.hidden,
                 spans: &mut inline.spans,
                 has_objects: false,
             };
             parse_markdown_inline_into(
-                body,
-                start,
+                inline_slice,
+                inline_start,
                 &InlineStyle::default(),
                 config,
                 &links,
                 &mut styled,
             );
-            if styled.has_objects {
+            if styled.has_objects && !keep_prefix {
                 let mut mapping = SourceTextMap {
                     source: source.lines()[line].clone(),
                     substitutions: Vec::new(),
@@ -559,4 +564,17 @@ pub(super) fn quote_prefix(text: &str) -> &str {
         body = after;
     }
     &text[..text.len() - body.len()]
+}
+
+fn footnote_definition_body_offset(line: &str) -> Option<usize> {
+    parse_footnote_definition(&[line])?;
+    let colon = line.find("]:")?;
+    let after_colon = colon + 2;
+    let rest = line.get(after_colon..)?;
+    let skipped = if rest.starts_with(' ') {
+        1
+    } else {
+        rest.bytes().take_while(|&byte| byte == b'\t').count()
+    };
+    Some(after_colon + skipped)
 }
