@@ -1,22 +1,54 @@
 use crate::markdown_codec::MarkdownCodecConfig;
-use gpui_rich::model::block::{BlockKind, BlockNode, ListId, ListKind, TableBlock, block_kinds};
+use gpui_rich::model::anchors::{AnchorId, FOOTNOTE_BODY_KIND, footnote_reference_id_from_payload};
+use gpui_rich::model::block::{
+    BlockId, BlockKind, BlockNode, Document, ListId, ListKind, TableBlock, block_kinds,
+};
 use gpui_rich::model::codec::CodecError;
 use gpui_rich::model::extensions::equation::{
     EQUATION_BLOCK_KIND, EquationBlockData, INLINE_EQUATION_KIND, InlineEquationData,
 };
 use gpui_rich::model::extensions::mermaid::{MERMAID_KIND, MermaidData};
 use gpui_rich::model::inline::{InlineContent, InlineObject, OBJECT_REPLACEMENT_CHAR};
-use gpui_rich::model::style::{BaselineShift, FontWeight, TextAlign};
+use gpui_rich::model::style::{BaselineShift, FontWeight, LinkTarget, TextAlign};
 use std::collections::HashMap;
 
 // ============================================================================
 // Markdown Encoding
 // ============================================================================
 
-pub(super) fn encode_markdown_blocks(
+struct FootnoteEncodingMaps {
+    by_anchor: HashMap<AnchorId, u32>,
+    by_block: HashMap<BlockId, u32>,
+}
+
+pub(super) fn encode_markdown_document(
+    document: &Document,
+    config: MarkdownCodecConfig,
+    output: &mut String,
+) -> Result<(), CodecError> {
+    let by_anchor = document.anchors().footnote_number_map(document);
+    let mut by_block = HashMap::new();
+    let mut next_fallback = by_anchor.values().copied().max().unwrap_or(0) + 1;
+    for footnote in document.anchors().footnotes() {
+        let number = by_anchor.get(&footnote.id).copied().unwrap_or_else(|| {
+            let assigned = next_fallback;
+            next_fallback += 1;
+            assigned
+        });
+        by_block.insert(footnote.block_id, number);
+    }
+    let footnotes = FootnoteEncodingMaps {
+        by_anchor,
+        by_block,
+    };
+    encode_markdown_blocks(document.blocks(), "", config, &footnotes, output)
+}
+
+fn encode_markdown_blocks(
     blocks: &[BlockNode],
     line_prefix: &str,
     config: MarkdownCodecConfig,
+    footnotes: &FootnoteEncodingMaps,
     output: &mut String,
 ) -> Result<(), CodecError> {
     let mut ordered_counters: HashMap<(ListId, u8), usize> = HashMap::new();
@@ -54,7 +86,7 @@ pub(super) fn encode_markdown_blocks(
                         output.push('#');
                     }
                     output.push(' ');
-                    output.push_str(&encode_markdown_inline(content, config));
+                    output.push_str(&encode_markdown_inline(content, config, footnotes));
                 }
                 block_kinds::LIST_ITEM => {
                     if let Some(item) = block.kind().list_item_data() {
@@ -82,7 +114,7 @@ pub(super) fn encode_markdown_blocks(
                                 output.push_str(&format!("{counter}. "));
                             }
                         }
-                        output.push_str(&encode_markdown_inline(content, config));
+                        output.push_str(&encode_markdown_inline(content, config, footnotes));
                     }
                 }
                 block_kinds::CODE_BLOCK => {
@@ -103,7 +135,7 @@ pub(super) fn encode_markdown_blocks(
                     output.push_str("```");
                 }
                 block_kinds::PARAGRAPH => {
-                    let rendered = encode_markdown_inline(content, config);
+                    let rendered = encode_markdown_inline(content, config, footnotes);
                     for (line_idx, line) in rendered.split('\n').enumerate() {
                         if line_idx > 0 {
                             output.push_str("  \n");
@@ -117,7 +149,7 @@ pub(super) fn encode_markdown_blocks(
                     let payload = serde_json::to_string(data)
                         .map_err(|error| CodecError::serialize("markdown", error.to_string()))?;
                     output.push_str(&format!("<!-- gpui-rich:{kind} {payload} -->\n"));
-                    let rendered = encode_markdown_inline(content, config);
+                    let rendered = encode_markdown_inline(content, config, footnotes);
                     for (line_idx, line) in rendered.split('\n').enumerate() {
                         if line_idx > 0 {
                             output.push_str("  \n");
@@ -135,18 +167,35 @@ pub(super) fn encode_markdown_blocks(
             } => {
                 if kind.as_ref() == block_kinds::BLOCKQUOTE {
                     let nested_prefix = format!("{line_prefix}> ");
-                    encode_markdown_blocks(children, &nested_prefix, config, output)?;
+                    encode_markdown_blocks(children, &nested_prefix, config, footnotes, output)?;
+                } else if kind.as_ref() == FOOTNOTE_BODY_KIND
+                    && let Some(&number) = footnotes.by_block.get(&block.id())
+                {
+                    let mut body_output = String::new();
+                    encode_markdown_blocks(children, "", config, footnotes, &mut body_output)?;
+                    output.push_str(line_prefix);
+                    output.push_str(&format!("[^{number}]: "));
+                    for (line_idx, line) in body_output.split('\n').enumerate() {
+                        if line_idx > 0 {
+                            output.push('\n');
+                            if !line.is_empty() {
+                                output.push_str(line_prefix);
+                                output.push_str("  ");
+                            }
+                        }
+                        output.push_str(line);
+                    }
                 } else {
                     output.push_str(line_prefix);
                     let payload = serde_json::to_string(data)
                         .map_err(|error| CodecError::serialize("markdown", error.to_string()))?;
                     output.push_str(&format!("<!-- gpui-rich:{kind} {payload} -->\n"));
                     let nested_prefix = format!("{line_prefix}> ");
-                    encode_markdown_blocks(children, &nested_prefix, config, output)?;
+                    encode_markdown_blocks(children, &nested_prefix, config, footnotes, output)?;
                 }
             }
             BlockKind::Grid { table, .. } => {
-                encode_markdown_table(table, line_prefix, config, output);
+                encode_markdown_table(table, line_prefix, config, footnotes, output);
             }
             BlockKind::Leaf { kind, data } => {
                 if kind.as_ref() == block_kinds::HORIZONTAL_RULE {
@@ -194,6 +243,7 @@ fn encode_markdown_table(
     table: &TableBlock,
     line_prefix: &str,
     config: MarkdownCodecConfig,
+    footnotes: &FootnoteEncodingMaps,
     output: &mut String,
 ) {
     if table.rows.is_empty() {
@@ -228,7 +278,7 @@ fn encode_markdown_table(
                         .blocks
                         .iter()
                         .filter_map(|block| block.kind().inline_content())
-                        .map(|inline| encode_markdown_inline(inline, config))
+                        .map(|inline| encode_markdown_inline(inline, config, footnotes))
                         .collect();
                     Some((joined.join("<br>").replace('|', "\\|"), align))
                 })
@@ -266,7 +316,11 @@ fn encode_markdown_table(
     }
 }
 
-fn encode_markdown_inline(content: &InlineContent, config: MarkdownCodecConfig) -> String {
+fn encode_markdown_inline(
+    content: &InlineContent,
+    config: MarkdownCodecConfig,
+    footnotes: &FootnoteEncodingMaps,
+) -> String {
     if content.is_empty() {
         return String::new();
     }
@@ -286,7 +340,7 @@ fn encode_markdown_inline(content: &InlineContent, config: MarkdownCodecConfig) 
                         inner.push_str("![");
                         inner.push_str(alt);
                         inner.push_str("](");
-                        inner.push_str(asset_id.as_str());
+                        inner.push_str(&format_markdown_destination(asset_id.as_str()));
                         inner.push(')');
                     }
                     InlineObject::SmartChip { label, .. } => {
@@ -296,7 +350,11 @@ fn encode_markdown_inline(content: &InlineContent, config: MarkdownCodecConfig) 
                         inner.push_str(&format!("[^{index}]"));
                     }
                     InlineObject::Custom { kind, data } => {
-                        if config.math_expressions
+                        if let Some(anchor_id) = footnote_reference_id_from_payload(kind, data)
+                            && let Some(&number) = footnotes.by_anchor.get(&anchor_id)
+                        {
+                            inner.push_str(&format!("[^{number}]"));
+                        } else if config.math_expressions
                             && kind.as_ref() == INLINE_EQUATION_KIND
                             && let Ok(equation) = data.try_as_typed::<InlineEquationData>()
                         {
@@ -349,9 +407,45 @@ fn encode_markdown_inline(content: &InlineContent, config: MarkdownCodecConfig) 
             }
         }
         if let Some(link) = &style.link {
-            formatted = format!("[{formatted}]({})", link.href);
+            formatted = format_markdown_link(&formatted, link);
         }
         output.push_str(&formatted);
     }
     output
+}
+
+fn format_markdown_link(label: &str, link: &LinkTarget) -> String {
+    let destination = format_markdown_destination(&link.href);
+    match &link.title {
+        Some(title) => {
+            let escaped = title.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("[{label}]({destination} \"{escaped}\")")
+        }
+        None => format!("[{label}]({destination})"),
+    }
+}
+
+fn format_markdown_destination(href: &str) -> String {
+    if href.contains(char::is_whitespace) || has_unbalanced_parens(href) {
+        format!("<{href}>")
+    } else {
+        href.to_owned()
+    }
+}
+
+fn has_unbalanced_parens(input: &str) -> bool {
+    let mut depth = 0isize;
+    for byte in input.bytes() {
+        match byte {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth != 0
 }

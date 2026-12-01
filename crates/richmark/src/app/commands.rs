@@ -87,6 +87,8 @@ pub enum AppCommand {
     CycleStatusMetric,
     /// Move the active editor cursor to a UTF-8 byte offset in the source buffer.
     JumpToOffset(usize),
+    /// Activate a hyperlink target (resolving `#heading` anchors or opening external URLs).
+    ActivateLink(String),
     /// Import gpui-kit theme-set JSON without assigning it. Existing mode/name pairs are kept.
     ImportThemeJson(String),
     /// Assign a theme name to one appearance slot without changing the selection policy.

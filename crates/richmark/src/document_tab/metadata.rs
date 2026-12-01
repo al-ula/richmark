@@ -1,5 +1,76 @@
 use crate::document_tab::{DocumentStats, OutlineHeading, clamp_to_char_boundary};
 use gpui_kit::SharedString;
+use std::collections::HashMap;
+
+/// Computes a GitHub-style heading anchor slug from plain heading text.
+pub fn heading_slug(text: &str) -> String {
+    let mut slug = String::with_capacity(text.len());
+    for ch in text.trim().chars() {
+        if ch.is_alphanumeric() {
+            for lower in ch.to_lowercase() {
+                slug.push(lower);
+            }
+        } else if ch == ' ' || ch == '-' {
+            slug.push('-');
+        } else if ch == '_' {
+            slug.push('_');
+        }
+    }
+    slug
+}
+
+/// Resolves a Markdown fragment anchor (such as `#section-two` or `#intro-1`) to the
+/// UTF-8 byte offset of the matching heading's content inside `source`.
+pub fn resolve_heading_anchor_offset(source: &str, fragment: &str) -> Option<usize> {
+    let raw = fragment.strip_prefix('#').unwrap_or(fragment);
+    if raw.is_empty() {
+        return None;
+    }
+    let target = percent_decode_utf8(raw).to_lowercase();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for heading in extract_outline_headings(source) {
+        let base = heading_slug(heading.text.as_ref());
+        let count = seen.entry(base.clone()).or_insert(0);
+        let candidate = if *count == 0 {
+            base
+        } else {
+            format!("{base}-{count}")
+        };
+        *count += 1;
+        if candidate == target {
+            return Some(heading.content_offset);
+        }
+    }
+    None
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && let Some(hex) = bytes.get(index + 1..index + 3)
+            && let (Some(high), Some(low)) = (hex_nibble(hex[0]), hex_nibble(hex[1]))
+        {
+            decoded.push((high << 4) | low);
+            index += 3;
+            continue;
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8(decoded).unwrap_or_else(|_| input.to_owned())
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
 
 /// Extracts Markdown ATX headings (`#` through `######`) outside fenced code blocks.
 pub fn extract_outline_headings(source: &str) -> Vec<OutlineHeading> {
@@ -147,6 +218,14 @@ fn strip_inline_markdown(input: &str) -> String {
             continue;
         }
 
+        if byte == b'<'
+            && let Some((inner, after_angle)) = parse_angle_autolink_label(input, index)
+        {
+            output.push_str(inner);
+            index = after_angle;
+            continue;
+        }
+
         let link_open = if byte == b'!' && bytes.get(index + 1) == Some(&b'[') {
             Some(index + 1)
         } else if byte == b'[' {
@@ -155,7 +234,7 @@ fn strip_inline_markdown(input: &str) -> String {
             None
         };
         if let Some(open_bracket) = link_open
-            && let Some((label, after_link)) = parse_inline_link(input, open_bracket)
+            && let Some((label, after_link)) = parse_inline_or_ref_link(input, open_bracket)
         {
             output.push_str(&strip_inline_markdown(label));
             index = after_link;
@@ -207,7 +286,23 @@ fn find_matching_backticks(input: &str, start: usize, ticks: usize) -> Option<(&
     None
 }
 
-fn parse_inline_link(input: &str, open_bracket: usize) -> Option<(&str, usize)> {
+fn parse_angle_autolink_label(input: &str, open_angle: usize) -> Option<(&str, usize)> {
+    let rest = input.get(open_angle + 1..)?;
+    let close = rest.find('>')?;
+    let inner = rest.get(..close)?;
+    if inner.is_empty() || inner.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let is_uri = inner
+        .split_once(':')
+        .is_some_and(|(scheme, tail)| scheme.len() >= 2 && !tail.is_empty());
+    let is_email = inner
+        .split_once('@')
+        .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'));
+    (is_uri || is_email).then_some((inner, open_angle + 1 + close + 1))
+}
+
+fn parse_inline_or_ref_link(input: &str, open_bracket: usize) -> Option<(&str, usize)> {
     let bytes = input.as_bytes();
     let mut cursor = open_bracket + 1;
     let mut depth = 1usize;
@@ -230,32 +325,48 @@ fn parse_inline_link(input: &str, open_bracket: usize) -> Option<(&str, usize)> 
         }
     }
 
-    if depth != 0 || bytes.get(cursor + 1) != Some(&b'(') {
+    if depth != 0 {
         return None;
     }
 
     let label = input.get(open_bracket + 1..cursor)?;
-    let mut dest_cursor = cursor + 2;
-    let mut paren_depth = 1usize;
-    while dest_cursor < bytes.len() {
-        match bytes.get(dest_cursor).copied() {
-            Some(b'\\') => dest_cursor += 2,
-            Some(b'(') => {
-                paren_depth += 1;
-                dest_cursor += 1;
-            }
-            Some(b')') => {
-                paren_depth -= 1;
-                if paren_depth == 0 {
-                    return Some((label, dest_cursor + 1));
+    match bytes.get(cursor + 1).copied() {
+        Some(b'(') => {
+            let mut dest_cursor = cursor + 2;
+            let mut paren_depth = 1usize;
+            while dest_cursor < bytes.len() {
+                match bytes.get(dest_cursor).copied() {
+                    Some(b'\\') => dest_cursor += 2,
+                    Some(b'(') => {
+                        paren_depth += 1;
+                        dest_cursor += 1;
+                    }
+                    Some(b')') => {
+                        paren_depth -= 1;
+                        if paren_depth == 0 {
+                            return Some((label, dest_cursor + 1));
+                        }
+                        dest_cursor += 1;
+                    }
+                    _ => dest_cursor += 1,
                 }
-                dest_cursor += 1;
             }
-            _ => dest_cursor += 1,
+            None
         }
+        Some(b'[') => {
+            let mut ref_cursor = cursor + 2;
+            while ref_cursor < bytes.len() {
+                match bytes.get(ref_cursor).copied() {
+                    Some(b'\\') => ref_cursor += 2,
+                    Some(b']') => return Some((label, ref_cursor + 1)),
+                    Some(b'[') => return None,
+                    _ => ref_cursor += 1,
+                }
+            }
+            None
+        }
+        _ => None,
     }
-
-    None
 }
 
 fn match_emphasis_delimiter(bytes: &[u8], index: usize) -> Option<(&'static str, bool)> {

@@ -2,6 +2,7 @@
 
 mod blocks;
 mod inline;
+mod links;
 mod source_edits;
 mod source_paragraphs;
 mod source_tables;
@@ -12,7 +13,7 @@ mod writer;
 use self::blocks::{parse_markdown_blocks, project_markdown_source};
 use self::source_edits::{complete_markdown_source_fence, plan_markdown_source_edit};
 use self::source_tables::serialize_markdown_source_block;
-use self::writer::encode_markdown_blocks;
+use self::writer::encode_markdown_document;
 use gpui_rich::model::block::{BlockId, BlockNode, Document};
 use gpui_rich::model::codec::{CodecError, DocumentCodec, EncodedDocument};
 use gpui_rich::model::command::RichCommand;
@@ -235,7 +236,7 @@ impl DocumentCodec for ConfigurableMarkdownCodec {
 
     fn encode(&self, document: &Document) -> Result<EncodedDocument<Self::Format>, CodecError> {
         let mut output = String::new();
-        encode_markdown_blocks(document.blocks(), "", self.config, &mut output)?;
+        encode_markdown_document(document, self.config, &mut output)?;
         Ok(EncodedDocument::from_raw(output))
     }
 

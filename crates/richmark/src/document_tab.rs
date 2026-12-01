@@ -8,7 +8,10 @@ use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Subscription
 use gpui_rich::gpui::{
     extension::ExtensionRegistrationError,
     extensions::mermaid::MermaidExtension,
-    view::{ConfigChange, RichDocumentView, ThemeSource, ViewConfigPatch},
+    view::{
+        ConfigChange, LinkActivation, RichDocumentEvent, RichDocumentView, ThemeSource,
+        ViewConfigPatch,
+    },
 };
 use gpui_rich::model::source::SourceBuffer;
 use std::path::{Path, PathBuf};
@@ -161,6 +164,7 @@ pub struct DocumentTab {
     document_view: Entity<RichDocumentView>,
     hard_break_markers: Rc<Cell<bool>>,
     _observer: Subscription,
+    _link_subscription: Subscription,
 }
 
 impl DocumentTab {
@@ -178,7 +182,9 @@ impl DocumentTab {
         let document_view = context.new(|view_context| {
             let mut view = RichDocumentView::new_source(SourceBuffer::new(source), view_context);
             view.configure(
-                ViewConfigPatch::new().with_theme(ConfigChange::Set(ThemeSource::FollowApp)),
+                ViewConfigPatch::new()
+                    .with_theme(ConfigChange::Set(ThemeSource::FollowApp))
+                    .with_link_activation(ConfigChange::Set(LinkActivation::SingleClick)),
                 view_context,
             );
             view.set_source_presentation(
@@ -197,6 +203,25 @@ impl DocumentTab {
         let observer = context.observe(&document_view, |_app, _view, app_context| {
             app_context.notify();
         });
+        let link_subscription = context.subscribe(
+            &document_view,
+            |_app, view, event: &RichDocumentEvent, app_context| {
+                if let RichDocumentEvent::LinkActivated { href } = event
+                    && href.starts_with('#')
+                {
+                    let target_offset = view
+                        .read(app_context)
+                        .source_buffer()
+                        .and_then(|buffer| resolve_heading_anchor_offset(buffer.text(), href));
+                    if let Some(offset) = target_offset {
+                        view.update(app_context, |editor, editor_context| {
+                            editor.select_source(offset, offset, editor_context);
+                        });
+                        app_context.notify();
+                    }
+                }
+            },
+        );
 
         Self {
             id,
@@ -211,6 +236,7 @@ impl DocumentTab {
             document_view,
             hard_break_markers,
             _observer: observer,
+            _link_subscription: link_subscription,
         }
     }
 
@@ -485,7 +511,9 @@ mod metadata;
 #[cfg(test)]
 mod tests;
 
-pub use self::metadata::{compute_document_stats, extract_outline_headings};
+pub use self::metadata::{
+    compute_document_stats, extract_outline_headings, heading_slug, resolve_heading_anchor_offset,
+};
 
 /// Computes the next active tab index after removing the tab at `closed_index` from `tab_count`.
 pub fn next_active_index_after_close(

@@ -12,6 +12,7 @@ use self::commands::{AppCommand, AppQuery, SourceRevealed};
 use self::files::spawn_file_watch_task;
 use crate::document_tab::{
     DocumentStats, DocumentTab, OutlineHeading, StatusMetric, next_active_index_after_close,
+    resolve_heading_anchor_offset,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::file_watcher::FileWatcher;
@@ -310,6 +311,31 @@ impl RichmarkApp {
                 });
                 context.notify();
                 CommandOutcome::Executed
+            }
+            AppCommand::ActivateLink(href) => {
+                let Some(tab) = self.active_tab() else {
+                    return CommandOutcome::Unsupported;
+                };
+                if href.starts_with('#') {
+                    let Some(offset) = tab
+                        .source(context)
+                        .and_then(|source| resolve_heading_anchor_offset(source, &href))
+                    else {
+                        return CommandOutcome::NoOp;
+                    };
+                    tab.document_view().update(context, |view, view_context| {
+                        view.select_source(offset, offset, view_context);
+                    });
+                    context.notify();
+                    CommandOutcome::Executed
+                } else {
+                    tab.document_view().update(context, |view, view_context| {
+                        view.dispatch_command(
+                            gpui_rich::model::command::RichCommand::OpenLink(href),
+                            view_context,
+                        )
+                    })
+                }
             }
             AppCommand::Editor(command) => {
                 let Some(tab) = self.active_tab() else {

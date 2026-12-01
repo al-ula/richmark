@@ -126,8 +126,15 @@ impl RichDocumentView {
     }
 
     pub(crate) fn can_follow_link(&self, modifiers: gpui_kit::Modifiers) -> bool {
-        self.policy.can_open_links()
-            && (!self.policy.editing.enabled || modifiers.platform || modifiers.control)
+        if !self.policy.can_open_links() {
+            return false;
+        }
+        match self.link_activation {
+            LinkActivation::SingleClick => true,
+            LinkActivation::ModifierInEditor => {
+                !self.policy.editing.enabled || modifiers.platform || modifiers.control
+            }
+        }
     }
 
     pub(super) fn handle_mouse_down(

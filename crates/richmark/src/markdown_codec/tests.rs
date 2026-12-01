@@ -233,3 +233,200 @@ fn markdown_source_projects_interactive_blocks_and_extension_codecs() {
         SourceBlockInteraction::CollapseOnFocus
     );
 }
+
+#[test]
+fn markdown_codec_supports_inline_reference_autolink_image_and_footnote_links() {
+    use super::{MarkdownCodec, MarkdownFormat};
+    use gpui_rich::model::anchors::footnote_reference_id;
+    use gpui_rich::model::codec::{DocumentCodec, EncodedDocument};
+    use gpui_rich::model::inline::InlineObject;
+    use gpui_rich::model::style::LinkTarget;
+
+    let markdown = "\
+[Docs](https://example.com/docs \"API Docs\") \
+[Wiki](https://en.wikipedia.org/wiki/Rust_(programming_language)) \
+[Spaced](<https://example.com/my file.pdf>) \
+[Unsafe](javascript:alert(1)) \
+[Full][Ref Link] \
+[Collapsed][] \
+[Shortcut] \
+<https://angle.example> \
+<hello@example.com> \
+https://bare.example/a_(b). \
+www.bare.example! \
+user@example.com, \
+<a href=\"https://raw.example\">raw</a> \
+[![Logo](logo.png)](https://home.example) \
+![Banner][img-ref] \
+Text[^note] and[^2].
+
+[ref  link]: https://ref.example \"Ref Title\"
+[collapsed]: https://collapsed.example
+[shortcut]: https://shortcut.example
+[img-ref]: banner.png
+[^note]: Named footnote with [Full][ref link].
+[^2]: Second footnote.
+";
+
+    let encoded = EncodedDocument::<MarkdownFormat>::from_raw(markdown);
+    let doc = MarkdownCodec.decode(&encoded).expect("decode markdown");
+
+    // Only the content paragraph plus two footnote body blocks should exist (link ref defs omitted).
+    assert_eq!(doc.blocks().len(), 3);
+    assert_eq!(doc.anchors().footnotes().count(), 2);
+
+    let paragraph = doc.blocks()[0]
+        .kind()
+        .inline_content()
+        .expect("paragraph content");
+
+    let links: Vec<(&str, &LinkTarget)> = paragraph
+        .spans
+        .iter()
+        .filter_map(|span| {
+            let link = span.style.link.as_ref()?;
+            let text = paragraph.text.get(span.range.clone())?;
+            Some((text, link))
+        })
+        .collect();
+
+    assert!(links.iter().any(|(text, target)| {
+        *text == "Docs"
+            && target.href == "https://example.com/docs"
+            && target.title.as_deref() == Some("API Docs")
+    }));
+    assert!(links.iter().any(|(text, target)| {
+        *text == "Wiki"
+            && target.href == "https://en.wikipedia.org/wiki/Rust_(programming_language)"
+    }));
+    assert!(links.iter().any(|(text, target)| {
+        *text == "Spaced" && target.href == "https://example.com/my file.pdf"
+    }));
+    assert!(
+        !links
+            .iter()
+            .any(|(_, target)| target.href.contains("javascript:"))
+    );
+    assert!(links.iter().any(|(text, target)| {
+        *text == "Full"
+            && target.href == "https://ref.example"
+            && target.title.as_deref() == Some("Ref Title")
+    }));
+    assert!(links.iter().any(|(text, target)| {
+        *text == "Collapsed" && target.href == "https://collapsed.example"
+    }));
+    assert!(links.iter().any(|(text, target)| {
+        *text == "Shortcut" && target.href == "https://shortcut.example"
+    }));
+    assert!(links.iter().any(|(text, target)| {
+        *text == "https://angle.example" && target.href == "https://angle.example"
+    }));
+    assert!(links.iter().any(|(text, target)| {
+        *text == "hello@example.com" && target.href == "mailto:hello@example.com"
+    }));
+    assert!(links.iter().any(|(text, target)| {
+        *text == "https://bare.example/a_(b)" && target.href == "https://bare.example/a_(b)"
+    }));
+    assert!(links.iter().any(|(text, target)| {
+        *text == "www.bare.example" && target.href == "http://www.bare.example"
+    }));
+    assert!(links.iter().any(|(text, target)| {
+        *text == "user@example.com" && target.href == "mailto:user@example.com"
+    }));
+    // Raw HTML <a> is excluded.
+    assert!(
+        !links
+            .iter()
+            .any(|(_, target)| target.href == "https://raw.example")
+    );
+
+    // Linked image carries Image object AND LinkTarget on its span.
+    let linked_image_entry = paragraph
+        .objects
+        .iter()
+        .find(|entry| matches!(&entry.object, InlineObject::Image { alt, .. } if alt == "Logo"))
+        .expect("linked image object");
+    let linked_image_span = paragraph
+        .spans
+        .iter()
+        .find(|span| span.range.contains(&linked_image_entry.byte_offset))
+        .expect("linked image span");
+    assert_eq!(
+        linked_image_span
+            .style
+            .link
+            .as_ref()
+            .map(|t| t.href.as_str()),
+        Some("https://home.example")
+    );
+
+    // Reference image resolves to banner.png.
+    assert!(paragraph.objects.iter().any(|entry| {
+        matches!(&entry.object, InlineObject::Image { asset_id, alt, .. } if alt == "Banner" && asset_id.as_str() == "banner.png")
+    }));
+
+    // Named and numeric footnotes resolve to durable AnchorIds.
+    let footnote_ids: Vec<_> = paragraph
+        .objects
+        .iter()
+        .filter_map(|entry| footnote_reference_id(&entry.object))
+        .collect();
+    assert_eq!(footnote_ids.len(), 2);
+
+    // Round-trip encode preserves titles, linked images, and footnote definitions.
+    let re_encoded = MarkdownCodec.encode(&doc).expect("encode markdown");
+    let out = re_encoded.as_str();
+    assert!(out.contains("[Docs](https://example.com/docs \"API Docs\")"));
+    assert!(out.contains("[![Logo](logo.png)](https://home.example)"));
+    assert!(out.contains("[^1]"));
+    assert!(out.contains("[^2]"));
+    assert!(out.contains("[^1]: Named footnote with [Full](https://ref.example \"Ref Title\")."));
+    assert!(out.contains("[^2]: Second footnote."));
+}
+
+#[test]
+fn source_projection_resolves_reference_links_autolinks_and_footnotes() {
+    let source = SourceBuffer::new(
+        "See [Guide][docs], <https://example.com>, www.example.org, and note[^alpha].\n\n\
+         [docs]: https://docs.example \"Guide\"\n\
+         [^alpha]: Alpha note\n"
+            .to_owned(),
+    );
+    let mut presentation = MarkdownSourcePresentation::default().with_paragraph_mode(true);
+    let projected = presentation.project_rich(&source, None);
+
+    let first_block = projected
+        .blocks
+        .first()
+        .expect("projected paragraph with footnote object");
+    let inline = first_block
+        .block
+        .kind()
+        .inline_content()
+        .expect("inline content");
+    assert!(inline.spans.iter().any(|span| {
+        span.style.link.as_ref().is_some_and(|t| {
+            t.href == "https://docs.example" && t.title.as_deref() == Some("Guide")
+        })
+    }));
+    assert!(inline.spans.iter().any(|span| {
+        span.style
+            .link
+            .as_ref()
+            .is_some_and(|t| t.href == "https://example.com")
+    }));
+    assert!(inline.spans.iter().any(|span| {
+        span.style
+            .link
+            .as_ref()
+            .is_some_and(|t| t.href == "http://www.example.org")
+    }));
+    assert!(inline.objects.iter().any(|entry| {
+        matches!(
+            entry.object,
+            gpui_rich::model::inline::InlineObject::FootnoteRef { index: 1 }
+        )
+    }));
+    // Definition lines are not merged into the paragraph block.
+    assert_eq!(first_block.lines, 0..1);
+}

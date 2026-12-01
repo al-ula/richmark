@@ -211,3 +211,20 @@ fn active_tab_index_stays_valid_after_close() {
     // Closing final tab resets to 0.
     assert_eq!(next_active_index_after_close(1, 0, 0), 0);
 }
+
+#[test]
+fn heading_anchors_resolve_slugs_duplicates_and_reference_links() {
+    use super::{heading_slug, resolve_heading_anchor_offset};
+    let source = "# Intro [Ref][r] <https://example.com>\n\n## Section Two\n\n## Section Two\n";
+    let headings = extract_outline_headings(source);
+    assert_eq!(headings[0].text.as_ref(), "Intro Ref https://example.com");
+    assert_eq!(heading_slug("Section Two"), "section-two");
+
+    let first = resolve_heading_anchor_offset(source, "#section-two").expect("first heading");
+    let second =
+        resolve_heading_anchor_offset(source, "#section-two-1").expect("duplicate heading");
+    assert_ne!(first, second);
+    assert_eq!(source.get(first..first + 11), Some("Section Two"));
+    assert_eq!(source.get(second..second + 11), Some("Section Two"));
+    assert!(resolve_heading_anchor_offset(source, "#missing").is_none());
+}

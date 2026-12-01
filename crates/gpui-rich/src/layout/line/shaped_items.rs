@@ -126,6 +126,7 @@ pub(super) fn itemize_and_shape<S: TextShaper>(
                         metrics,
                         font_size_pt: resolved.font_size_pt,
                         text_color: resolved.color,
+                        link: resolved.link.clone(),
                     });
                 }
                 cursor = abs_idx + ch_len;
@@ -315,6 +316,7 @@ pub(super) fn slice_items_range<B: GlyphBackend>(
                 metrics,
                 font_size_pt,
                 text_color,
+                link,
             } => {
                 out.push(LineFragment::InlineBox(InlineBoxFragment {
                     doc_range: doc_range.clone(),
@@ -327,6 +329,7 @@ pub(super) fn slice_items_range<B: GlyphBackend>(
                     valign: metrics.valign,
                     font_size_pt: *font_size_pt,
                     text_color: *text_color,
+                    link: link.clone(),
                 }));
             }
             ShapedItem::Tab { doc_range } => {

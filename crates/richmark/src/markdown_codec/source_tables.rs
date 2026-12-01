@@ -1,4 +1,5 @@
 use super::inline::project_source_inline;
+use super::links::MarkdownLinkContext;
 use super::source_edits::{
     is_code_fence_close, looks_like_table_row, parse_atx_heading, parse_code_fence_open,
     parse_table_separator,
@@ -26,6 +27,7 @@ fn build_source_table_row(
     col_count: usize,
     is_header: bool,
     config: MarkdownCodecConfig,
+    links: &MarkdownLinkContext,
     document: &mut Document,
 ) -> (TableRow, Vec<SourceTextMap>) {
     let line_range = source.lines().get(line_index).cloned().unwrap_or(0..0);
@@ -45,7 +47,8 @@ fn build_source_table_row(
             substitutions: Vec::new(),
             hidden: Vec::new(),
         };
-        let content = project_source_inline(cell_text, 0..cell_text.len(), config, &mut mapping);
+        let content =
+            project_source_inline(cell_text, 0..cell_text.len(), config, links, &mut mapping);
         let align = alignments.get(col).copied().unwrap_or(TextAlign::Left);
         let cell_id = document.alloc_block_id();
         let para_id = document.alloc_block_id();
@@ -160,6 +163,7 @@ pub(super) fn parse_source_markdown_table(
     all_lines: &[&str],
     line_index: usize,
     presentation: &MarkdownSourcePresentation,
+    links: &MarkdownLinkContext,
     document: &mut Document,
 ) -> Option<SourceBlockPresentation> {
     let config = presentation.config;
@@ -178,6 +182,7 @@ pub(super) fn parse_source_markdown_table(
         col_count,
         true,
         config,
+        links,
         document,
     );
     rows.push(header_row);
@@ -198,6 +203,7 @@ pub(super) fn parse_source_markdown_table(
             col_count,
             false,
             config,
+            links,
             document,
         );
         rows.push(body_row);

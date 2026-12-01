@@ -1,5 +1,6 @@
 use super::blocks::quote_prefix;
 use super::inline::{parse_markdown_inline_into, parse_markdown_inline_math};
+use super::links::MarkdownLinkContext;
 use super::source_paragraphs::{
     code_fence_language_range, is_source_paragraph_line, split_table_row_ranges,
 };
@@ -482,6 +483,7 @@ pub(super) fn build_markdown_table_row(
     col_count: usize,
     is_header: bool,
     config: MarkdownCodecConfig,
+    links: &MarkdownLinkContext,
     document: &mut Document,
 ) -> TableRow {
     let mut cells = Vec::with_capacity(col_count);
@@ -491,7 +493,7 @@ pub(super) fn build_markdown_table_row(
         let cell_id = document.alloc_block_id();
         let para_id = document.alloc_block_id();
         let normalized = raw.replace("<br>", "\n").replace("<br/>", "\n");
-        let content = parse_markdown_inline(&normalized, config);
+        let content = parse_markdown_inline(&normalized, config, links);
         cells.push(TableCell::simple(
             cell_id,
             vec![BlockNode::new(
@@ -504,8 +506,19 @@ pub(super) fn build_markdown_table_row(
     TableRow { is_header, cells }
 }
 
-pub(super) fn parse_markdown_inline(input: &str, config: MarkdownCodecConfig) -> InlineContent {
+pub(super) fn parse_markdown_inline(
+    input: &str,
+    config: MarkdownCodecConfig,
+    links: &MarkdownLinkContext,
+) -> InlineContent {
     let mut output = InlineContent::empty();
-    parse_markdown_inline_into(input, 0, &InlineStyle::default(), config, &mut output);
+    parse_markdown_inline_into(
+        input,
+        0,
+        &InlineStyle::default(),
+        config,
+        links,
+        &mut output,
+    );
     output
 }

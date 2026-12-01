@@ -105,3 +105,89 @@ fn source_preserving_layout_keeps_collapsed_boundaries_and_glyph_offsets() {
         .collect();
     assert_eq!(bytes, vec![2, 3, 4, 5, 7]);
 }
+
+#[test]
+fn inline_box_hit_test_propagates_link_target() {
+    use crate::model::inline::{ImageAssetId, InlineObject, InlineVAlign};
+    use crate::model::style::{DocumentLayoutConfig, InlineStyle};
+
+    let sheet = StyleSheet::default();
+    let style = BlockStyle::default();
+    let mut content = InlineContent::empty();
+    content.push_object(
+        InlineObject::Image {
+            asset_id: ImageAssetId::new("logo.png").expect("asset id"),
+            alt: "Logo".to_owned(),
+            width_pt: 80.0,
+            height_pt: 40.0,
+            valign: InlineVAlign::Baseline,
+        },
+        InlineStyle::default().with_link("https://example.com"),
+    );
+
+    let layout = layout_paragraph(
+        &content,
+        &style,
+        &sheet,
+        &DocumentLayoutConfig::default(),
+        400.0,
+        1.0,
+        &mut MockShaper,
+    );
+    let line = &layout.lines[0];
+    let hit = layout.hit_test(Point::new(10.0, line.rect.center().y));
+    assert!(hit.inline_object.is_some());
+    assert_eq!(
+        hit.link.as_ref().map(|target| target.href.as_str()),
+        Some("https://example.com")
+    );
+}
+
+#[test]
+fn hidden_source_ranges_remap_link_decorations_to_full_visible_span() {
+    use crate::model::style::{DocumentLayoutConfig, InlineStyle};
+
+    let sheet = StyleSheet::default();
+    let style = BlockStyle::default();
+    let mut content = InlineContent::empty();
+    content.push_text("[", InlineStyle::default());
+    content.push_text(
+        "wikipedia",
+        InlineStyle::default().with_link("https://wikipedia.com"),
+    );
+    content.push_text("](https://wikipedia.com)", InlineStyle::default());
+
+    let hidden = vec![0..1, 10..content.text.len()];
+    let layout = layout_source_paragraph(
+        BlockId(1),
+        &content,
+        &hidden,
+        &style,
+        &sheet,
+        &DocumentLayoutConfig::default(),
+        400.0,
+        1.0,
+        &mut MockShaper,
+    );
+    let line = &layout.lines[0];
+    let text = match &line.fragments[0] {
+        LineFragment::Text(text) => text,
+        _ => panic!("expected text fragment"),
+    };
+    assert_eq!(text.decorations.len(), 1);
+    assert_eq!(text.decorations[0].doc_range, 1..10);
+    assert_eq!(text.local_x_for_byte(1), 0.0);
+    assert_eq!(text.local_x_for_byte(10), text.width);
+
+    // Hit-testing both the first and last visible characters resolves the link.
+    let first_hit = layout.hit_test(Point::new(1.0, line.rect.center().y));
+    let last_hit = layout.hit_test(Point::new(text.width - 1.0, line.rect.center().y));
+    assert_eq!(
+        first_hit.link.as_ref().map(|target| target.href.as_str()),
+        Some("https://wikipedia.com")
+    );
+    assert_eq!(
+        last_hit.link.as_ref().map(|target| target.href.as_str()),
+        Some("https://wikipedia.com")
+    );
+}

@@ -25,6 +25,7 @@ impl RichDocumentView {
             smart_chip_popover_renderer: None,
             dropdown_menu_renderer: None,
             open_external_links: true,
+            link_activation: LinkActivation::default(),
             ime_preedit: None,
             extensions: ExtensionRegistry::new(),
             extension_diagnostics: Vec::new(),
@@ -78,6 +79,7 @@ impl RichDocumentView {
         };
         view.policy = config.policy;
         view.open_external_links = config.open_external_links;
+        view.link_activation = config.link_activation;
         view.flow.configure_presentation(
             Some(config.style_override),
             Some(config.chrome_metrics),
@@ -144,6 +146,14 @@ impl RichDocumentView {
             .filter(|value| *value != self.open_external_links)
         {
             self.open_external_links = enabled;
+            changed = true;
+        }
+        if let Some(mode) = patch
+            .link_activation
+            .resolve(LinkActivation::default)
+            .filter(|value| *value != self.link_activation)
+        {
+            self.link_activation = mode;
             changed = true;
         }
         if let Some(policy) = patch

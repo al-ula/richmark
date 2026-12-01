@@ -1,10 +1,15 @@
 use super::MarkdownCodecConfig;
+use super::links::{
+    FootnoteTarget, MarkdownLinkContext, normalize_label, parse_angle_autolink,
+    parse_bare_autolink, parse_footnote_reference, parse_link_or_image,
+};
+use gpui_rich::model::anchors::footnote_reference;
 use gpui_rich::model::extensions::equation::{InlineEquationData, InlineEquationSpec};
 use gpui_rich::model::inline::{
     ImageAssetId, InlineContent, InlineObject, InlineVAlign, StyleSpan,
 };
 use gpui_rich::model::source::{SourceChange, SourceTextMap};
-use gpui_rich::model::style::{BaselineShift, InlineStyle, UnderlineKind};
+use gpui_rich::model::style::{BaselineShift, InlineStyle, LinkTarget, UnderlineKind};
 use std::ops::Range;
 
 pub(super) fn parse_markdown_inline_math(rest: &str) -> Option<(&str, usize)> {
@@ -174,6 +179,7 @@ pub(super) fn project_source_inline(
     text: &str,
     body: Range<usize>,
     config: MarkdownCodecConfig,
+    links: &MarkdownLinkContext,
     mapping: &mut SourceTextMap,
 ) -> InlineContent {
     let mut inline = MappedMarkdownInline {
@@ -189,6 +195,7 @@ pub(super) fn project_source_inline(
         body.start,
         &InlineStyle::default(),
         config,
+        links,
         &mut inline,
     );
     inline.syntax(body.end..text.len());
@@ -236,6 +243,7 @@ pub(super) fn parse_markdown_inline_into(
     base: usize,
     active_style: &InlineStyle,
     config: MarkdownCodecConfig,
+    links: &MarkdownLinkContext,
     output: &mut impl MarkdownInlineOutput,
 ) {
     let mut cursor = 0;
@@ -267,8 +275,8 @@ pub(super) fn parse_markdown_inline_into(
             });
             consumed
         } else if rest.starts_with("![")
-            && let Some((alt, src, consumed)) = parse_md_link_or_image(rest, 2)
-            && let Ok(asset_id) = ImageAssetId::new(src)
+            && let Some((alt, target, consumed)) = parse_link_or_image(rest, 2, links)
+            && let Ok(asset_id) = ImageAssetId::new(&target.href)
         {
             flush_literal(output, literal_start, cursor);
             output.object(offset..offset + consumed, active_style, || {
@@ -281,16 +289,28 @@ pub(super) fn parse_markdown_inline_into(
                 }
             });
             consumed
-        } else if let Some(footnote) = rest.strip_prefix("[^")
-            && let Some(close) = footnote.find(']')
-            && let Ok(index) = footnote[..close].parse::<u32>()
+        } else if rest.starts_with("[^")
+            && let Some((label, consumed)) = parse_footnote_reference(rest)
+            && let Some(footnote_object) = resolve_footnote_object(label, links)
         {
             flush_literal(output, literal_start, cursor);
-            output.object(offset..offset + close + 3, active_style, || {
-                InlineObject::FootnoteRef { index }
-            });
-            close + 3
-        } else if let Some((inner, consumed, overlay, literal)) = markdown_style_span(rest) {
+            output.object(offset..offset + consumed, active_style, || footnote_object);
+            consumed
+        } else if active_style.link.is_none()
+            && rest.starts_with('<')
+            && let Some((display, target, consumed)) = parse_angle_autolink(rest)
+        {
+            flush_literal(output, literal_start, cursor);
+            let start = offset + 1;
+            let end = start + display.len();
+            let style = active_style.merge(&style_with_link(target));
+            output.syntax(offset..start);
+            output.text(display, start..end, &style);
+            output.syntax(end..offset + consumed);
+            consumed
+        } else if let Some((inner, consumed, overlay, literal)) =
+            markdown_style_span(rest, active_style.link.is_none(), links)
+        {
             flush_literal(output, literal_start, cursor);
             let start = offset + (inner.as_ptr() as usize - rest.as_ptr() as usize);
             let end = start + inner.len();
@@ -299,9 +319,21 @@ pub(super) fn parse_markdown_inline_into(
             if literal {
                 output.text(inner, start..end, &style);
             } else {
-                parse_markdown_inline_into(inner, start, &style, config, output);
+                parse_markdown_inline_into(inner, start, &style, config, links, output);
             }
             output.syntax(end..offset + consumed);
+            consumed
+        } else if active_style.link.is_none()
+            && let Some((display, target, consumed)) = parse_bare_autolink(
+                rest,
+                input
+                    .get(..cursor)
+                    .and_then(|before| before.chars().next_back()),
+            )
+        {
+            flush_literal(output, literal_start, cursor);
+            let style = active_style.merge(&style_with_link(target));
+            output.text(display, offset..offset + consumed, &style);
             consumed
         } else {
             let Some(character) = rest.chars().next() else {
@@ -320,21 +352,41 @@ pub(super) fn parse_markdown_inline_into(
     );
 }
 
-fn markdown_style_span(rest: &str) -> Option<(&str, usize, InlineStyle, bool)> {
+fn style_with_link(target: LinkTarget) -> InlineStyle {
+    let mut style = InlineStyle::default();
+    style.link = Some(target);
+    style
+}
+
+fn resolve_footnote_object(label: &str, links: &MarkdownLinkContext) -> Option<InlineObject> {
+    let key = normalize_label(label);
+    if let Some(target) = links.footnotes.get(&key) {
+        return Some(match *target {
+            FootnoteTarget::Anchor(id) => footnote_reference(id),
+            FootnoteTarget::Index(index) => InlineObject::FootnoteRef { index },
+        });
+    }
+    label
+        .parse::<u32>()
+        .ok()
+        .map(|index| InlineObject::FootnoteRef { index })
+}
+
+fn markdown_style_span<'a>(
+    rest: &'a str,
+    allow_links: bool,
+    links: &MarkdownLinkContext,
+) -> Option<(&'a str, usize, InlineStyle, bool)> {
     if let Some(tail) = rest.strip_prefix('`')
         && let Some(close) = tail.find('`')
     {
         return Some((&tail[..close], close + 2, InlineStyle::code(), true));
     }
-    if rest.starts_with('[')
-        && let Some((label, href, consumed)) = parse_md_link_or_image(rest, 1)
+    if allow_links
+        && rest.starts_with('[')
+        && let Some((label, target, consumed)) = parse_link_or_image(rest, 1, links)
     {
-        return Some((
-            label,
-            consumed,
-            InlineStyle::default().with_link(href),
-            false,
-        ));
+        return Some((label, consumed, style_with_link(target), false));
     }
     if rest.starts_with('<')
         && let Some((inner, consumed, overlay)) = parse_inline_html_tag(rest)
@@ -368,25 +420,6 @@ fn parse_delimited<'a>(input: &'a str, marker: &str) -> Option<(&'a str, usize)>
         return None;
     }
     Some((inner, marker.len() + close_pos + marker.len()))
-}
-
-fn parse_md_link_or_image(input: &str, open_len: usize) -> Option<(&str, &str, usize)> {
-    let after_open = input.get(open_len..)?;
-    let close_bracket = after_open.find(']')?;
-    let label = &after_open[..close_bracket];
-    let after_bracket = after_open.get(close_bracket + 1..)?;
-    let after_paren = after_bracket.strip_prefix('(')?;
-    let close_paren = after_paren.find(')')?;
-    let target = after_paren[..close_paren].trim();
-    if target.is_empty()
-        || target
-            .get(..11)
-            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("javascript:"))
-    {
-        return None;
-    }
-    let consumed = open_len + close_bracket + 1 + 1 + close_paren + 1;
-    Some((label, target, consumed))
 }
 
 fn parse_inline_html_tag(input: &str) -> Option<(&str, usize, InlineStyle)> {

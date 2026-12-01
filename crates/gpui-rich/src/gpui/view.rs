@@ -101,6 +101,16 @@ pub enum ThemeSource {
     FollowApp,
 }
 
+/// Controls when clicking a hyperlink activates it in an editable view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LinkActivation {
+    /// Plain click activates links in read-only views; `Cmd`/`Ctrl`+click activates them in editable views.
+    #[default]
+    ModifierInEditor,
+    /// Plain click activates links even in editable views.
+    SingleClick,
+}
+
 /// Initial host-facing configuration for a rich document view.
 #[derive(Clone)]
 #[non_exhaustive]
@@ -113,6 +123,7 @@ pub struct ViewConfig {
     pub completion_renderer: Option<CompletionMenuRenderer>,
     pub emit_hover_events: bool,
     pub open_external_links: bool,
+    pub link_activation: LinkActivation,
 }
 
 impl Default for ViewConfig {
@@ -126,6 +137,7 @@ impl Default for ViewConfig {
             completion_renderer: None,
             emit_hover_events: false,
             open_external_links: true,
+            link_activation: LinkActivation::default(),
         }
     }
 }
@@ -181,6 +193,12 @@ impl ViewConfig {
         self.open_external_links = open_external_links;
         self
     }
+
+    /// Controls whether links activate on plain click or require a modifier in editable views.
+    pub fn with_link_activation(mut self, link_activation: LinkActivation) -> Self {
+        self.link_activation = link_activation;
+        self
+    }
 }
 
 /// A field operation in a [`ViewConfigPatch`].
@@ -222,6 +240,7 @@ pub struct ViewConfigPatch {
     pub completion_renderer: ConfigChange<CompletionMenuRenderer>,
     pub emit_hover_events: ConfigChange<bool>,
     pub open_external_links: ConfigChange<bool>,
+    pub link_activation: ConfigChange<LinkActivation>,
 }
 
 impl ViewConfigPatch {
@@ -278,6 +297,12 @@ impl ViewConfigPatch {
     /// Updates whether external links open automatically.
     pub fn with_open_external_links(mut self, change: ConfigChange<bool>) -> Self {
         self.open_external_links = change;
+        self
+    }
+
+    /// Updates how clicks activate hyperlinks in editable views.
+    pub fn with_link_activation(mut self, change: ConfigChange<LinkActivation>) -> Self {
+        self.link_activation = change;
         self
     }
 }
@@ -447,6 +472,7 @@ pub struct RichDocumentView {
     pub(crate) smart_chip_popover_renderer: Option<SmartChipPopoverRenderer>,
     pub(crate) dropdown_menu_renderer: Option<DropdownMenuRenderer>,
     pub open_external_links: bool,
+    pub link_activation: LinkActivation,
     pub ime_preedit: Option<ImePreedit>,
     pub(crate) extensions: ExtensionRegistry,
     pub(crate) extension_diagnostics: Vec<ExtensionDiagnostic>,

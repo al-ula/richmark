@@ -21,6 +21,7 @@ pub(super) enum ShapedItem<B: GlyphBackend> {
         metrics: InlineBoxMetrics,
         font_size_pt: f32,
         text_color: RgbaColor,
+        link: Option<LinkTarget>,
     },
     Tab {
         doc_range: Range<usize>,

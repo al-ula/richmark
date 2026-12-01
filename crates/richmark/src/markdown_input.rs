@@ -7,7 +7,7 @@ use gpui_rich::model::block::{BlockKind, ListKind, NumberStyle};
 use gpui_rich::model::command::MarkKind;
 use gpui_rich::model::edit::ListNumbering;
 use gpui_rich::model::inline::{InlineContent, OBJECT_REPLACEMENT_CHAR};
-use gpui_rich::model::style::{BlockStyle, InlineStyle};
+use gpui_rich::model::style::{BlockStyle, InlineStyle, LinkTarget};
 use gpui_rich::model::transaction::{Step, Transaction};
 
 /// Registers Markdown list, emphasis, inline-code, and link shortcuts on a view.
@@ -23,6 +23,7 @@ pub fn register_markdown_input_rules(view: &mut RichDocumentView) {
         view.register_input_rule(MarkdownInputRule::Mark(delimiter, mark));
     }
     view.register_input_rule(MarkdownInputRule::Link);
+    view.register_input_rule(MarkdownInputRule::Autolink);
 }
 
 struct ListInputRule;
@@ -87,13 +88,14 @@ fn typed_list_prefix(prefix: &str) -> Option<(ListKind, Option<u32>)> {
 enum MarkdownInputRule {
     Mark(&'static str, MarkKind),
     Link,
+    Autolink,
 }
 
 impl InputRule for MarkdownInputRule {
     fn feature(&self) -> InputRuleFeature {
         match self {
             Self::Mark(..) => InputRuleFeature::InlineMarks,
-            Self::Link => InputRuleFeature::Links,
+            Self::Link | Self::Autolink => InputRuleFeature::Links,
         }
     }
 
@@ -138,20 +140,49 @@ impl InputRule for MarkdownInputRule {
                 if context.typed() != ")" {
                     return None;
                 }
-                let (label, href) = prefix.rsplit_once("](")?;
+                let (label, target_str) = prefix.rsplit_once("](")?;
                 let opening = label.rfind('[')?;
-                if escaped(label.get(..opening)?)
-                    || href.is_empty()
-                    || href.contains(|character: char| {
+                if escaped(label.get(..opening)?) {
+                    return None;
+                }
+                let (href, title) = parse_typed_link_target(target_str)?;
+                let mut style = InlineStyle::default();
+                style.link = Some(LinkTarget { href, title });
+                (opening, opening + 1..label.len(), style)
+            }
+            Self::Autolink => {
+                if context.typed() != ">" {
+                    return None;
+                }
+                let opening = prefix.rfind('<')?;
+                if escaped(prefix.get(..opening)?) {
+                    return None;
+                }
+                let inner = prefix.get(opening + 1..)?;
+                if inner.is_empty()
+                    || inner.contains(|character: char| {
                         character.is_whitespace()
-                            || matches!(character, '(' | ')' | OBJECT_REPLACEMENT_CHAR)
+                            || matches!(character, '<' | '>' | OBJECT_REPLACEMENT_CHAR)
                     })
                 {
                     return None;
                 }
+                let href = if inner.starts_with("http://")
+                    || inner.starts_with("https://")
+                    || inner.starts_with("mailto:")
+                {
+                    inner.to_owned()
+                } else if inner
+                    .split_once('@')
+                    .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'))
+                {
+                    format!("mailto:{inner}")
+                } else {
+                    return None;
+                };
                 (
                     opening,
-                    opening + 1..label.len(),
+                    opening + 1..prefix.len(),
                     InlineStyle::default().with_link(href),
                 )
             }
@@ -186,6 +217,32 @@ impl InputRule for MarkdownInputRule {
             .into(),
         )
     }
+}
+
+fn parse_typed_link_target(target: &str) -> Option<(String, Option<String>)> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() || trimmed.contains(OBJECT_REPLACEMENT_CHAR) {
+        return None;
+    }
+    if let Some((raw_href, raw_title)) = trimmed.split_once([' ', '\t']) {
+        let title_trimmed = raw_title.trim();
+        let title = title_trimmed
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .or_else(|| {
+                title_trimmed
+                    .strip_prefix('\'')
+                    .and_then(|rest| rest.strip_suffix('\''))
+            })?;
+        if raw_href.is_empty() || raw_href.contains(['(', ')']) {
+            return None;
+        }
+        return Some((raw_href.to_owned(), Some(title.to_owned())));
+    }
+    if trimmed.contains(['(', ')']) {
+        return None;
+    }
+    Some((trimmed.to_owned(), None))
 }
 
 fn escaped(before: &str) -> bool {

@@ -137,6 +137,9 @@ impl<B: GlyphBackend> TextFragment<B> {
             let (_, x1) = pair[1];
             let low = x0.min(x1);
             let high = x0.max(x1);
+            if (high - low) <= f32::EPSILON {
+                continue;
+            }
             if local_x >= low && local_x <= high {
                 return Some(b0);
             }
@@ -167,6 +170,7 @@ pub struct InlineBoxFragment {
     pub valign: InlineVAlign,
     pub font_size_pt: f32,
     pub text_color: RgbaColor,
+    pub link: Option<LinkTarget>,
 }
 
 /// A tab-stop advance placed on a [`VisualLine`].

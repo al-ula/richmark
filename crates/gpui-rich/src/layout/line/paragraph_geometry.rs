@@ -119,7 +119,7 @@ impl<B: GlyphBackend> ParagraphLayout<B> {
                             offset,
                             affinity: Affinity::Downstream,
                             inline_object: Some(b.object_id),
-                            link: None,
+                            link: b.link.clone(),
                         }
                     }
                     LineFragment::Tab(t) => {

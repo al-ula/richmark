@@ -438,6 +438,10 @@ pub(crate) fn layout_source_paragraph<S: TextShaper>(
                     text.x_for_byte = points;
                     text.doc_range =
                         remap(text.doc_range.start, false)..remap(text.doc_range.end, true);
+                    for decoration in &mut text.decorations {
+                        decoration.doc_range = remap(decoration.doc_range.start, true)
+                            ..remap(decoration.doc_range.end, false);
+                    }
                     for run in &mut text.runs {
                         for glyph in &mut run.glyphs {
                             glyph.byte_index = remap(glyph.byte_index, true);
@@ -448,7 +452,10 @@ pub(crate) fn layout_source_paragraph<S: TextShaper>(
                     tab.doc_range =
                         remap(tab.doc_range.start, true)..remap(tab.doc_range.end, false);
                 }
-                LineFragment::InlineBox(_) => {}
+                LineFragment::InlineBox(inline_box) => {
+                    inline_box.doc_range = remap(inline_box.doc_range.start, true)
+                        ..remap(inline_box.doc_range.end, false);
+                }
             }
         }
     }

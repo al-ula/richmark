@@ -1,4 +1,8 @@
 use super::inline::{SourceMarkdownInline, parse_markdown_inline_into, project_source_inline};
+use super::links::{
+    FootnoteTarget, MarkdownLinkContext, collect_document_definitions, collect_source_link_context,
+    is_definition_line, parse_footnote_definition, parse_link_reference_definition,
+};
 use super::source_edits::{
     is_horizontal_rule, parse_atx_heading, parse_code_fence_open, parse_list_item_line,
     parse_markdown_inline,
@@ -9,6 +13,7 @@ use super::source_paragraphs::{
 };
 use super::source_tables::parse_source_markdown_table;
 use super::{MarkdownCodecConfig, MarkdownSourcePresentation};
+use gpui_rich::model::anchors::footnote_body_kind;
 use gpui_rich::model::block::{BlockId, BlockKind, BlockNode, Document, ListId, ListKind};
 use gpui_rich::model::extensions::equation::{EquationBlockData, EquationBlockSpec};
 use gpui_rich::model::inline::InlineContent;
@@ -29,6 +34,48 @@ pub(super) fn parse_markdown_blocks(
     config: MarkdownCodecConfig,
     document: &mut Document,
 ) -> Vec<BlockNode> {
+    let (references, footnote_defs) = collect_document_definitions(lines, config);
+    let mut links = MarkdownLinkContext {
+        references,
+        footnotes: std::collections::HashMap::with_capacity(footnote_defs.len()),
+    };
+    let mut footnote_entries = Vec::with_capacity(footnote_defs.len());
+    for def in footnote_defs {
+        let body_block_id = document.alloc_block_id();
+        let anchor_id = document.anchors_mut().add_footnote_block(body_block_id);
+        links
+            .footnotes
+            .insert(def.normalized_label, FootnoteTarget::Anchor(anchor_id));
+        footnote_entries.push((body_block_id, def.body_lines));
+    }
+
+    let mut blocks = parse_markdown_blocks_with_links(lines, config, &links, document);
+    for (body_block_id, body_lines) in footnote_entries {
+        let line_refs: Vec<&str> = body_lines.iter().map(String::as_str).collect();
+        let mut children = parse_markdown_blocks_with_links(&line_refs, config, &links, document);
+        if children.is_empty() {
+            let child_id = document.alloc_block_id();
+            children.push(BlockNode::new(
+                child_id,
+                BlockKind::paragraph(InlineContent::empty()),
+                BlockStyle::default(),
+            ));
+        }
+        blocks.push(BlockNode::new(
+            body_block_id,
+            footnote_body_kind(children),
+            BlockStyle::default(),
+        ));
+    }
+    blocks
+}
+
+fn parse_markdown_blocks_with_links(
+    lines: &[&str],
+    config: MarkdownCodecConfig,
+    links: &MarkdownLinkContext,
+    document: &mut Document,
+) -> Vec<BlockNode> {
     let mut blocks = Vec::new();
     let mut index = 0usize;
     let mut active_list_id: Option<(bool, ListId)> = None;
@@ -40,6 +87,18 @@ pub(super) fn parse_markdown_blocks(
         if trimmed.is_empty() {
             active_list_id = None;
             index += 1;
+            continue;
+        }
+
+        // Link reference definitions and footnote definitions are resolved during pre-pass.
+        if let Some((_, _, consumed)) = parse_link_reference_definition(&lines[index..]) {
+            active_list_id = None;
+            index += consumed;
+            continue;
+        }
+        if let Some((_, _, consumed)) = parse_footnote_definition(&lines[index..]) {
+            active_list_id = None;
+            index += consumed;
             continue;
         }
 
@@ -135,7 +194,7 @@ pub(super) fn parse_markdown_blocks(
         if let Some((level, text)) = parse_atx_heading(trimmed) {
             active_list_id = None;
             let id = document.alloc_block_id();
-            let content = parse_markdown_inline(text, config);
+            let content = parse_markdown_inline(text, config, links);
             blocks.push(BlockNode::new(
                 id,
                 BlockKind::heading(level, false, content),
@@ -158,7 +217,8 @@ pub(super) fn parse_markdown_blocks(
                     break;
                 }
             }
-            let mut children = parse_markdown_blocks(&quote_lines, config, document);
+            let mut children =
+                parse_markdown_blocks_with_links(&quote_lines, config, links, document);
             if children.is_empty() {
                 let child_id = document.alloc_block_id();
                 children.push(BlockNode::new(
@@ -179,7 +239,7 @@ pub(super) fn parse_markdown_blocks(
         }
 
         // GFM Table: header line + alignment separator line.
-        if let Some((block, end)) = parse_markdown_table(&lines[index..], config, document) {
+        if let Some((block, end)) = parse_markdown_table(&lines[index..], config, links, document) {
             active_list_id = None;
             blocks.push(block);
             index += end;
@@ -209,7 +269,7 @@ pub(super) fn parse_markdown_blocks(
                     kind,
                     indent_level,
                     checked,
-                    parse_markdown_inline(body, config),
+                    parse_markdown_inline(body, config, links),
                 ),
                 style,
             ));
@@ -230,7 +290,8 @@ pub(super) fn parse_markdown_blocks(
                         || is_horizontal_rule(current_trimmed)
                         || parse_atx_heading(current_trimmed).is_some()
                         || current_trimmed.starts_with('>')
-                        || parse_list_item_line(current).is_some()))
+                        || parse_list_item_line(current).is_some()
+                        || is_definition_line(current)))
             {
                 break;
             }
@@ -252,7 +313,7 @@ pub(super) fn parse_markdown_blocks(
         let id = document.alloc_block_id();
         blocks.push(BlockNode::new(
             id,
-            BlockKind::paragraph(parse_markdown_inline(&joined, config)),
+            BlockKind::paragraph(parse_markdown_inline(&joined, config, links)),
             BlockStyle::default(),
         ));
     }
@@ -270,6 +331,7 @@ pub(crate) fn project_markdown_source(
         .iter()
         .map(|range| &source.text()[range.clone()])
         .collect();
+    let links = collect_source_link_context(&lines, config);
     let mut projection = SourceRichPresentation::default();
     let mut document = Document::new();
     let mut active_list: Option<(bool, ListId)> = None;
@@ -296,7 +358,7 @@ pub(crate) fn project_markdown_source(
                 source: range,
                 hidden: Vec::new(),
             };
-            let content = project_source_inline(body, 0..body.len(), config, &mut mapping);
+            let content = project_source_inline(body, 0..body.len(), config, &links, &mut mapping);
             let style = BlockStyle::default()
                 .with_indent(24.0 * (f32::from(indent) + 1.0), 0.0)
                 .with_spacing(None, Some(4.0));
@@ -324,12 +386,13 @@ pub(crate) fn project_markdown_source(
                                 &lines,
                                 line,
                                 presentation,
+                                &links,
                                 &mut document,
                             )
                         })
                         .flatten()
                 })
-                .or_else(|| project_source_quote(source, &lines, line, presentation))
+                .or_else(|| project_source_quote(source, &lines, line, presentation, &links))
                 .or_else(|| project_source_special_block(&lines, line, presentation))
         {
             let next_line = block_presentation.lines.end;
@@ -351,7 +414,8 @@ pub(crate) fn project_markdown_source(
         }
         if presentation.paragraph_mode
             && is_source_paragraph_line(text, config)
-            && let Some(paragraph) = project_source_paragraph(source, &lines, line, presentation)
+            && let Some(paragraph) =
+                project_source_paragraph(source, &lines, line, presentation, &links)
         {
             line = paragraph.lines.end;
             projection.blocks.push(paragraph);
@@ -380,28 +444,37 @@ pub(crate) fn project_markdown_source(
         } else {
             (text, 0, text.len())
         };
-        let mut styled = SourceMarkdownInline {
-            hidden: &mut entry.hidden,
-            spans: &mut inline.spans,
-            has_objects: false,
-        };
-        parse_markdown_inline_into(body, start, &InlineStyle::default(), config, &mut styled);
-        if styled.has_objects {
-            let mut mapping = SourceTextMap {
-                source: source.lines()[line].clone(),
-                substitutions: Vec::new(),
-                hidden: Vec::new(),
+        if !is_definition_line(text) {
+            let mut styled = SourceMarkdownInline {
+                hidden: &mut entry.hidden,
+                spans: &mut inline.spans,
+                has_objects: false,
             };
-            let content = project_source_inline(text, start..end, config, &mut mapping);
-            let kind = BlockKind::paragraph(content);
-            projection.blocks.push(SourceBlockPresentation {
-                lines: line..line + 1,
-                block: BlockNode::new(BlockId(0), kind, entry.style),
-                interaction: SourceBlockInteraction::Interactive,
-                mapping: SourceBlockMapping::Text(mapping),
-            });
-            line += 1;
-            continue;
+            parse_markdown_inline_into(
+                body,
+                start,
+                &InlineStyle::default(),
+                config,
+                &links,
+                &mut styled,
+            );
+            if styled.has_objects {
+                let mut mapping = SourceTextMap {
+                    source: source.lines()[line].clone(),
+                    substitutions: Vec::new(),
+                    hidden: Vec::new(),
+                };
+                let content = project_source_inline(text, start..end, config, &links, &mut mapping);
+                let kind = BlockKind::paragraph(content);
+                projection.blocks.push(SourceBlockPresentation {
+                    lines: line..line + 1,
+                    block: BlockNode::new(BlockId(0), kind, entry.style),
+                    interaction: SourceBlockInteraction::Interactive,
+                    mapping: SourceBlockMapping::Text(mapping),
+                });
+                line += 1;
+                continue;
+            }
         }
         if end < text.len() {
             entry.hidden.push(end..text.len());

@@ -1,5 +1,6 @@
 use super::blocks::{parse_source_heading, quote_prefix};
 use super::inline::project_source_inline;
+use super::links::{MarkdownLinkContext, is_definition_line};
 use super::source_edits::{
     build_markdown_table_row, is_code_fence_close, is_horizontal_rule, looks_like_table_row,
     parse_code_fence_open, parse_list_item_line, parse_table_separator, split_table_row,
@@ -24,6 +25,7 @@ pub(super) fn project_source_quote(
     lines: &[&str],
     start: usize,
     presentation: &MarkdownSourcePresentation,
+    links: &MarkdownLinkContext,
 ) -> Option<SourceBlockPresentation> {
     let mut quoted = Vec::new();
     for &text in &lines[start..] {
@@ -40,7 +42,7 @@ pub(super) fn project_source_quote(
         return None;
     }
     let mut maps = Vec::new();
-    let block = build_source_quote(source, &quoted, start, 1, presentation, &mut maps);
+    let block = build_source_quote(source, &quoted, start, 1, presentation, links, &mut maps);
     Some(SourceBlockPresentation {
         lines: start..start + quoted.len(),
         block,
@@ -55,6 +57,7 @@ fn build_source_quote(
     start: usize,
     depth: usize,
     presentation: &MarkdownSourcePresentation,
+    links: &MarkdownLinkContext,
     maps: &mut Vec<SourceTextMap>,
 ) -> BlockNode {
     let mut children = Vec::new();
@@ -71,6 +74,7 @@ fn build_source_quote(
                 start + index,
                 depth + 1,
                 presentation,
+                links,
                 maps,
             ));
         } else {
@@ -87,6 +91,7 @@ fn build_source_quote(
                 start + index..start + end,
                 |line| quoted[line - start].1,
                 presentation,
+                links,
             );
             maps.push(map);
             children.push(BlockNode::new(
@@ -124,6 +129,7 @@ pub(super) fn is_source_paragraph_continuation(text: &str, config: MarkdownCodec
         && !trimmed.bytes().all(|byte| matches!(byte, b'=' | b'-'))
         && !(config.math_expressions && trimmed.starts_with("$$"))
         && parse_list_item_line(text).is_none()
+        && !is_definition_line(text)
 }
 
 pub(super) fn source_paragraph_break(text: &str) -> (usize, char) {
@@ -147,6 +153,7 @@ pub(super) fn project_source_paragraph(
     lines: &[&str],
     start: usize,
     presentation: &MarkdownSourcePresentation,
+    links: &MarkdownLinkContext,
 ) -> Option<SourceBlockPresentation> {
     let config = presentation.config;
     let mut end = start + 1;
@@ -176,7 +183,7 @@ pub(super) fn project_source_paragraph(
     }
 
     let (content, mapping) =
-        build_source_paragraph(source, start..end, |line| lines[line], presentation);
+        build_source_paragraph(source, start..end, |line| lines[line], presentation, links);
     Some(SourceBlockPresentation {
         lines: start..end,
         block: BlockNode::new(
@@ -194,6 +201,7 @@ fn build_source_paragraph<'a>(
     lines: Range<usize>,
     body: impl Fn(usize) -> &'a str,
     presentation: &MarkdownSourcePresentation,
+    links: &MarkdownLinkContext,
 ) -> (InlineContent, SourceTextMap) {
     let start = lines.start;
     let end = lines.end;
@@ -238,6 +246,7 @@ fn build_source_paragraph<'a>(
         &projected,
         0..projected.len(),
         presentation.config,
+        links,
         &mut mapping,
     );
     (content, mapping)
@@ -298,6 +307,7 @@ pub(super) fn parse_markdown_fence(
 pub(super) fn parse_markdown_table(
     lines: &[&str],
     config: MarkdownCodecConfig,
+    links: &MarkdownLinkContext,
     document: &mut Document,
 ) -> Option<(BlockNode, usize)> {
     let header = lines.first()?.trim();
@@ -313,6 +323,7 @@ pub(super) fn parse_markdown_table(
         col_count,
         true,
         config,
+        links,
         document,
     )];
     for row in lines[2..]
@@ -326,6 +337,7 @@ pub(super) fn parse_markdown_table(
             col_count,
             false,
             config,
+            links,
             document,
         ));
     }
