@@ -33,22 +33,12 @@ unicode-bidi = "0.3.18"
 unicode-linebreak = "0.1"
 unicode-segmentation = "1"
 
-[[example]]
-name = "docs_viewer"
-path = "examples/docs_viewer/main.rs"
-required-features = ["gpui"]
 
 [[example]]
 name = "minimal_editor"
 required-features = ["gpui"]
 
-[[example]]
-name = "markdown_source"
-required-features = ["gpui"]
 
-[[test]]
-name = "extension_type_safety"
-required-features = ["gpui"]
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 web-time = "1.1.0"

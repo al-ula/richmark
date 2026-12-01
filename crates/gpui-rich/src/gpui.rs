@@ -47,6 +47,7 @@ const _: () = assert!(
 );
 
 pub mod asset;
+mod color_glyphs;
 pub mod completion;
 pub mod element;
 pub mod extension;

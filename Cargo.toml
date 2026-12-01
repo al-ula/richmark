@@ -1,4 +1,4 @@
 [workspace]
-members = ["crates/gpui-rich", "crates/gpui-rich/examples/docs_viewer_web", "crates/richmark"]
+members = ["crates/gpui-rich", "crates/richmark", "crates/richmark/examples/docs_viewer_web"]
 default-members = ["crates/gpui-rich"]
 resolver = "3"

@@ -21,25 +21,18 @@ impl MinimalEditorApp {
             BlockStyle::named(StyleId::TITLE),
         );
         document.add_paragraph(
-            InlineContent::plain(
-                "Click anywhere to start typing. Markdown input rules (such as # headings, **bold**, and - lists) are enabled.",
-            ),
+            InlineContent::plain("Click anywhere to start typing."),
             BlockStyle::default(),
         );
 
-        let mut policy = InteractionPolicy::editable();
-        policy.editing.input_rules = true;
-
         let document_view = cx.new(|cx| {
-            let mut view = RichDocumentView::new_with_config(
+            RichDocumentView::new_with_config(
                 document,
                 ViewConfig::default()
-                    .with_policy(policy)
+                    .with_policy(InteractionPolicy::editable())
                     .with_theme(ThemeSource::FollowApp),
                 cx,
-            );
-            view.register_markdown_input_rules();
-            view
+            )
         });
 
         Self { document_view }

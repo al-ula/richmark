@@ -2,8 +2,8 @@
 //!
 //! `gpui-rich` renders and edits rich documents inside `gpui_kit` views, supporting formatted
 //! text, headings, lists, tables, callouts, code blocks, images, and custom block or inline
-//! extensions. Documents can be built programmatically or converted through built-in Markdown,
-//! HTML, and JSON codecs, and displayed in either a full-width canvas or a centered paper sheet.
+//! extensions. Documents can be built programmatically or converted through pluggable codecs,
+//! and displayed in either a full-width canvas or a centered paper sheet.
 //!
 //! # Quick Start
 //!
@@ -52,8 +52,7 @@
 //! * **Embed a viewer or editor**: Import common types from [`prelude`], then configure
 //!   `RichDocumentView` with `ViewConfig`, `InteractionPolicy`, and `RichCommand`.
 //! * **Create, mutate, or convert documents**: Use [`model`] for [`model::block::Document`],
-//!   [`model::codec::MarkdownCodec`], [`model::codec::HtmlCodec`], [`model::codec::JsonCodec`],
-//!   transactions, and queries.
+//!   [`model::codec::DocumentCodec`], transactions, and queries.
 //! * **Run headless layout or custom text shaping**: Use [`layout`] ([`layout::flow::FlowLayout`],
 //!   [`layout::shaper::TextShaper`]). Both [`model`] and [`layout`] compile with
 //!   `--no-default-features` and have zero GPUI dependencies.
@@ -66,6 +65,8 @@
 //! scoped to the `"RichDocument"` key context. Consuming host applications own outer chrome
 //! (toolbars, menus, find bar UI, outline sidebars, command palettes), keymap customization,
 //! asset fetching via `gpui::asset::AssetProvider`, and file workflows.
+//! Source-preserving editing delegates language syntax and source transformations to the host's
+//! [`model::source::SourcePresentation`].
 //!
 //! Policy gating via [`model::command::InteractionPolicy`] controls user interactions independently
 //! of rendering and codecs. Programmatic dispatch bypasses user policy for trusted host

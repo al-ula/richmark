@@ -27,8 +27,8 @@
 //!   ephemeral layout/paint overlays without mutating [`block::Document`] or
 //!   [`transaction::History`].
 //! * **Serialization, Source Buffers, and Sync ([`codec`], [`clipboard`], [`source`], [`sync`])**:
-//!   [`codec::CodecRegistry`] dispatches built-in [`codec::MarkdownCodec`], [`codec::HtmlCodec`],
-//!   and [`codec::JsonCodec`] conversions. [`clipboard::ClipboardFragment`] preserves rich spans,
+//!   [`codec::CodecRegistry`] dispatches registered formats, including HTML and JSON.
+//!   [`clipboard::ClipboardFragment`] preserves rich spans,
 //!   containers, and tables across HTML/plain-text copy and paste. [`source::SourceBuffer`] and
 //!   [`source::SourcePresentation`] power exact UTF-8 source-backed editing.
 //!   [`sync::CrdtSyncBridge`] attaches an optional LWW-Element-Set CRDT over

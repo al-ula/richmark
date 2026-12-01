@@ -1,0 +1,376 @@
+use super::*;
+
+impl<S> MermaidBlockRenderer<S> {
+    pub(super) fn new(state: Rc<RefCell<MermaidRuntimeState>>) -> Self {
+        Self {
+            state,
+            spec: PhantomData,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prepare_diagram_visual(
+        &self,
+        block_id: BlockId,
+        source: &str,
+        palette: MermaidThemePalette,
+        compile_key: CompileKey,
+        max_body_w: f32,
+        max_body_h: f32,
+        zoom: f32,
+        scale_factor: f32,
+        live_split_mode: bool,
+        cx: &mut App,
+    ) -> DiagramVisual {
+        let mut runtime = self.state.borrow_mut();
+
+        let (compiled_parsed, display_width, display_height, view_box, labels) =
+            match runtime.lookup_compiled(compile_key) {
+                Some(CompiledDiagram::Error(error)) => {
+                    let error = error.clone();
+                    if live_split_mode
+                        && let Some(last_valid) = runtime.last_valid_diagram.get(&block_id).cloned()
+                    {
+                        let (w, h) = fit_diagram_size(
+                            last_valid.intrinsic_width,
+                            last_valid.intrinsic_height,
+                            max_body_w,
+                            max_body_h,
+                            zoom,
+                        );
+                        return DiagramVisual::Image {
+                            image: last_valid.image,
+                            display_width: w,
+                            display_height: h,
+                            view_box: last_valid.view_box,
+                            labels: last_valid.labels,
+                            inline_error: Some(error),
+                        };
+                    }
+                    return DiagramVisual::Error(error);
+                }
+                Some(CompiledDiagram::Ready {
+                    intrinsic_width,
+                    intrinsic_height,
+                    view_box,
+                    labels,
+                    parsed_svg,
+                }) => {
+                    let (w, h) = fit_diagram_size(
+                        *intrinsic_width,
+                        *intrinsic_height,
+                        max_body_w,
+                        max_body_h,
+                        zoom,
+                    );
+                    (
+                        Some((
+                            Arc::clone(parsed_svg),
+                            *intrinsic_width,
+                            *intrinsic_height,
+                            *view_box,
+                            labels.clone(),
+                        )),
+                        w,
+                        h,
+                        Some(*view_box),
+                        Some(labels.clone()),
+                    )
+                }
+                None => (
+                    None,
+                    max_body_w,
+                    pt_to_px(PLACEHOLDER_BODY_HEIGHT_PT, zoom),
+                    None,
+                    None,
+                ),
+            };
+
+        let target_width_dev = quantize_device_px(display_width * scale_factor);
+        let target_height_dev = ((display_height * scale_factor).round() as u32).max(16);
+        let raster_key = RasterKey {
+            source_hash: compile_key.source_hash,
+            theme_hash: compile_key.theme_hash,
+            target_width_dev,
+            target_height_dev,
+        };
+
+        if let Some(image) = runtime.lookup_raster(raster_key) {
+            let resolved_view_box = view_box
+                .unwrap_or_else(|| SvgViewBox::new(0.0, 0.0, display_width, display_height));
+            let resolved_labels = labels.unwrap_or_default();
+            if let Some((_, intrinsic_width, intrinsic_height, vb, lbls)) = compiled_parsed {
+                runtime.last_valid_diagram.insert(
+                    block_id,
+                    LastValidDiagram {
+                        image: Arc::clone(&image),
+                        intrinsic_width,
+                        intrinsic_height,
+                        view_box: vb,
+                        labels: lbls,
+                    },
+                );
+            }
+            return DiagramVisual::Image {
+                image,
+                display_width,
+                display_height,
+                view_box: resolved_view_box,
+                labels: resolved_labels,
+                inline_error: None,
+            };
+        }
+
+        // Keep the most recent RenderImage visible during zoom, resize, or live typing while the
+        // updated diagram compiles and rasterizes asynchronously.
+        let stale_same_source =
+            runtime.stale_raster_for(compile_key.source_hash, compile_key.theme_hash);
+        let last_valid_fallback = runtime.last_valid_diagram.get(&block_id).cloned();
+
+        let already_in_flight = runtime
+            .in_flight
+            .get(&block_id)
+            .is_some_and(|(active_key, _)| *active_key == raster_key);
+        if !already_in_flight {
+            let backend = Arc::clone(&runtime.backend);
+            let svg_renderer = runtime.svg_renderer.clone();
+            let owned_source = source.to_owned();
+            let state_weak = Rc::downgrade(&self.state);
+            let parent_view = runtime.parent_view.clone();
+            let debounce =
+                if live_split_mode && compiled_parsed.is_none() && last_valid_fallback.is_some() {
+                    Some(LIVE_COMPILE_DEBOUNCE)
+                } else {
+                    None
+                };
+
+            let task = cx.spawn(async move |async_app: &mut AsyncApp| {
+                if let Some(delay) = debounce {
+                    async_app.background_executor().timer(delay).await;
+                }
+                let outcome = async_app
+                    .background_executor()
+                    .spawn(async move {
+                        run_background_compile_and_raster(
+                            compiled_parsed,
+                            owned_source,
+                            palette,
+                            compile_key,
+                            raster_key,
+                            max_body_w,
+                            max_body_h,
+                            zoom,
+                            scale_factor,
+                            backend,
+                            svg_renderer,
+                        )
+                    })
+                    .await;
+
+                async_app.update(|cx| {
+                    let Some(state_rc) = state_weak.upgrade() else {
+                        return;
+                    };
+                    let needs_relayout = {
+                        let mut runtime = state_rc.borrow_mut();
+                        runtime.in_flight.remove(&block_id);
+                        match outcome {
+                            BackgroundRenderOutcome::Ready {
+                                compile_key,
+                                raster_key,
+                                intrinsic_width,
+                                intrinsic_height,
+                                view_box,
+                                labels,
+                                parsed_svg,
+                                image,
+                            } => {
+                                let was_compiled = runtime.peek_compiled(compile_key).is_some();
+                                runtime.last_valid_diagram.insert(
+                                    block_id,
+                                    LastValidDiagram {
+                                        image: Arc::clone(&image),
+                                        intrinsic_width,
+                                        intrinsic_height,
+                                        view_box,
+                                        labels: labels.clone(),
+                                    },
+                                );
+                                runtime.insert_compiled(
+                                    compile_key,
+                                    CompiledDiagram::Ready {
+                                        intrinsic_width,
+                                        intrinsic_height,
+                                        view_box,
+                                        labels,
+                                        parsed_svg,
+                                    },
+                                );
+                                runtime.insert_raster(raster_key, image);
+                                !was_compiled
+                            }
+                            BackgroundRenderOutcome::Error { compile_key, error } => {
+                                runtime.insert_compiled(compile_key, CompiledDiagram::Error(error));
+                                true
+                            }
+                        }
+                    };
+
+                    if let Some(view) = parent_view.upgrade() {
+                        view.update(cx, |view, cx| {
+                            if needs_relayout {
+                                view.invalidate_block_layout(block_id, cx);
+                            } else {
+                                cx.notify();
+                            }
+                        });
+                    }
+                });
+            });
+
+            runtime.in_flight.insert(block_id, (raster_key, task));
+        }
+
+        if let Some(image) = stale_same_source {
+            return DiagramVisual::Image {
+                image,
+                display_width,
+                display_height,
+                view_box: view_box
+                    .unwrap_or_else(|| SvgViewBox::new(0.0, 0.0, display_width, display_height)),
+                labels: labels.unwrap_or_default(),
+                inline_error: None,
+            };
+        }
+
+        if let Some(last_valid) = last_valid_fallback {
+            let (w, h) = fit_diagram_size(
+                last_valid.intrinsic_width,
+                last_valid.intrinsic_height,
+                max_body_w,
+                max_body_h,
+                zoom,
+            );
+            return DiagramVisual::Image {
+                image: last_valid.image,
+                display_width: w,
+                display_height: h,
+                view_box: last_valid.view_box,
+                labels: last_valid.labels,
+                inline_error: None,
+            };
+        }
+
+        DiagramVisual::Loading
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn run_background_compile_and_raster(
+    existing_parsed: Option<(Arc<ParsedSvg>, f32, f32, SvgViewBox, Vec<MermaidSvgLabel>)>,
+    source: String,
+    palette: MermaidThemePalette,
+    compile_key: CompileKey,
+    initial_raster_key: RasterKey,
+    max_body_w: f32,
+    max_body_h: f32,
+    zoom: f32,
+    scale_factor: f32,
+    backend: Arc<dyn MermaidBackend>,
+    svg_renderer: SvgRenderer,
+) -> BackgroundRenderOutcome {
+    let (parsed_svg, intrinsic_width, intrinsic_height, view_box, labels) = match existing_parsed {
+        Some(existing) => existing,
+        None => {
+            let svg = match backend.render_svg(&source, &palette) {
+                Ok(svg) => svg,
+                Err(error) => {
+                    return BackgroundRenderOutcome::Error { compile_key, error };
+                }
+            };
+            let (view_box, labels) =
+                extract_svg_labels(&svg.svg, svg.intrinsic_width, svg.intrinsic_height);
+            let parsed = match svg_renderer.parse_svg(svg.svg.as_bytes()) {
+                Ok(parsed) => Arc::new(parsed),
+                Err(error) => {
+                    return BackgroundRenderOutcome::Error {
+                        compile_key,
+                        error: MermaidRenderError::new(format!(
+                            "Failed to parse compiled Mermaid SVG: {error}"
+                        )),
+                    };
+                }
+            };
+            (
+                parsed,
+                svg.intrinsic_width,
+                svg.intrinsic_height,
+                view_box,
+                labels,
+            )
+        }
+    };
+
+    let (fitted_w, fitted_h) = fit_diagram_size(
+        intrinsic_width,
+        intrinsic_height,
+        max_body_w,
+        max_body_h,
+        zoom,
+    );
+    let target_width_dev = quantize_device_px(fitted_w * scale_factor);
+    let target_height_dev = ((fitted_h * scale_factor).round() as u32).max(16);
+    let raster_key = RasterKey {
+        source_hash: initial_raster_key.source_hash,
+        theme_hash: initial_raster_key.theme_hash,
+        target_width_dev,
+        target_height_dev,
+    };
+
+    let device_size = GpuiSize {
+        width: DevicePixels(target_width_dev.min(i32::MAX as u32) as i32),
+        height: DevicePixels(target_height_dev.min(i32::MAX as u32) as i32),
+    };
+    match svg_renderer.render_parsed(&parsed_svg, SvgSize::ExactSize(device_size)) {
+        Ok(image) => BackgroundRenderOutcome::Ready {
+            compile_key,
+            raster_key,
+            intrinsic_width,
+            intrinsic_height,
+            view_box,
+            labels,
+            parsed_svg,
+            image,
+        },
+        Err(error) => BackgroundRenderOutcome::Error {
+            compile_key,
+            error: MermaidRenderError::new(format!("Failed to rasterize Mermaid SVG: {error}")),
+        },
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn style_header_button(
+    id: (&'static str, u64),
+    zoom: f32,
+    radius_pt: f32,
+    background: Hsla,
+    hover_background: Hsla,
+    border: Hsla,
+    foreground: Hsla,
+    selected: bool,
+) -> gpui_kit::base::Button {
+    gpui_kit::base::Button::new(id)
+        .focusable(false)
+        .selected(selected)
+        .h(px(pt_to_px(15.0, zoom)))
+        .px(px(pt_to_px(6.5, zoom)))
+        .rounded(px(pt_to_px(radius_pt, zoom)))
+        .border_1()
+        .border_color(border)
+        .bg(background)
+        .text_size(px(pt_to_px(8.0, zoom)))
+        .text_color(foreground)
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover_background))
+}

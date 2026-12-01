@@ -1,0 +1,355 @@
+use super::*;
+
+impl RichmarkApp {
+    /// Opens a native file dialog to load a UTF-8 Markdown document into a new tab.
+    pub fn prompt_open_document(&mut self, window: &mut Window, context: &mut Context<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let receiver = context.prompt_for_paths(gpui_kit::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Open Markdown document".into()),
+            });
+            let window_handle = window.window_handle();
+            context
+                .spawn(async move |weak_app, async_app| {
+                    let selection = match receiver.await {
+                        Ok(Ok(Some(paths))) => paths,
+                        Ok(Ok(None)) => return,
+                        Ok(Err(error)) => {
+                            eprintln!("richmark: file dialog failed: {error}");
+                            return;
+                        }
+                        Err(error) => {
+                            eprintln!("richmark: file dialog cancelled unexpectedly: {error}");
+                            return;
+                        }
+                    };
+
+                    let Some(path) = selection.into_iter().next() else {
+                        return;
+                    };
+                    let source = match std::fs::read_to_string(&path) {
+                        Ok(contents) => contents,
+                        Err(error) => {
+                            eprintln!("richmark: failed to read {}: {error}", path.display());
+                            return;
+                        }
+                    };
+                    let title = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("Untitled")
+                        .to_string();
+
+                    let update_result =
+                        async_app.update_window(window_handle, |_root, window, application| {
+                            if let Some(app_entity) = weak_app.upgrade() {
+                                app_entity.update(application, |app, context| {
+                                    app.dispatch_command_in_window(
+                                        AppCommand::OpenDocument {
+                                            title,
+                                            source,
+                                            path: Some(path),
+                                        },
+                                        window,
+                                        context,
+                                    );
+                                });
+                            }
+                        });
+                    if let Err(error) = update_result {
+                        eprintln!("richmark: failed to apply opened document: {error}");
+                    }
+                })
+                .detach();
+        }
+
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = window;
+            let _ = context;
+            if let Some(browser_window) = web_sys::window() {
+                let host = js_sys::Reflect::get(
+                    browser_window.as_ref(),
+                    &wasm_bindgen::JsValue::from_str("richmark"),
+                );
+                if let Ok(richmark_api) = host
+                    && let Ok(upload_fn) = js_sys::Reflect::get(
+                        &richmark_api,
+                        &wasm_bindgen::JsValue::from_str("uploadDocument"),
+                    )
+                    && let Some(function) =
+                        wasm_bindgen::JsCast::dyn_ref::<js_sys::Function>(&upload_fn)
+                {
+                    if let Err(error) = function.call0(&richmark_api) {
+                        log::error!("richmark: failed to open upload dialog: {error:?}");
+                    }
+                    return;
+                }
+            }
+            log::warn!("richmark: upload dialog bridge is not available");
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(super) fn save_document(&mut self, context: &mut Context<Self>) -> CommandOutcome {
+        let Some(tab) = self.tabs.get_mut(self.active_tab_index) else {
+            return CommandOutcome::Unsupported;
+        };
+        let Some(source) = tab.source(context) else {
+            return CommandOutcome::Unsupported;
+        };
+        if let Err(error) = crate::web::download_document(&tab.suggested_save_name(), source) {
+            log::error!("richmark: Markdown download failed: {error:?}");
+            self.report_save_error("Could not download the Markdown document.", context);
+            return CommandOutcome::Cancelled;
+        }
+        tab.record_saved_source(source.to_owned());
+        context.notify();
+        CommandOutcome::Executed
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn save_document(&mut self, context: &mut Context<Self>) -> CommandOutcome {
+        let Some(tab) = self.active_tab() else {
+            return CommandOutcome::Unsupported;
+        };
+        match tab.path() {
+            Some(path) => self.save_to_path(tab.id(), path.to_path_buf(), true, context),
+            None => self.prompt_save_document(context),
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn prompt_save_document(&mut self, context: &mut Context<Self>) -> CommandOutcome {
+        let Some(tab) = self.active_tab() else {
+            return CommandOutcome::Unsupported;
+        };
+        let tab_id = tab.id();
+        let name = tab.suggested_save_name();
+        let directory = tab
+            .path()
+            .and_then(Path::parent)
+            .filter(|path| path.is_absolute())
+            .map_or_else(std::env::current_dir, |path| Ok(path.to_path_buf()));
+        let directory = match directory {
+            Ok(directory) => directory,
+            Err(error) => {
+                self.report_save_error(format!("Could not open the save dialog: {error}"), context);
+                return CommandOutcome::Cancelled;
+            }
+        };
+
+        let receiver = context.prompt_for_new_path(&directory, Some(&name));
+        context
+            .spawn(async move |weak_app, async_app| {
+                let selection = receiver.await;
+                if let Err(error) = weak_app.update(async_app, |app, context| match selection {
+                    Ok(Ok(Some(path))) => {
+                        app.save_to_path(tab_id, path, false, context);
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(error)) => app.report_save_error(
+                        format!("Could not open the save dialog: {error}"),
+                        context,
+                    ),
+                    Err(error) => app.report_save_error(
+                        format!("The save dialog did not respond: {error}"),
+                        context,
+                    ),
+                }) {
+                    eprintln!("richmark: could not apply save dialog result: {error}");
+                }
+            })
+            .detach();
+        CommandOutcome::Executed
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn save_to_path(
+        &mut self,
+        tab_id: u64,
+        path: PathBuf,
+        check_disk: bool,
+        context: &mut Context<Self>,
+    ) -> CommandOutcome {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id() == tab_id) else {
+            return CommandOutcome::NoOp;
+        };
+        let Some(source) = tab.source(context) else {
+            return CommandOutcome::Unsupported;
+        };
+        let should_write = if check_disk {
+            match std::fs::read_to_string(&path) {
+                Ok(disk_source) if disk_source == source => false,
+                Ok(disk_source) if !tab.can_overwrite(&disk_source) => {
+                    if tab.apply_external_change(disk_source, context) {
+                        context.notify();
+                    }
+                    self.report_save_error(
+                        "File changed on disk. Review the changes or use Save As.",
+                        context,
+                    );
+                    return CommandOutcome::Cancelled;
+                }
+                Ok(_) => true,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                Err(error) => {
+                    self.report_save_error(
+                        format!("Could not read {} before saving: {error}", path.display()),
+                        context,
+                    );
+                    return CommandOutcome::Cancelled;
+                }
+            }
+        } else {
+            true
+        };
+        if should_write && let Err(error) = write_markdown(&path, source) {
+            self.report_save_error(
+                format!("Could not save {}: {error}", path.display()),
+                context,
+            );
+            return CommandOutcome::Cancelled;
+        }
+
+        let source = source.to_owned();
+        if tab.path() != Some(path.as_path())
+            && let Some(watcher) = self.file_watcher.as_mut()
+            && let Err(error) = watcher.watch_tab(tab_id, &path)
+        {
+            eprintln!("richmark: failed to watch {}: {error}", path.display());
+        }
+        tab.record_saved_path(path, source);
+        context.notify();
+        CommandOutcome::Executed
+    }
+
+    pub(super) fn report_save_error(&self, message: impl Into<SharedString>, context: &mut App) {
+        let window = self.window;
+        let message = message.into();
+        context.defer(move |context| {
+            if let Err(error) = window.update(context, |_, window, context| {
+                window.push_notification(Notification::error(message), context);
+            }) {
+                #[cfg(not(target_family = "wasm"))]
+                eprintln!("richmark: could not show save error: {error}");
+                #[cfg(target_family = "wasm")]
+                log::error!("richmark: could not show save error: {error}");
+            }
+        });
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(super) fn write_markdown(path: &Path, source: &str) -> std::io::Result<()> {
+    // Replace the target, not a symlink the user opened to reach it.
+    let resolved_path = match path.canonicalize() {
+        Ok(resolved) => Some(resolved),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match path.symlink_metadata() {
+                Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => None,
+                Ok(_) => return Err(error),
+                Err(error) => return Err(error),
+            }
+        }
+        Err(error) => return Err(error),
+    };
+    let target = resolved_path.as_deref().unwrap_or(path);
+    let directory = target
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(source.as_bytes())?;
+    if resolved_path.is_some() {
+        file.as_file()
+            .set_permissions(target.metadata()?.permissions())?;
+    }
+    file.as_file().sync_all()?;
+    file.persist(target)?;
+    Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(super) fn spawn_file_watch_task(
+    receiver: async_channel::Receiver<Vec<PathBuf>>,
+    context: &mut Context<RichmarkApp>,
+) -> Task<()> {
+    context.spawn(async move |weak_app, async_app| {
+        use std::collections::HashSet;
+        use std::time::Duration;
+
+        while let Ok(initial_paths) = receiver.recv().await {
+            let mut changed_paths: HashSet<PathBuf> = initial_paths.into_iter().collect();
+
+            // Coalesce burst filesystem events from atomic save-and-rename editors.
+            async_app
+                .background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
+            while let Ok(more_paths) = receiver.try_recv() {
+                changed_paths.extend(more_paths);
+            }
+
+            let matched_tabs = match weak_app.read_with(async_app, |app, _context| {
+                app.matching_watched_tabs(&changed_paths)
+            }) {
+                Ok(tabs) => tabs,
+                Err(_) => break,
+            };
+
+            if matched_tabs.is_empty() {
+                continue;
+            }
+
+            let updates = async_app
+                .background_executor()
+                .spawn(async move {
+                    let mut read_updates = Vec::with_capacity(matched_tabs.len());
+                    for (tab_id, path, generation) in matched_tabs {
+                        match std::fs::read_to_string(&path) {
+                            Ok(source) => read_updates.push((tab_id, generation, source)),
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(error) => {
+                                eprintln!(
+                                    "richmark: failed to read watched file {}: {error}",
+                                    path.display()
+                                );
+                            }
+                        }
+                    }
+                    read_updates
+                })
+                .await;
+
+            if updates.is_empty() {
+                continue;
+            }
+
+            if weak_app
+                .update(async_app, |app, context| {
+                    for (tab_id, generation, source) in updates {
+                        // A read started before a save may still contain the old disk contents.
+                        if !app
+                            .tabs
+                            .iter()
+                            .any(|tab| tab.id() == tab_id && tab.save_generation() == generation)
+                        {
+                            continue;
+                        }
+                        app.dispatch_command(
+                            AppCommand::ExternalFileChanged { tab_id, source },
+                            context,
+                        );
+                    }
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+}

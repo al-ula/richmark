@@ -1,12 +1,13 @@
 //! Flowchart.js fence projection and rendering.
 
+use crate::markdown_codec::MarkdownFenceCodec;
 use gpui_rich::model::{
-    block::{BlockId, BlockKind, BlockNode, BlockSpec},
+    block::{BlockKind, BlockNode, BlockSpec},
     extensions::mermaid::{
         BuiltInMermaidBackend, FlowchartSpec, MermaidBackend, MermaidData, MermaidRenderError,
         MermaidSvg, MermaidThemePalette,
     },
-    source::{MarkdownFenceCodec, SourceBlockInteraction},
+    source::SourceBlockInteraction,
     style::BlockStyle,
 };
 use std::{borrow::Cow, collections::HashMap, fmt::Write as _, sync::Arc};
@@ -18,10 +19,10 @@ pub(crate) fn fence_codec() -> MarkdownFenceCodec {
     MarkdownFenceCodec {
         language: FlowchartSpec::KIND.to_owned(),
         interaction: SourceBlockInteraction::Interactive,
-        parse: Arc::new(|source| {
+        parse: Arc::new(|block_id, source| {
             // Keep the card mounted while the user edits an incomplete diagram.
             Some(BlockNode::new(
-                BlockId(0),
+                block_id,
                 BlockKind::leaf::<FlowchartSpec>(MermaidData::new(source)),
                 BlockStyle::default().with_spacing(Some(6.0), Some(10.0)),
             ))

@@ -4,7 +4,7 @@
 //! [`crate::model`], [`crate::layout`], and (with the `gpui` feature) `crate::gpui`.
 
 pub use crate::model::block::{BlockId, BlockKind, BlockNode, Document};
-pub use crate::model::codec::{CodecRegistry, DocumentCodec, HtmlCodec, JsonCodec, MarkdownCodec};
+pub use crate::model::codec::{CodecRegistry, DocumentCodec, HtmlCodec, JsonCodec};
 pub use crate::model::command::{CommandOutcome, InteractionPolicy, RichCommand};
 pub use crate::model::inline::{InlineContent, InlineObject};
 pub use crate::model::query::ModelQuery;

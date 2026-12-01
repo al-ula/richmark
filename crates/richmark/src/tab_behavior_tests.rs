@@ -1,0 +1,212 @@
+use super::{
+    DocumentStats, ExternalChangeDecision, compute_document_stats, decide_external_change,
+    extract_outline_headings, next_active_index_after_close,
+};
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn slash_commands_commit_to_markdown_in_one_undo_step() {
+    use super::{
+        MarkdownSourcePresentation, RichDocumentView, SourceBuffer, configure_document_view,
+    };
+    use gpui_kit::{App, AppContext as _, WindowOptions};
+    use gpui_rich::gpui::view::{Enter, register_default_keybindings};
+    use gpui_rich::model::command::{CommandOutcome, RichCommand};
+
+    let (finished, result) = std::sync::mpsc::channel();
+    gpui_kit::platform::headless().run(move |application: &mut App| {
+            gpui_kit::init(application);
+            register_default_keybindings(application);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let (window, editor) = gpui_kit::open_window(
+                    WindowOptions::default(),
+                    application,
+                    |_, context| {
+                        context.new(|context| {
+                            let mut editor = RichDocumentView::new_source(
+                                SourceBuffer::new(String::new()),
+                                context,
+                            );
+                            editor.set_source_presentation(
+                                Some(Box::new(MarkdownSourcePresentation::default())),
+                                context,
+                            );
+                            configure_document_view(&mut editor, context);
+                            editor
+                        })
+                    },
+                )
+                .expect("open editor");
+                for (query, suffix, replacement) in [
+                    ("/h2", " café", "## "),
+                    ("/code", "", "```\r\n\r\n```"),
+                    ("/2x2", "tail", "|   |   |\r\n| --- | --- |\r\n|   |   |\r\n"),
+                    (
+                        "/mermaid",
+                        " suffix",
+                        "```mermaid\r\nflowchart LR\r\n    Start[Start] --> Done[Done]\r\n```\r\n",
+                    ),
+                    (
+                        "/flowchart",
+                        "",
+                        "```flowchart\r\nstart=>start: Start\r\nend=>end: Done\r\nstart->end\r\n```\r\n",
+                    ),
+                ] {
+                    let prefix = "Keep **this**.\r\n\r\n";
+                    let original = format!("{prefix}{query}{suffix}");
+                    let caret = prefix.len() + query.len();
+                    window
+                        .update(application, |_, window, application| {
+                            let focus = editor.read(application).focus_handle.clone();
+                            window.focus(&focus, application);
+                            editor.update(application, |editor, context| {
+                                editor.set_source_buffer(
+                                    SourceBuffer::new(original.clone()),
+                                    context,
+                                );
+                                editor.select_source(caret, caret, context);
+                                assert!(editor.trigger_completion(context));
+                            });
+                            window.draw(application).clear(application);
+                            focus.dispatch_action(&Enter, window, application);
+                        })
+                        .expect("accept completion");
+                    editor.update(application, |editor, context| {
+                        assert_eq!(
+                            editor.source_buffer().expect("source").text(),
+                            format!("{prefix}{replacement}{suffix}"),
+                        );
+                        if query == "/code" {
+                            let body_start = prefix.len() + "```\r\n".len();
+                            assert_eq!(editor.source_selection(), Some(body_start..body_start));
+                        }
+                        assert_eq!(
+                            editor.dispatch_command(RichCommand::Undo, context),
+                            CommandOutcome::Executed,
+                        );
+                        assert_eq!(editor.source_buffer().expect("source").text(), original);
+                        assert_eq!(editor.source_selection(), Some(caret..caret));
+                    });
+                }
+            }));
+            finished.send(result).expect("report headless test result");
+            application
+                .spawn(async move |application| {
+                    application.update(|application| application.quit());
+                })
+                .detach();
+        });
+    if let Err(failure) = result.recv().expect("headless test result") {
+        std::panic::resume_unwind(failure);
+    }
+}
+
+#[test]
+fn external_change_decision_handles_auto_reload_and_conflicts() {
+    // Clean tab auto-reloads on external modification, ignores unchanged disk snapshot.
+    assert_eq!(
+        decide_external_change("v1", "v1", "v1", None, None),
+        ExternalChangeDecision::NoOp
+    );
+    assert_eq!(
+        decide_external_change("v1", "v1", "v2", None, None),
+        ExternalChangeDecision::AutoReload
+    );
+
+    // Dirty tab shows conflict on diverging disk content, suppresses duplicates and dismissed content.
+    assert_eq!(
+        decide_external_change("v1", "local", "v2", None, None),
+        ExternalChangeDecision::ShowConflict
+    );
+    assert_eq!(
+        decide_external_change("v1", "local", "v2", Some("v2"), None),
+        ExternalChangeDecision::NoOp
+    );
+    assert_eq!(
+        decide_external_change("v1", "local", "v2", None, Some("v2")),
+        ExternalChangeDecision::NoOp
+    );
+    // Newer disk change after dismissal re-triggers the conflict ribbon.
+    assert_eq!(
+        decide_external_change("v1", "local", "v3", None, Some("v2")),
+        ExternalChangeDecision::ShowConflict
+    );
+    // Disk matching local edits clears dirty and conflict state.
+    assert_eq!(
+        decide_external_change("v1", "local", "local", Some("v2"), None),
+        ExternalChangeDecision::SyncClean
+    );
+    // Disk reverting to original saved snapshot clears pending conflict.
+    assert_eq!(
+        decide_external_change("v1", "local", "v1", Some("v2"), None),
+        ExternalChangeDecision::ClearConflict
+    );
+}
+
+#[test]
+fn outline_extracts_headings_and_skips_fenced_code() {
+    let source = "# Intro\nText\n```md\n# Not a heading\n```\n## Section Two ##\n### **Bold** `code` [link](https://example.com) snake_case C#";
+    let headings = extract_outline_headings(source);
+    assert_eq!(headings.len(), 3);
+    assert_eq!(headings[0].level, 1);
+    assert_eq!(headings[0].text.as_ref(), "Intro");
+    assert_eq!(headings[0].line_offset, 0);
+    assert_eq!(headings[0].content_offset, 2);
+    assert_eq!(
+        source.get(headings[0].content_offset..headings[0].content_offset + 5),
+        Some("Intro")
+    );
+    assert_eq!(headings[1].level, 2);
+    assert_eq!(headings[1].text.as_ref(), "Section Two");
+    assert_eq!(
+        source.get(headings[1].line_offset..headings[1].line_offset + 14),
+        Some("## Section Two")
+    );
+    assert_eq!(
+        source.get(headings[1].content_offset..headings[1].content_offset + 11),
+        Some("Section Two")
+    );
+    assert_eq!(headings[2].level, 3);
+    assert_eq!(headings[2].text.as_ref(), "Bold code link snake_case C#");
+    assert_eq!(
+        source.get(headings[2].content_offset..headings[2].content_offset + 8),
+        Some("**Bold**")
+    );
+}
+
+#[test]
+fn stats_handle_empty_and_multiline_utf8() {
+    assert_eq!(compute_document_stats("", 0), DocumentStats::default());
+
+    let source = "# Héllo\nworld 🌍!";
+    // Cursor right after "world " (byte offset past "# Héllo\nworld ").
+    let cursor = "# Héllo\nworld ".len();
+    assert_eq!(
+        compute_document_stats(source, cursor),
+        DocumentStats {
+            line: 2,
+            column: 7,
+            words: 4,
+            characters: 16,
+        }
+    );
+
+    // Out-of-bounds and mid-codepoint offsets clamp safely.
+    assert_eq!(compute_document_stats(source, 999).line, 2);
+    let mid_emoji = source.len() - 2;
+    assert_eq!(compute_document_stats(source, mid_emoji).line, 2);
+}
+
+#[test]
+fn active_tab_index_stays_valid_after_close() {
+    // Closing before active shifts left.
+    assert_eq!(next_active_index_after_close(3, 2, 0), 1);
+    // Closing active last tab clamps to new last tab.
+    assert_eq!(next_active_index_after_close(3, 2, 2), 1);
+    // Closing active middle tab keeps same slot (next neighbor).
+    assert_eq!(next_active_index_after_close(3, 1, 1), 1);
+    // Closing after active leaves active unchanged.
+    assert_eq!(next_active_index_after_close(3, 0, 2), 0);
+    // Closing final tab resets to 0.
+    assert_eq!(next_active_index_after_close(1, 0, 0), 0);
+}

@@ -20,3 +20,14 @@ web-sys = { version = "0.3", features = ["Document", "Element", "Window"] }
 async-channel = "2.5.0"
 notify = "8.2.2"
 tempfile = "3.27.0"
+
+[[example]]
+name = "docs_viewer"
+path = "examples/docs_viewer/main.rs"
+
+[[example]]
+name = "markdown_source"
+path = "examples/markdown_source.rs"
+
+[dev-dependencies]
+serde = "1.0.229"

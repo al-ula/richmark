@@ -346,6 +346,10 @@ pub struct UpdateInlineEquation {
 impl ExtensionCommand for UpdateInlineEquation {
     const ID: &'static str = "equation.update_inline";
     type Effect = Edit;
+
+    fn source_inline_target(&self) -> Option<(BlockId, InlineObjectId)> {
+        Some((self.block_id, self.object_id))
+    }
 }
 
 /// Read-only extension command switching ephemeral Rendered vs. Edit mode for one equation block.

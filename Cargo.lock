@@ -1373,6 +1373,7 @@ dependencies = [
  "gpui-rich",
  "js-sys",
  "log",
+ "richmark",
  "serde",
  "wasm-bindgen",
  "web-sys",

@@ -1,0 +1,296 @@
+use super::*;
+
+pub(super) fn paint_text_fragment(
+    fragment: &TextFragment<GpuiGlyphBackend>,
+    origin_x: f32,
+    line_baseline_y: f32,
+    theme: &RichTheme,
+    extra_decorations: &[InlineDecoration],
+    to_window: &impl Fn(f32, f32) -> Point<Pixels>,
+    window: &mut Window,
+) {
+    let baseline_y = line_baseline_y - fragment.baseline_shift_px;
+    let font_size = px(fragment.font_size_px);
+    let has_foreground_overrides = extra_decorations
+        .iter()
+        .any(|decoration| decoration.foreground.is_some());
+
+    for run in &fragment.runs {
+        let base_color = theme.resolve_text_color(run.color);
+        for glyph in &run.glyphs {
+            let color = if has_foreground_overrides {
+                foreground_override_for_byte(extra_decorations, glyph.byte_index)
+                    .map(|override_color| theme.resolve_text_color(override_color))
+                    .unwrap_or(base_color)
+            } else {
+                base_color
+            };
+            let glyph_origin = to_window(origin_x + fragment.x + glyph.x, baseline_y + glyph.y);
+            let paint_result = if glyph.is_emoji {
+                let target_px = (fragment.font_size_px * window.scale_factor() * 1.15)
+                    .round()
+                    .max(12.0) as u32;
+                if let Some(image) = crate::gpui::color_glyphs::rasterize_colrv1_glyph_id(
+                    glyph.glyph_id.0,
+                    target_px,
+                ) {
+                    let emoji_px = (fragment.font_size_px * 1.15).max(10.0);
+                    let top_offset = fragment.ascent.max(fragment.font_size_px * 0.85);
+                    let emoji_bounds = Bounds::new(
+                        point(glyph_origin.x, glyph_origin.y - px(top_offset)),
+                        size(px(emoji_px), px(emoji_px)),
+                    );
+                    window.paint_image(
+                        emoji_bounds,
+                        emoji_bounds,
+                        Corners::all(px(0.0)),
+                        image,
+                        0,
+                        false,
+                    )
+                } else {
+                    window.paint_emoji(glyph_origin, run.font, glyph.glyph_id, font_size)
+                }
+            } else {
+                window.paint_glyph(glyph_origin, run.font, glyph.glyph_id, font_size, color)
+            };
+            if let Err(error) = paint_result {
+                eprintln!("rich-gpui: failed to paint glyph: {error}");
+            }
+        }
+    }
+
+    let default_run_color = fragment
+        .runs
+        .first()
+        .map(|run| theme.resolve_text_color(run.color))
+        .unwrap_or(theme.canvas.text);
+    let thickness = px((fragment.font_size_px * 0.065).clamp(1.0, 2.5));
+
+    for decoration in &fragment.decorations {
+        let raw_a = fragment.x + fragment.local_x_for_byte(decoration.doc_range.start);
+        let raw_b = fragment.x + fragment.local_x_for_byte(decoration.doc_range.end);
+        let start_x = raw_a.min(raw_b);
+        let end_x = raw_a.max(raw_b);
+        let width = (end_x - start_x).max(0.0);
+        if width <= 0.0 {
+            continue;
+        }
+
+        if let Some(underline) = decoration.underline {
+            let (color, wavy) = match underline {
+                UnderlineKind::Solid => (default_run_color, false),
+                UnderlineKind::Wavy(wavy_color) => (theme.resolve_text_color(wavy_color), true),
+            };
+            let underline_y = baseline_y + (fragment.descent * 0.35).max(1.5);
+            window.paint_underline(
+                to_window(origin_x + start_x, underline_y),
+                px(width),
+                &UnderlineStyle {
+                    thickness,
+                    color: Some(color),
+                    wavy,
+                },
+            );
+        }
+
+        if decoration.strikethrough {
+            let strike_y = baseline_y - fragment.ascent * 0.34;
+            window.paint_strikethrough(
+                to_window(origin_x + start_x, strike_y),
+                px(width),
+                &StrikethroughStyle {
+                    thickness,
+                    color: Some(default_run_color),
+                },
+            );
+        }
+    }
+
+    // Ephemeral Layer 4 underlines and strikethroughs from DecorationProviders (e.g. spellcheck).
+    for decoration in extra_decorations {
+        if decoration.underline.is_none() && !decoration.strikethrough {
+            continue;
+        }
+        let range = decoration.range();
+        let overlap_start = range.start.max(fragment.doc_range.start);
+        let overlap_end = range.end.min(fragment.doc_range.end);
+        if overlap_start >= overlap_end {
+            continue;
+        }
+        let raw_a = fragment.x + fragment.local_x_for_byte(overlap_start);
+        let raw_b = fragment.x + fragment.local_x_for_byte(overlap_end);
+        let start_x = raw_a.min(raw_b);
+        let end_x = raw_a.max(raw_b);
+        let width = (end_x - start_x).max(0.0);
+        if width <= 0.0 {
+            continue;
+        }
+
+        if let Some(underline) = decoration.underline {
+            let (color, wavy) = match underline {
+                UnderlineKind::Solid => (
+                    decoration
+                        .foreground
+                        .map(|fg| theme.resolve_text_color(fg))
+                        .unwrap_or(default_run_color),
+                    false,
+                ),
+                UnderlineKind::Wavy(wavy_color) => (theme.resolve_text_color(wavy_color), true),
+            };
+            let underline_y = baseline_y + (fragment.descent * 0.35).max(1.5);
+            window.paint_underline(
+                to_window(origin_x + start_x, underline_y),
+                px(width),
+                &UnderlineStyle {
+                    thickness,
+                    color: Some(color),
+                    wavy,
+                },
+            );
+        }
+
+        if decoration.strikethrough {
+            let strike_y = baseline_y - fragment.ascent * 0.34;
+            window.paint_strikethrough(
+                to_window(origin_x + start_x, strike_y),
+                px(width),
+                &StrikethroughStyle {
+                    thickness,
+                    color: Some(default_run_color),
+                },
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_inline_box(
+    inline_box: &InlineBoxFragment,
+    canvas_rect: Rect,
+    zoom: f32,
+    theme: &RichTheme,
+    image_assets: &HashMap<ImageAssetId, LoadedAsset>,
+    to_window: &impl Fn(f32, f32) -> Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let top_left = to_window(canvas_rect.x, canvas_rect.y);
+    let bounds = Bounds::new(
+        top_left,
+        size(px(canvas_rect.width), px(canvas_rect.height)),
+    );
+
+    match &inline_box.object {
+        InlineObject::SmartChip {
+            kind,
+            label,
+            accent,
+        } => {
+            let chip_colors = theme.blocks.smart_chips.for_kind(*kind);
+            let resolved_border = accent.map(rgba_to_hsla).unwrap_or(chip_colors.border);
+            window.paint_quad(quad(
+                bounds,
+                Corners::all(px(canvas_rect.height * 0.5)),
+                chip_colors.background,
+                Edges::all(px(1.0)),
+                resolved_border,
+                BorderStyle::Solid,
+            ));
+            let text_origin = to_window(
+                canvas_rect.x + pt_to_px(8.0, zoom),
+                canvas_rect.y + pt_to_px(2.5, zoom),
+            );
+            paint_small_label(
+                label,
+                text_origin,
+                pt_to_px(10.0, zoom),
+                chip_colors.text,
+                &theme.ui.font_family,
+                window,
+                cx,
+            );
+        }
+        InlineObject::Image { asset_id, alt, .. } => {
+            let radius = Corners::all(px(pt_to_px(theme.blocks.image_radius, zoom)));
+            if let Some(LoadedAsset::Ready(render_image)) = image_assets.get(asset_id) {
+                if let Err(error) =
+                    window.paint_image(bounds, bounds, radius, Arc::clone(render_image), 0, false)
+                {
+                    eprintln!("rich-gpui: failed to paint inline image '{asset_id}': {error}");
+                }
+                return;
+            }
+
+            window.paint_quad(quad(
+                bounds,
+                radius,
+                theme.blocks.image_placeholder_background,
+                Edges::all(px(1.0)),
+                theme.blocks.image_placeholder_border,
+                BorderStyle::Solid,
+            ));
+            let caption = match image_assets.get(asset_id) {
+                Some(LoadedAsset::Loading) => "Loading image...",
+                Some(LoadedAsset::Failed(_)) if !alt.is_empty() => alt.as_str(),
+                Some(LoadedAsset::Failed(ImageAssetError::NotFound { .. })) => "Image not found",
+                Some(LoadedAsset::Failed(ImageAssetError::Decode { .. })) => {
+                    "Image could not decode"
+                }
+                Some(LoadedAsset::Failed(ImageAssetError::Provider { .. })) => {
+                    "Image failed to load"
+                }
+                _ if !alt.is_empty() => alt.as_str(),
+                _ => "Image",
+            };
+            let text_origin = to_window(
+                canvas_rect.x + pt_to_px(8.0, zoom),
+                canvas_rect.y + (canvas_rect.height * 0.5 - pt_to_px(6.0, zoom)).max(4.0),
+            );
+            paint_small_label(
+                caption,
+                text_origin,
+                pt_to_px(9.5, zoom),
+                theme.canvas.muted_text,
+                &theme.ui.font_family,
+                window,
+                cx,
+            );
+        }
+        InlineObject::FootnoteRef { index } => {
+            let label = format!("[{index}]");
+            paint_small_label(
+                &label,
+                top_left,
+                pt_to_px(8.5, zoom),
+                theme.canvas.link,
+                &theme.ui.font_family,
+                window,
+                cx,
+            );
+        }
+        InlineObject::Custom { kind, .. } => {
+            window.paint_quad(quad(
+                bounds,
+                Corners::all(px(pt_to_px(theme.ui.control_radius, zoom))),
+                theme.ui.card_background,
+                Edges::all(px(1.0)),
+                theme.ui.card_border,
+                BorderStyle::Solid,
+            ));
+            let text_origin = to_window(
+                canvas_rect.x + pt_to_px(6.0, zoom),
+                canvas_rect.y + pt_to_px(2.5, zoom),
+            );
+            paint_small_label(
+                kind,
+                text_origin,
+                pt_to_px(9.5, zoom),
+                theme.canvas.muted_text,
+                &theme.ui.font_family,
+                window,
+                cx,
+            );
+        }
+    }
+}
