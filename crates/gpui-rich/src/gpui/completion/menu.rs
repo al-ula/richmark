@@ -202,21 +202,41 @@ fn build_default_completion_menu(
             let label =
                 build_highlighted_label(&entry.item.label, &entry.item.match_indices, theme);
 
+            let label_with_hint: AnyElement = if let Some(command_hint) = &entry.item.command_hint {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(pad_sm))
+                    .min_w_0()
+                    .child(label)
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .text_size(px((text_xs - 0.5).max(9.5)))
+                            .text_color(theme.canvas.muted_text)
+                            .child(command_hint.clone()),
+                    )
+                    .into_any_element()
+            } else {
+                label
+            };
+
             let left_content: AnyElement = if let Some(icon) = &entry.item.icon {
                 div()
                     .flex()
                     .items_center()
                     .gap(px(pad_sm))
+                    .min_w_0()
                     .child(crate::gpui::color_glyphs::render_emoji_element(
                         icon.as_ref(),
                         16.0,
                         &theme.ui.font_family,
                         window,
                     ))
-                    .child(label)
+                    .child(label_with_hint)
                     .into_any_element()
             } else {
-                label
+                label_with_hint
             };
 
             let mut row = gpui_kit::base::Button::new(("rich-completion-row", absolute_index))
@@ -283,8 +303,24 @@ fn build_default_completion_menu(
         .border_color(theme.ui.popover_border)
         .shadow(shadow.clone())
         .flex()
-        .flex_col()
-        .child(list_items);
+        .flex_col();
+
+    if session.header_title.starts_with('/') {
+        list = list.child(
+            div()
+                .px(px(pad_sm))
+                .pb(px((pad_xs * 1.25).max(4.0)))
+                .mb(px((pad_xs * 0.75).max(2.0)))
+                .border_b_1()
+                .border_color(theme.ui.popover_border)
+                .text_size(px(text_xs))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.canvas.muted_text)
+                .child(session.header_title.clone()),
+        );
+    }
+
+    list = list.child(list_items);
 
     if session.merged_items.len() > session.visible_rows {
         list = list.child(

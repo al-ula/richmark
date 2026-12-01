@@ -88,89 +88,107 @@ impl InputRule for EquationInputRule {
     }
 }
 
-pub(super) struct EquationSlashCompletionProvider {
-    pub(super) triggers: [CompletionTrigger; 1],
-}
+pub(super) fn equation_slash_command() -> SlashCommandSpec {
+    const DEFAULT_DISPLAY: &str = r"\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}";
+    const DEFAULT_INLINE: &str = r"E = mc^2";
 
-impl EquationSlashCompletionProvider {
-    pub(super) fn new() -> Self {
-        Self {
-            triggers: [CompletionTrigger::prefix("/")],
-        }
-    }
-}
-
-impl CompletionProvider for EquationSlashCompletionProvider {
-    fn id(&self) -> &'static str {
-        "gpui_rich.equation.slash"
-    }
-
-    fn triggers(&self) -> &[CompletionTrigger] {
-        &self.triggers
-    }
-
-    fn block_scope(&self) -> CompletionBlockScope {
-        CompletionBlockScope::ProseOnly
-    }
-
-    fn header_title(&self) -> Option<&str> {
-        Some("Slash Commands")
-    }
-
-    fn query(
-        &self,
-        context: &CompletionQueryContext<'_>,
-        _view: WeakEntity<RichDocumentView>,
-        _cx: &mut App,
-    ) -> CompletionQueryResult {
-        const DEFAULT_DISPLAY: &str = r"\int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}";
-        const DEFAULT_INLINE: &str = r"E = mc^2";
-        let mut items = Vec::new();
-
-        let display = CompletionItem::new(
-            "equation-block",
-            "Equation Block",
-            CompletionAccept::command(RichCommand::extension(InsertEquationBlock::new(
-                DEFAULT_DISPLAY,
-            ))),
+    SlashCommandSpec::with_handler(
+        "math",
+        "Equation",
+        "Insert a LaTeX display or inline equation",
+        Rc::new(|invocation| {
+            let source = invocation.raw_tail.trim();
+            let formula = if source.is_empty() {
+                DEFAULT_DISPLAY
+            } else {
+                source
+            };
+            Some(CompletionAccept::command(RichCommand::extension(
+                InsertEquationBlock::new(formula),
+            )))
+        }),
+    )
+    .with_aliases(["equation", "latex", "tex"])
+    .with_keywords([
+        "math", "equation", "latex", "tex", "formula", "display", "inline",
+    ])
+    .with_badge("math")
+    .with_category("Math")
+    .with_placement(SlashPlacement::BlockInsert)
+    .with_args(vec![
+        SlashArgSpec::optional_rest("latex").with_description("Optional LaTeX expression"),
+    ])
+    .with_detail(
+        CompletionDetail::new(
+            "LaTeX Equation",
+            "Inserts a LaTeX equation. Use /math <latex> for a display block or /math inline <latex> for inline math.",
         )
-        .with_subtitle("Insert a centered LaTeX display equation")
+        .with_preview(DEFAULT_DISPLAY),
+    )
+    .with_subcommands(vec![
+        SlashSubcommandSpec::with_handler(
+            "block",
+            "Equation Block",
+            "Insert a centered LaTeX display equation",
+            Rc::new(|invocation| {
+                let source = invocation.raw_tail.trim();
+                let formula = if source.is_empty() {
+                    DEFAULT_DISPLAY
+                } else {
+                    source
+                };
+                Some(CompletionAccept::command(RichCommand::extension(
+                    InsertEquationBlock::new(formula),
+                )))
+            }),
+        )
+        .with_aliases(["display", "eq"])
+        .with_keywords(["display", "block", "math", "latex", "equation"])
         .with_badge("math")
-        .with_category("Math")
-        .with_keywords(["math", "latex"])
+        .with_placement(SlashPlacement::BlockInsert)
+        .with_args(vec![
+            SlashArgSpec::optional_rest("latex").with_description("Display LaTeX expression"),
+        ])
+        .promoted(true)
         .with_detail(
             CompletionDetail::new(
                 "Display Equation",
                 "Inserts a centered LaTeX display block rendered with RaTeX.",
             )
             .with_preview(DEFAULT_DISPLAY),
-        );
-        let inline = CompletionItem::new(
-            "inline-equation",
+        ),
+        SlashSubcommandSpec::with_handler(
+            "inline",
             "Inline Equation",
-            CompletionAccept::command(RichCommand::extension(InsertInlineEquation::new(
-                DEFAULT_INLINE,
-            ))),
+            "Insert an inline LaTeX formula aligned to prose",
+            Rc::new(|invocation| {
+                let source = invocation.raw_tail.trim();
+                let formula = if source.is_empty() {
+                    DEFAULT_INLINE
+                } else {
+                    source
+                };
+                Some(CompletionAccept::command(RichCommand::extension(
+                    InsertInlineEquation::new(formula),
+                )))
+            }),
         )
-        .with_subtitle("Insert an inline LaTeX formula aligned to prose")
+        .with_aliases(["inline-math", "formula"])
+        .with_keywords(["inline", "inline math", "formula", "math", "latex"])
         .with_badge("inline")
-        .with_category("Math")
-        .with_keywords(["inline math", "formula"])
+        .with_placement(SlashPlacement::Inline)
+        .with_args(vec![
+            SlashArgSpec::optional_rest("latex").with_description("Inline LaTeX expression"),
+        ])
+        .promoted(true)
         .with_detail(
             CompletionDetail::new(
                 "Inline Equation",
                 "Inserts a baseline-aligned inline LaTeX formula. Click it to edit.",
             )
             .with_preview(DEFAULT_INLINE),
-        );
-        for item in [display, inline] {
-            if let Some((score, indices)) = fuzzy_match_completion_item(context.query, &item) {
-                items.push(item.with_match(score, indices));
-            }
-        }
-
-        CompletionQueryResult::Ready(items)
-    }
+        ),
+    ])
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

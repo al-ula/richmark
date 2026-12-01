@@ -54,7 +54,7 @@ impl Default for CompletionMenuConfig {
     fn default() -> Self {
         Self {
             visible_rows: DEFAULT_VISIBLE_ROWS,
-            width: 296.0,
+            width: 340.0,
         }
     }
 }
@@ -210,6 +210,9 @@ impl CompletionDetail {
 pub enum CompletionAccept {
     /// Replaces the active trigger+query range with plain text.
     ReplaceText(String),
+    /// Replaces the active trigger+query range with plain text and immediately re-evaluates
+    /// completions so multi-stage flows (such as `/mermaid ` subcommand entry) stay open.
+    CompleteInput(String),
     /// Replaces the active trigger+query range with an atomic inline object (such as a `SmartChip`).
     ReplaceWithInlineObject(InlineObject),
     /// Runs a built-in or typed [`crate::model::command::ExtensionCommand`], optionally deleting the
@@ -226,6 +229,12 @@ impl CompletionAccept {
     /// Creates a plain-text replacement accept action.
     pub fn replace_text(text: impl Into<String>) -> Self {
         Self::ReplaceText(text.into())
+    }
+
+    /// Creates a replacement action that keeps the completion session open (for example completing
+    /// `/mer` into `/mermaid ` to enter subcommand/argument mode).
+    pub fn complete_input(text: impl Into<String>) -> Self {
+        Self::CompleteInput(text.into())
     }
 
     /// Creates an inline-object replacement accept action.
@@ -252,7 +261,9 @@ impl CompletionAccept {
     /// Returns true when accepting this item mutates the document.
     pub fn requires_editing(&self) -> bool {
         match self {
-            Self::ReplaceText(_) | Self::ReplaceWithInlineObject(_) => true,
+            Self::ReplaceText(_) | Self::CompleteInput(_) | Self::ReplaceWithInlineObject(_) => {
+                true
+            }
             Self::RunCommand {
                 command,
                 delete_trigger,
@@ -269,6 +280,8 @@ pub struct CompletionItem {
     /// Additional searchable aliases matched alongside `label`.
     pub keywords: Vec<String>,
     pub subtitle: Option<String>,
+    /// Optional canonical command or syntax hint (for example `"/mermaid flowchart"`).
+    pub command_hint: Option<String>,
     pub badge: Option<String>,
     pub category: Option<String>,
     /// Optional leading emoji or glyph icon rendered beside the item label.
@@ -282,6 +295,9 @@ pub struct CompletionItem {
     /// Opt-in inline ghost-text suffix rendered at the caret while this item is highlighted.
     pub inline_preview: Option<String>,
     pub accept: CompletionAccept,
+    /// Optional alternate action executed when accepted specifically with `Tab`
+    /// (for example completing `/mermaid ` into subcommand mode while `Enter` executes directly).
+    pub tab_accept: Option<CompletionAccept>,
 }
 
 impl CompletionItem {
@@ -296,6 +312,7 @@ impl CompletionItem {
             label: label.into(),
             keywords: Vec::new(),
             subtitle: None,
+            command_hint: None,
             badge: None,
             category: None,
             icon: None,
@@ -304,12 +321,19 @@ impl CompletionItem {
             detail: None,
             inline_preview: None,
             accept,
+            tab_accept: None,
         }
     }
 
     /// Sets the secondary inline subtitle shown below the item label.
     pub fn with_subtitle(mut self, subtitle: impl Into<String>) -> Self {
         self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    /// Sets the canonical command or argument syntax hint displayed beside the item.
+    pub fn with_command_hint(mut self, command_hint: impl Into<String>) -> Self {
+        self.command_hint = Some(command_hint.into());
         self
     }
 
@@ -357,6 +381,12 @@ impl CompletionItem {
     /// Sets the opt-in inline ghost-text suffix painted at the caret when highlighted.
     pub fn with_inline_preview(mut self, suffix: impl Into<String>) -> Self {
         self.inline_preview = Some(suffix.into());
+        self
+    }
+
+    /// Sets an alternate accept action used when the user presses `Tab`.
+    pub fn with_tab_accept(mut self, tab_accept: CompletionAccept) -> Self {
+        self.tab_accept = Some(tab_accept);
         self
     }
 }
@@ -424,6 +454,20 @@ impl<'doc> CompletionQueryContext<'doc> {
     /// Borrows the active [`DocumentSelection`], if any.
     pub const fn selection(&self) -> Option<&'doc DocumentSelection> {
         self.selection
+    }
+
+    /// Returns `true` when non-whitespace prose precedes the trigger on the same line.
+    pub fn is_inline_trigger(&self) -> bool {
+        let Some(inline) = self.block_kind.inline_content() else {
+            return false;
+        };
+        let Some(before_trigger) = inline.text.get(..self.trigger_start) else {
+            return false;
+        };
+        let line_start = before_trigger.rfind('\n').map_or(0, |index| index + 1);
+        before_trigger
+            .get(line_start..)
+            .is_some_and(|prefix| prefix.chars().any(|character| !character.is_whitespace()))
     }
 }
 
@@ -495,6 +539,11 @@ pub trait CompletionProvider: 'static {
     /// Optional header title displayed at the top of the completion menu.
     fn header_title(&self) -> Option<&str> {
         None
+    }
+
+    /// Optional query-dependent header title (for example subcommand breadcrumbs).
+    fn header_title_for(&self, _context: &CompletionQueryContext<'_>) -> Option<String> {
+        self.header_title().map(str::to_owned)
     }
 
     /// Evaluates completion items synchronously, optionally spawning an async task targeting

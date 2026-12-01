@@ -6,15 +6,13 @@
 mod editor;
 
 use self::editor::{MermaidLabelEditor, MermaidSourceEditor};
-use crate::gpui::completion::{
-    CompletionAccept, CompletionBlockScope, CompletionDetail, CompletionItem, CompletionProvider,
-    CompletionQueryContext, CompletionQueryResult, CompletionTrigger, fuzzy_match_label,
-};
+use crate::gpui::completion::CompletionDetail;
 use crate::gpui::extension::{
     BlockRenderContext, BlockRenderer, CustomRenderOutput, EditCommandContext, ExtensionPlugin,
     ExtensionRegistrationError, ReadCommandOutcome,
 };
 use crate::gpui::shaper::hsla_to_rgba;
+use crate::gpui::slash::{SlashCommandSpec, SlashPlacement, SlashSubcommandSpec};
 use crate::gpui::theme::RichTheme;
 use crate::gpui::view::RichDocumentView;
 use crate::layout::geometry::{Size, pt_to_px};
@@ -340,7 +338,7 @@ impl ExtensionPlugin for MermaidExtension {
         })?;
 
         if register_slash {
-            view.register_completion_provider(MermaidSlashCompletionProvider::new())?;
+            view.register_slash_command(mermaid_slash_command())?;
         }
 
         Ok(())
@@ -393,66 +391,127 @@ fn insert_diagram(kind: BlockKind, context: &mut EditCommandContext<'_>) -> Tran
     Transaction::new(vec![Step::InsertBlock { index, block }])
 }
 
-struct MermaidSlashCompletionProvider {
-    triggers: [CompletionTrigger; 1],
+fn mermaid_template_subcommand(
+    name: &'static str,
+    aliases: &[&'static str],
+    label: &'static str,
+    description: &'static str,
+    keywords: &[&'static str],
+    template: &'static str,
+) -> SlashSubcommandSpec {
+    SlashSubcommandSpec::command(
+        name,
+        label,
+        description,
+        crate::model::command::RichCommand::extension(InsertMermaidDiagram::new(template)),
+    )
+    .with_aliases(aliases.iter().copied())
+    .with_keywords(keywords.iter().copied())
+    .with_badge("mermaid")
+    .promoted(true)
+    .with_detail(CompletionDetail::new(label, description).with_preview(template))
 }
 
-impl MermaidSlashCompletionProvider {
-    fn new() -> Self {
-        Self {
-            triggers: [CompletionTrigger::prefix("/")],
-        }
-    }
-}
+fn mermaid_slash_command() -> SlashCommandSpec {
+    const FLOWCHART: &str = "flowchart LR\n    Start[Start] --> Done[Done]";
+    const SEQUENCE: &str =
+        "sequenceDiagram\n    Alice->>Bob: Hello Bob\n    Bob-->>Alice: Hi Alice";
+    const STATE: &str =
+        "stateDiagram-v2\n    [*] --> Idle\n    Idle --> Active: start\n    Active --> [*]";
+    const CLASS: &str =
+        "classDiagram\n    class Document {\n        +String title\n        +render()\n    }";
+    const ER: &str = "erDiagram\n    USER ||--o{ DOCUMENT : owns";
+    const GANTT: &str = "gantt\n    title Project Plan\n    section Build\n    Design :a1, 2026-01-01, 5d\n    Implement :after a1, 10d";
+    const PIE: &str =
+        "pie title Distribution\n    \"Core\" : 60\n    \"Extensions\" : 25\n    \"Docs\" : 15";
 
-impl CompletionProvider for MermaidSlashCompletionProvider {
-    fn id(&self) -> &'static str {
-        "gpui_rich.mermaid.slash"
-    }
-
-    fn triggers(&self) -> &[CompletionTrigger] {
-        &self.triggers
-    }
-
-    fn block_scope(&self) -> CompletionBlockScope {
-        CompletionBlockScope::ProseOnly
-    }
-
-    fn header_title(&self) -> Option<&str> {
-        Some("Slash Commands")
-    }
-
-    fn query(
-        &self,
-        context: &CompletionQueryContext<'_>,
-        _view: WeakEntity<RichDocumentView>,
-        _cx: &mut App,
-    ) -> CompletionQueryResult {
-        const DEFAULT_DIAGRAM: &str = "flowchart LR\n    Start[Start] --> Done[Done]";
-        let label = "Mermaid Diagram";
-        let Some((score, indices)) = fuzzy_match_label(context.query, label) else {
-            return CompletionQueryResult::Ready(Vec::new());
-        };
-        let item = CompletionItem::new(
-            "mermaid-diagram",
-            label,
-            CompletionAccept::command(crate::model::command::RichCommand::extension(
-                InsertMermaidDiagram::new(DEFAULT_DIAGRAM),
-            )),
+    SlashCommandSpec::command(
+        "mermaid",
+        "Mermaid Diagram",
+        "Insert an interactive Mermaid diagram",
+        crate::model::command::RichCommand::extension(InsertMermaidDiagram::new(FLOWCHART)),
+    )
+    .with_aliases(["mmd"])
+    .with_keywords([
+        "diagram",
+        "flowchart",
+        "sequence",
+        "state",
+        "class",
+        "gantt",
+        "er",
+        "pie",
+        "chart",
+        "graph",
+    ])
+    .with_badge("diagram")
+    .with_category("Media")
+    .with_placement(SlashPlacement::BlockInsert)
+    .with_detail(
+        CompletionDetail::new(
+            "Mermaid Diagram",
+            "Inserts a live-editable Mermaid diagram. Press Tab to choose a diagram type.",
         )
-        .with_subtitle("Insert an interactive Mermaid diagram")
-        .with_badge("diagram")
-        .with_category("Media")
-        .with_match(score, indices)
-        .with_detail(
-            CompletionDetail::new(
-                "Mermaid Diagram",
-                "Inserts a live-editable diagram block supporting flowchart, sequence, and state syntax.",
-            )
-            .with_preview(DEFAULT_DIAGRAM),
-        );
-        CompletionQueryResult::Ready(vec![item])
-    }
+        .with_preview(FLOWCHART),
+    )
+    .with_subcommands(vec![
+        mermaid_template_subcommand(
+            "flowchart",
+            &["flow"],
+            "Mermaid: Flowchart",
+            "Directed node-and-edge flowchart diagram",
+            &["flowchart", "flow", "diagram", "graph", "chart"],
+            FLOWCHART,
+        ),
+        mermaid_template_subcommand(
+            "sequence",
+            &["seq"],
+            "Mermaid: Sequence",
+            "Participant message sequence diagram",
+            &["sequence", "uml", "actors", "interaction"],
+            SEQUENCE,
+        ),
+        mermaid_template_subcommand(
+            "state",
+            &["fsm"],
+            "Mermaid: State",
+            "State machine transition diagram",
+            &["state", "machine", "fsm"],
+            STATE,
+        ),
+        mermaid_template_subcommand(
+            "class",
+            &[],
+            "Mermaid: Class",
+            "UML class structure diagram",
+            &["class", "uml", "oop"],
+            CLASS,
+        ),
+        mermaid_template_subcommand(
+            "er",
+            &["erd"],
+            "Mermaid: Entity Relationship",
+            "Database entity-relationship diagram",
+            &["er", "erd", "entity", "database", "schema"],
+            ER,
+        ),
+        mermaid_template_subcommand(
+            "gantt",
+            &[],
+            "Mermaid: Gantt",
+            "Timeline and schedule chart",
+            &["gantt", "timeline", "schedule", "roadmap"],
+            GANTT,
+        ),
+        mermaid_template_subcommand(
+            "pie",
+            &[],
+            "Mermaid: Pie Chart",
+            "Proportional pie chart",
+            &["pie", "chart", "percentage"],
+            PIE,
+        ),
+    ])
 }
 
 impl RichDocumentView {

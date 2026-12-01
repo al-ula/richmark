@@ -2,7 +2,7 @@
 
 use crate::flowchart::FlowchartBackend;
 use crate::markdown_source::MarkdownSourcePresentation;
-use crate::slash_commands::SlashCommandProvider;
+use crate::slash_commands::RichmarkSlashExtension;
 use crate::table_picker::TablePickerExtension;
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Subscription};
 use gpui_rich::gpui::{
@@ -536,7 +536,7 @@ pub(crate) fn configure_document_view(
     if let Err(error) = view.install_extension(TablePickerExtension::new(), view_context) {
         log_registration_error("table picker extension", &error);
     }
-    if let Err(error) = view.register_completion_provider(SlashCommandProvider::new()) {
-        log_registration_error("slash command provider", &error);
+    if let Err(error) = view.install_extension(RichmarkSlashExtension::new(), view_context) {
+        log_registration_error("slash command extension", &error);
     }
 }

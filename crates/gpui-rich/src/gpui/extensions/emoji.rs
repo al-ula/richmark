@@ -328,7 +328,7 @@ impl ExtensionPlugin for EmojiExtension {
         .detach();
 
         if self.config.register_slash_completion {
-            view.register_completion_provider(EmojiSlashCompletionProvider::new())?;
+            view.register_slash_command(emoji_slash_command())?;
         }
         if self.config.register_colon_completion {
             view.register_completion_provider(EmojiColonCompletionProvider::new(Rc::clone(
@@ -365,7 +365,7 @@ use picker::{
 };
 
 mod suggestions;
-use suggestions::{EmojiColonCompletionProvider, EmojiSlashCompletionProvider};
+use suggestions::{EmojiColonCompletionProvider, emoji_slash_command};
 
 mod catalog;
 pub use catalog::default_emoji_catalog;

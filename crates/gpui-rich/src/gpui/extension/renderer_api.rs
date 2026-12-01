@@ -331,6 +331,7 @@ pub enum ExtensionNamespace {
     Command,
     Query,
     Completion,
+    SlashCommand,
 }
 
 impl fmt::Display for ExtensionNamespace {
@@ -341,6 +342,7 @@ impl fmt::Display for ExtensionNamespace {
             Self::Command => formatter.write_str("command"),
             Self::Query => formatter.write_str("query"),
             Self::Completion => formatter.write_str("completion"),
+            Self::SlashCommand => formatter.write_str("slash_command"),
         }
     }
 }

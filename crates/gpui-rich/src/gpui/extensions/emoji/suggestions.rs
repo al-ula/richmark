@@ -1,67 +1,26 @@
 use super::*;
+use crate::gpui::slash::{SlashCommandSpec, SlashPlacement};
 
-pub(super) struct EmojiSlashCompletionProvider {
-    pub(super) triggers: [CompletionTrigger; 1],
-}
-
-impl EmojiSlashCompletionProvider {
-    pub(super) fn new() -> Self {
-        Self {
-            triggers: [CompletionTrigger::prefix("/")],
-        }
-    }
-}
-
-impl CompletionProvider for EmojiSlashCompletionProvider {
-    fn id(&self) -> &'static str {
-        "gpui_rich.emoji.slash"
-    }
-
-    fn triggers(&self) -> &[CompletionTrigger] {
-        &self.triggers
-    }
-
-    fn block_scope(&self) -> CompletionBlockScope {
-        CompletionBlockScope::ProseOnly
-    }
-
-    fn header_title(&self) -> Option<&str> {
-        Some("Slash Commands")
-    }
-
-    fn query(
-        &self,
-        context: &CompletionQueryContext<'_>,
-        _view: WeakEntity<RichDocumentView>,
-        _cx: &mut App,
-    ) -> CompletionQueryResult {
-        let label = "Emoji Picker";
-        let matched = fuzzy_match_label(context.query, label).or_else(|| {
-            fuzzy_match_label(context.query, "smiley").map(|(score, _)| (score - 8, Vec::new()))
-        });
-        let Some((score, indices)) = matched else {
-            return CompletionQueryResult::Ready(Vec::new());
-        };
-        let item = CompletionItem::new(
-            "emoji-picker",
-            label,
-            CompletionAccept::command(RichCommand::extension(OpenEmojiPicker)),
+pub(super) fn emoji_slash_command() -> SlashCommandSpec {
+    SlashCommandSpec::command(
+        "emoji",
+        "Emoji Picker",
+        "Browse and insert any Unicode UTF-8 emoji",
+        RichCommand::extension(OpenEmojiPicker),
+    )
+    .with_aliases(["smiley"])
+    .with_keywords(["smiley", "emoticon", "icon", "unicode", "reaction"])
+    .with_icon("😀")
+    .with_badge("emoji")
+    .with_category("Insert")
+    .with_placement(SlashPlacement::Inline)
+    .with_detail(
+        CompletionDetail::new(
+            "Emoji Picker",
+            "Opens a categorized Unicode emoji grid at the caret. You can also type :emojiname directly.",
         )
-        .with_icon("😀")
-        .with_keywords(["smiley"])
-        .with_subtitle("Browse and insert any Unicode UTF-8 emoji")
-        .with_badge("emoji")
-        .with_category("Insert")
-        .with_match(score, indices)
-        .with_detail(
-            CompletionDetail::new(
-                "Emoji Picker",
-                "Opens a categorized Unicode emoji grid at the caret. You can also type :emojiname directly.",
-            )
-            .with_preview("1,800+ Unicode emojis · ↑↓←→ navigate · Tab insert"),
-        );
-        CompletionQueryResult::Ready(vec![item])
-    }
+        .with_preview("1,800+ Unicode emojis · ↑↓←→ navigate · Tab insert"),
+    )
 }
 
 pub(super) struct EmojiColonCompletionProvider {

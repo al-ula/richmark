@@ -168,7 +168,7 @@ pub(crate) fn match_prefix_trigger(
         let query_start = absolute_trigger_start + prefix.len();
         let query = text.get(query_start..caret_offset)?;
         let spaces_valid = if allow_spaces {
-            !query.contains('\n') && !query.contains("  ") && query.chars().count() <= 48
+            !query.contains('\n') && !query.contains("  ") && query.chars().count() <= 256
         } else {
             !query.chars().any(char::is_whitespace)
         };
@@ -424,6 +424,7 @@ impl ActiveCompletionSession {
 #[derive(Default)]
 pub(crate) struct CompletionManager {
     pub providers: Vec<RegisteredCompletionProvider>,
+    pub slash_registry: Rc<std::cell::RefCell<crate::gpui::slash::SlashRegistryState>>,
     pub active_session: Option<ActiveCompletionSession>,
     pub custom_renderer: Option<CompletionMenuRenderer>,
     pub menu_config: CompletionMenuConfig,

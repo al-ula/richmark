@@ -75,7 +75,11 @@ impl RichDocumentView {
                 let has_items = !session.merged_items.is_empty();
                 let selected_index = session.selected_index;
                 if should_accept && has_items {
-                    self.accept_completion_at(selected_index, cx);
+                    self.accept_completion_at_with_key(
+                        selected_index,
+                        action == OverlayKeyAction::Tab,
+                        cx,
+                    );
                     OverlayKeyResult::Handled
                 } else if action == OverlayKeyAction::Enter {
                     self.dismiss_completion(cx);
@@ -88,6 +92,15 @@ impl RichDocumentView {
     }
 
     pub(crate) fn accept_completion_at(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        self.accept_completion_at_with_key(index, false, cx)
+    }
+
+    pub(crate) fn accept_completion_at_with_key(
+        &mut self,
+        index: usize,
+        via_tab: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(session) = self.completion.active_session.take() else {
             return false;
         };
@@ -124,17 +137,30 @@ impl RichDocumentView {
             .map(|(start, end)| start..end);
         self.completion.suppress_retrigger = true;
 
-        let accepted_outcome = match resolved.item.accept.clone() {
-            CompletionAccept::ReplaceText(text) => match range {
-                Some(range) => self.dispatch_command(
-                    RichCommand::ReplaceText {
-                        range: Box::new(range),
-                        text,
-                    },
-                    cx,
-                ),
-                None => CommandOutcome::NoOp,
-            },
+        let chosen_accept = if via_tab {
+            resolved
+                .item
+                .tab_accept
+                .clone()
+                .unwrap_or_else(|| resolved.item.accept.clone())
+        } else {
+            resolved.item.accept.clone()
+        };
+        let keep_open = matches!(chosen_accept, CompletionAccept::CompleteInput(_));
+
+        let accepted_outcome = match chosen_accept {
+            CompletionAccept::ReplaceText(text) | CompletionAccept::CompleteInput(text) => {
+                match range {
+                    Some(range) => self.dispatch_command(
+                        RichCommand::ReplaceText {
+                            range: Box::new(range),
+                            text,
+                        },
+                        cx,
+                    ),
+                    None => CommandOutcome::NoOp,
+                }
+            }
             CompletionAccept::ReplaceWithInlineObject(object) => match range {
                 Some(range) => self.dispatch_command(
                     RichCommand::ReplaceWithInlineObject {
@@ -156,10 +182,13 @@ impl RichDocumentView {
         };
 
         self.completion.suppress_retrigger = false;
+        if keep_open && accepted_outcome == CommandOutcome::Executed {
+            self.evaluate_completions(false, cx);
+        }
         cx.notify();
 
         if accepted_outcome == CommandOutcome::Executed {
-            if let Some(provider) = provider_ref {
+            if !keep_open && let Some(provider) = provider_ref {
                 provider.on_accept(&CompletionAcceptContext {
                     session_id: session.session_id,
                     block_id,
@@ -431,10 +460,10 @@ impl RichDocumentView {
             };
             let priority = registered.provider.priority();
             if priority >= header_priority
-                && let Some(title) = registered.provider.header_title()
+                && let Some(title) = registered.provider.header_title_for(&context)
             {
                 header_priority = priority;
-                header_title = Some(title.to_owned());
+                header_title = Some(title);
             }
             if priority >= accept_priority {
                 accept_priority = priority;

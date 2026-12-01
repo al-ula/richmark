@@ -24,8 +24,9 @@
 //!     images and resize handles, footnote refs, hosted custom renderers, and optional debug
 //!     overlays.
 //!   - Layer 5: Active caret, ghost text, collaborator carets, reorder/drop guides, and scrollbars.
-//!   - Deferred draw pass: Layer A anchored overlays ([`overlay`]) and Layer B completion menus
-//!     ([`completion`]) painted outside the document clip mask.
+//!   - Deferred draw pass: Layer A anchored overlays ([`overlay`]), Layer B completion menus
+//!     ([`completion`]), and the unified slash command registry ([`slash`]) painted outside the
+//!     document clip mask.
 //! * **Shaping and Assets ([`shaper`], [`asset`])**: [`shaper::GpuiShaper`] wraps GPUI's
 //!   `WindowTextSystem` with cached font resolution and inline object measurement.
 //!   [`asset::AssetProvider`] (`MemoryAssetProvider`, `FileAssetProvider`) resolves linked images
@@ -54,5 +55,6 @@ pub mod extension;
 pub mod extensions;
 pub mod overlay;
 pub mod shaper;
+pub mod slash;
 pub mod theme;
 pub mod view;

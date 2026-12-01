@@ -6,10 +6,7 @@
 mod editor;
 
 use self::editor::{EquationBlockSourceEditor, InlineEquationPopoverEditor};
-use crate::gpui::completion::{
-    CompletionAccept, CompletionBlockScope, CompletionDetail, CompletionItem, CompletionProvider,
-    CompletionQueryContext, CompletionQueryResult, CompletionTrigger, fuzzy_match_completion_item,
-};
+use crate::gpui::completion::{CompletionAccept, CompletionDetail};
 use crate::gpui::extension::{
     BlockRenderContext, BlockRenderer, CustomRenderOutput, ExtensionPlugin,
     ExtensionRegistrationError, InlineMeasureContext, InlineRenderContext, InlineRenderer,
@@ -19,6 +16,7 @@ use crate::gpui::overlay::{
     OverlayAnchor, OverlayDismissPolicy, OverlayId, OverlayPlacement, OverlaySpec, OverlayZLayer,
 };
 use crate::gpui::shaper::hsla_to_rgba;
+use crate::gpui::slash::{SlashArgSpec, SlashCommandSpec, SlashPlacement, SlashSubcommandSpec};
 use crate::gpui::theme::RichTheme;
 use crate::gpui::view::{
     InputRule, InputRuleContext, InputRuleFeature, InputRuleMatch, RichDocumentEvent,
@@ -489,7 +487,7 @@ impl ExtensionPlugin for EquationExtension {
         view.register_input_rule(EquationInputRule::Inline);
 
         if register_slash {
-            view.register_completion_provider(EquationSlashCompletionProvider::new())?;
+            view.register_slash_command(equation_slash_command())?;
         }
 
         Ok(())
@@ -524,8 +522,8 @@ enum EquationInputRule {
 mod runtime;
 use runtime::{
     ActiveInlineEditor, BackgroundRenderOutcome, CompileKey, CompiledEquation,
-    EquationRuntimeState, EquationSlashCompletionProvider, EquationVisual, InFlightTarget,
-    LastValidEquation, MetricsKey, RasterKey, quantize_device_px,
+    EquationRuntimeState, EquationVisual, InFlightTarget, LastValidEquation, MetricsKey, RasterKey,
+    equation_slash_command, quantize_device_px,
 };
 
 mod block_measurement;
