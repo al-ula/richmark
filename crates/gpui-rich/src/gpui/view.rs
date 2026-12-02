@@ -66,6 +66,7 @@ mod canvas_drag;
 mod clipboard;
 mod commands;
 pub(crate) mod components;
+mod hover_popup;
 mod input;
 mod navigation;
 pub(crate) use navigation::reveal_scroll_for_rect;
@@ -78,6 +79,7 @@ pub use crate::model::query::ActiveTableContext;
 pub use actions::*;
 pub use canvas_drag::CanvasDragSource;
 pub use components::{DropdownMenuRenderer, DropdownMenuSnapshot};
+pub use hover_popup::{HoverPopupConfig, HoverPopupContext, HoverPopupRenderer, HoverPopupTarget};
 pub(crate) use input::image_resize_handle_rects;
 use input::{
     extract_clipboard_fragment, extract_clipboard_html, is_external_uri, last_text_pos_in_nodes,
@@ -122,6 +124,8 @@ pub struct ViewConfig {
     pub chrome_metrics: BlockChromeMetrics,
     pub completion: CompletionMenuConfig,
     pub completion_renderer: Option<CompletionMenuRenderer>,
+    pub hover_popup: HoverPopupConfig,
+    pub hover_popup_renderer: Option<HoverPopupRenderer>,
     pub emit_hover_events: bool,
     pub open_external_links: bool,
     pub link_activation: LinkActivation,
@@ -136,6 +140,8 @@ impl Default for ViewConfig {
             chrome_metrics: BlockChromeMetrics::default(),
             completion: CompletionMenuConfig::default(),
             completion_renderer: None,
+            hover_popup: HoverPopupConfig::default(),
+            hover_popup_renderer: None,
             emit_hover_events: false,
             open_external_links: true,
             link_activation: LinkActivation::default(),
@@ -180,6 +186,21 @@ impl ViewConfig {
         completion_renderer: Option<CompletionMenuRenderer>,
     ) -> Self {
         self.completion_renderer = completion_renderer;
+        self
+    }
+
+    /// Sets built-in hover popup configuration.
+    pub fn with_hover_popup(mut self, hover_popup: HoverPopupConfig) -> Self {
+        self.hover_popup = hover_popup;
+        self
+    }
+
+    /// Sets an optional custom hover popup renderer.
+    pub fn with_hover_popup_renderer(
+        mut self,
+        hover_popup_renderer: Option<HoverPopupRenderer>,
+    ) -> Self {
+        self.hover_popup_renderer = hover_popup_renderer;
         self
     }
 
@@ -239,6 +260,8 @@ pub struct ViewConfigPatch {
     pub chrome_metrics: ConfigChange<BlockChromeMetrics>,
     pub completion: ConfigChange<CompletionMenuConfig>,
     pub completion_renderer: ConfigChange<CompletionMenuRenderer>,
+    pub hover_popup: ConfigChange<HoverPopupConfig>,
+    pub hover_popup_renderer: ConfigChange<HoverPopupRenderer>,
     pub emit_hover_events: ConfigChange<bool>,
     pub open_external_links: ConfigChange<bool>,
     pub link_activation: ConfigChange<LinkActivation>,
@@ -286,6 +309,18 @@ impl ViewConfigPatch {
         change: ConfigChange<CompletionMenuRenderer>,
     ) -> Self {
         self.completion_renderer = change;
+        self
+    }
+
+    /// Updates built-in hover popup configuration.
+    pub fn with_hover_popup(mut self, change: ConfigChange<HoverPopupConfig>) -> Self {
+        self.hover_popup = change;
+        self
+    }
+
+    /// Updates the custom hover popup renderer.
+    pub fn with_hover_popup_renderer(mut self, change: ConfigChange<HoverPopupRenderer>) -> Self {
+        self.hover_popup_renderer = change;
         self
     }
 
@@ -503,6 +538,7 @@ pub struct RichDocumentView {
     pub(crate) active_chip_popover: Option<ActiveSmartChipPopover>,
     pub(crate) overlays: OverlayRegistry,
     pub(crate) completion: CompletionManager,
+    pub(crate) hover_popup: hover_popup::HoverPopupState,
     pub(crate) hovered_column_divider: Option<TableColumnDividerHit>,
     pub(crate) table_column_drag: Option<TableColumnDrag>,
     asset_provider: Option<Arc<dyn AssetProvider>>,

@@ -177,6 +177,7 @@ impl RichDocumentView {
     ) {
         self.document_revision = self.document_revision.wrapping_add(1);
         self.refresh_search_matches();
+        self.dismiss_hover_popup(cx);
         self.dismiss_overlays_where(|spec| spec.dismiss.on_document_edit, cx);
         for (_, middleware) in &mut self.middleware {
             middleware.after_transaction(&change_set, &self.document, self.selection.as_ref());

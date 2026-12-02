@@ -120,3 +120,27 @@ fn cached_table_geometry_and_hit_test_include_nested_cell_blocks() {
         HitTargetKind::TableCell { cell_id: hit_cell, .. } if hit_cell == cell_id
     ));
 }
+
+#[test]
+fn text_range_rect_in_visible_tracks_nested_block_ranges() {
+    let mut doc = Document::new();
+    let block_id = doc.alloc_block_id();
+    doc.push_block(BlockNode::new(
+        block_id,
+        BlockKind::paragraph(InlineContent::plain("Visit Rust docs")),
+        BlockStyle::default(),
+    ));
+
+    let mut flow = FlowLayout::<MockBackend>::default();
+    let mut shaper = MockShaper;
+    let visible = flow.layout_visible_blocks(&doc, 0.0, 420.0, 400.0, 0.0, 1.0, &mut shaper);
+    let block_rect = flow.block_rect_in_visible(block_id, &visible).unwrap();
+    let link_rect = flow
+        .text_range_rect_in_visible(block_id, 6..10, &visible)
+        .unwrap();
+
+    assert!(link_rect.width > 0.0 && link_rect.height > 0.0);
+    assert!(link_rect.x > block_rect.x);
+    assert!(link_rect.right() <= block_rect.right() + 0.5);
+    assert!(link_rect.y >= block_rect.y && link_rect.bottom() <= block_rect.bottom() + 0.5);
+}

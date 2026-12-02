@@ -110,6 +110,21 @@ impl RichDocumentView {
         cx.notify();
     }
 
+    /// Builder method overriding the default hover popup UI.
+    pub fn with_hover_popup_renderer(mut self, renderer: HoverPopupRenderer) -> Self {
+        self.hover_popup.renderer = Some(renderer);
+        self
+    }
+
+    /// Replaces or clears the custom [`HoverPopupRenderer`].
+    pub fn set_hover_popup_renderer(
+        &mut self,
+        renderer: Option<HoverPopupRenderer>,
+        cx: &mut Context<Self>,
+    ) {
+        self.configure_hover_popup(None, Some(renderer), cx);
+    }
+
     /// Returns the active view-only [`StyleSheet`] overlay, if any.
     pub fn style_override(&self) -> Option<&StyleSheet> {
         self.flow.style_override()
@@ -425,6 +440,7 @@ impl RichDocumentView {
             self.ime_preedit = None;
             self.last_ime_anchor = None;
             self.stop_caret_blink();
+            self.dismiss_hover_popup(cx);
             self.dismiss_overlays_where(|spec| spec.dismiss.on_blur, cx);
         }
     }

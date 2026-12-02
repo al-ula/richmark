@@ -37,6 +37,7 @@ impl RichDocumentView {
         if self.canvas_drag.is_some() || !self.last_viewport_bounds.contains(&event.position) {
             return;
         }
+        self.dismiss_hover_popup(cx);
         self.dismiss_overlays_where(|spec| spec.dismiss.on_outside_click, cx);
         cx.emit(RichDocumentEvent::ContextMenuRequested {
             position: event.position,
@@ -50,9 +51,8 @@ impl RichDocumentView {
         cx: &mut Context<Self>,
     ) {
         self.canvas_hover_position = position;
-        let target = position
-            .and_then(|position| self.query(HitTestPoint(position)))
-            .map(|hit| hit.kind);
+        let hit = position.and_then(|position| self.query(HitTestPoint(position)));
+        let target = hit.as_ref().map(|hit| hit.kind.clone());
         if target != self.hover_target {
             if self.emit_hover_events {
                 cx.emit(RichDocumentEvent::HoverChanged {
@@ -61,6 +61,8 @@ impl RichDocumentView {
             }
             self.hover_target = target;
         }
+        let popup_target = self.resolve_hover_popup_target(hit.as_ref());
+        self.update_hover_popup(popup_target, cx);
     }
 
     pub(crate) fn report_canvas_viewport(&mut self, cx: &mut Context<Self>) {
@@ -99,6 +101,7 @@ impl RichDocumentView {
         } else {
             (raw_x, raw_y)
         };
+        self.dismiss_hover_popup(cx);
         self.dismiss_overlays_where(|spec| spec.dismiss.on_scroll, cx);
         self.dispatch_command(RichCommand::ScrollBy { delta_x, delta_y }, cx);
     }
@@ -112,6 +115,7 @@ impl RichDocumentView {
         if !self.last_viewport_bounds.contains(&event.position) || event.delta == 0.0 {
             return;
         }
+        self.dismiss_hover_popup(cx);
         self.dismiss_overlays_where(|spec| spec.dismiss.on_scroll, cx);
         let local = event.position - self.last_viewport_bounds.origin;
         self.dispatch_command(
@@ -148,6 +152,7 @@ impl RichDocumentView {
             return;
         }
         window.focus(&self.focus_handle, cx);
+        self.dismiss_hover_popup(cx);
         self.dismiss_overlays_where(|spec| spec.dismiss.on_outside_click, cx);
         self.ime_preedit = None;
         self.history.break_coalescing();

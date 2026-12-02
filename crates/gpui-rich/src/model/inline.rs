@@ -3,7 +3,7 @@
 
 use crate::model::block::NodeDataError;
 use crate::model::payload::{CustomData, CustomPayload};
-use crate::model::style::{InlineStyle, RgbaColor, SharedStr};
+use crate::model::style::{InlineStyle, LinkTarget, RgbaColor, SharedStr};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -407,6 +407,49 @@ impl InlineContent {
         } else {
             self.style_at(0)
         }
+    }
+
+    /// Returns the merged UTF-8 byte range and [`LinkTarget`] for the contiguous hyperlink run
+    /// at `byte_offset`, optionally disambiguated by `expected_href` at span boundaries.
+    pub fn link_range_at(
+        &self,
+        byte_offset: usize,
+        expected_href: Option<&str>,
+    ) -> Option<(Range<usize>, &LinkTarget)> {
+        let matches_href =
+            |link: &LinkTarget| expected_href.is_none_or(|expected| link.href.as_str() == expected);
+        let index = self
+            .spans
+            .iter()
+            .position(|span| {
+                span.range.contains(&byte_offset)
+                    && span.style.link.as_ref().is_some_and(matches_href)
+            })
+            .or_else(|| {
+                self.spans.iter().position(|span| {
+                    span.range.end == byte_offset
+                        && !span.range.is_empty()
+                        && span.style.link.as_ref().is_some_and(matches_href)
+                })
+            })?;
+        let target = self.spans.get(index)?.style.link.as_ref()?;
+        let mut start = self.spans[index].range.start;
+        let mut end = self.spans[index].range.end;
+        for span in self.spans[..index].iter().rev() {
+            if span.style.link.as_ref() == Some(target) && span.range.end == start {
+                start = span.range.start;
+            } else {
+                break;
+            }
+        }
+        for span in self.spans.get(index + 1..).unwrap_or(&[]) {
+            if span.style.link.as_ref() == Some(target) && span.range.start == end {
+                end = span.range.end;
+            } else {
+                break;
+            }
+        }
+        Some((start..end, target))
     }
 
     /// Builds a contiguous list of [`StyleSpan`]s covering `range` after applying `transform`

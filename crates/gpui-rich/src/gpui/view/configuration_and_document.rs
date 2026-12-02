@@ -55,6 +55,7 @@ impl RichDocumentView {
             active_chip_popover: None,
             overlays: OverlayRegistry::default(),
             completion: CompletionManager::default(),
+            hover_popup: hover_popup::HoverPopupState::default(),
             hovered_column_divider: None,
             table_column_drag: None,
             asset_provider: None,
@@ -95,6 +96,11 @@ impl RichDocumentView {
         view.configure_completion_menu(
             Some(config.completion),
             Some(config.completion_renderer),
+            cx,
+        );
+        view.configure_hover_popup(
+            Some(config.hover_popup),
+            Some(config.hover_popup_renderer),
             cx,
         );
         view.emit_hover_events = config.emit_hover_events;
@@ -167,6 +173,11 @@ impl RichDocumentView {
         changed |= self.configure_completion_menu(
             patch.completion.resolve(CompletionMenuConfig::default),
             patch.completion_renderer.optional(),
+            cx,
+        );
+        changed |= self.configure_hover_popup(
+            patch.hover_popup.resolve(HoverPopupConfig::default),
+            patch.hover_popup_renderer.optional(),
             cx,
         );
         if changed {
@@ -292,6 +303,9 @@ impl RichDocumentView {
     /// Removes the anchored Layer A overlay matching `id`, returning true when one was active.
     pub fn remove_overlay(&mut self, id: &OverlayId, cx: &mut Context<Self>) -> bool {
         if self.overlays.remove(id) {
+            if id.as_str() == crate::gpui::overlay::HOVER_POPUP_OVERLAY_ID {
+                self.hover_popup.clear_state();
+            }
             cx.notify();
             true
         } else {
@@ -307,6 +321,7 @@ impl RichDocumentView {
     /// Removes all registered Layer A overlays.
     pub fn clear_overlays(&mut self, cx: &mut Context<Self>) {
         let had_completion = self.completion.active_session.take().is_some();
+        self.hover_popup.clear_state();
         if self.overlays.clear() || had_completion {
             cx.notify();
         }
@@ -322,6 +337,11 @@ impl RichDocumentView {
                 crate::gpui::overlay::COMPLETION_MENU_OVERLAY_ID,
             )) {
                 self.completion.active_session = None;
+            }
+            if !self.overlays.contains(&OverlayId::new(
+                crate::gpui::overlay::HOVER_POPUP_OVERLAY_ID,
+            )) {
+                self.hover_popup.clear_state();
             }
             cx.notify();
         }

@@ -127,6 +127,46 @@ impl<B: GlyphBackend> FlowLayout<B> {
         Some(Rect::new(origin.x, origin.y, layout.width, layout.height))
     }
 
+    /// Returns the canvas-space bounding rectangle of UTF-8 byte `range` inside a visible
+    /// text-bearing block (including blockquote and table-cell descendants).
+    pub fn text_range_rect_in_visible(
+        &self,
+        block_id: BlockId,
+        range: std::ops::Range<usize>,
+        visible: &[VisibleBlock<B>],
+    ) -> Option<Rect> {
+        let (layout, origin) = self.block_layout_in_visible(block_id, visible)?;
+        let paragraph = layout.paragraph()?;
+        let content_origin = layout.content_origin();
+        let origin_x = origin.x + content_origin.x;
+        let origin_y = origin.y + content_origin.y;
+        if range.is_empty() {
+            return Some(
+                paragraph
+                    .caret_rect(range.start, Affinity::Downstream)
+                    .translate(origin_x, origin_y),
+            );
+        }
+        let rects = paragraph.selection_rects(range.clone(), false);
+        if let Some(first) = rects.first() {
+            let mut union = *first;
+            for rect in rects.iter().skip(1) {
+                let min_x = union.x.min(rect.x);
+                let min_y = union.y.min(rect.y);
+                let max_x = union.right().max(rect.right());
+                let max_y = union.bottom().max(rect.bottom());
+                union = Rect::new(min_x, min_y, max_x - min_x, max_y - min_y);
+            }
+            Some(union.translate(origin_x, origin_y))
+        } else {
+            Some(
+                paragraph
+                    .caret_rect(range.start, Affinity::Downstream)
+                    .translate(origin_x, origin_y),
+            )
+        }
+    }
+
     /// Returns a table's cached layout and its canvas-space origin.
     pub fn table_rect_in_visible<'a>(
         &self,

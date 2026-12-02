@@ -23,6 +23,9 @@ pub const SMART_CHIP_POPOVER_OVERLAY_ID: &str = "gpui_rich.smart_chip_popover";
 /// Built-in overlay identifier for the Layer B completion and action menu.
 pub const COMPLETION_MENU_OVERLAY_ID: &str = "gpui_rich.completion_menu";
 
+/// Built-in overlay identifier for passive hover popups (such as link previews).
+pub const HOVER_POPUP_OVERLAY_ID: &str = "gpui_rich.hover_popup";
+
 /// Stable identifier for a registered anchored overlay on [`RichDocumentView`].
 ///
 /// Updating an overlay with the same [`OverlayId`] replaces it in place without flicker.
@@ -85,6 +88,11 @@ pub enum OverlayAnchor {
     Caret,
     /// Tracks a pinned document offset (such as a `/` or `@` trigger character).
     DocPos { pos: DocPos, affinity: Affinity },
+    /// Tracks the bounding box of a UTF-8 byte range inside a text-bearing block.
+    TextRange {
+        block_id: BlockId,
+        range: std::ops::Range<usize>,
+    },
     /// Tracks the bounding box of the active non-collapsed selection.
     Selection,
     /// Tracks a specific inline atomic object inside a block.

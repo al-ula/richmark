@@ -350,6 +350,9 @@ impl RichDocumentElement {
                         OverlayAnchor::DocPos { pos, affinity } => {
                             view.flow.caret_rect_in_visible(pos, *affinity, &visible)
                         }
+                        OverlayAnchor::TextRange { block_id, range } => view
+                            .flow
+                            .text_range_rect_in_visible(*block_id, range.clone(), &visible),
                         OverlayAnchor::Selection => selection_anchor_rect,
                         OverlayAnchor::InlineObject {
                             block_id,
@@ -396,6 +399,9 @@ impl RichDocumentElement {
                     }
                 }
                 for dismissed_id in offscreen_dismiss_ids {
+                    if dismissed_id.as_str() == crate::gpui::overlay::HOVER_POPUP_OVERLAY_ID {
+                        view.hover_popup.clear_state();
+                    }
                     view.overlays.remove(&dismissed_id);
                 }
             }
