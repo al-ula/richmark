@@ -68,6 +68,7 @@ mod commands;
 pub(crate) mod components;
 mod input;
 mod navigation;
+pub(crate) use navigation::reveal_scroll_for_rect;
 mod queries;
 mod source;
 mod structure;

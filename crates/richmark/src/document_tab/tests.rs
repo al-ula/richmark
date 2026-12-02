@@ -215,7 +215,7 @@ fn active_tab_index_stays_valid_after_close() {
 #[test]
 fn heading_anchors_resolve_slugs_duplicates_and_reference_links() {
     use super::{heading_slug, resolve_heading_anchor_offset};
-    let source = "# Intro [Ref][r] <https://example.com>\n\n## Section Two\n\n## Section Two\n";
+    let source = "# Intro [Ref][r] <https://example.com>\n\n## Section Two\n\n## Section Two\n\n```md\n[^note]: fenced\n```\n\n[^1]: First note\n[^Note]: Named note\n";
     let headings = extract_outline_headings(source);
     assert_eq!(headings[0].text.as_ref(), "Intro Ref https://example.com");
     assert_eq!(heading_slug("Section Two"), "section-two");
@@ -227,4 +227,9 @@ fn heading_anchors_resolve_slugs_duplicates_and_reference_links() {
     assert_eq!(source.get(first..first + 11), Some("Section Two"));
     assert_eq!(source.get(second..second + 11), Some("Section Two"));
     assert!(resolve_heading_anchor_offset(source, "#missing").is_none());
+
+    let fn_one = resolve_heading_anchor_offset(source, "#fn-1").expect("numeric footnote");
+    assert_eq!(source.get(fn_one..fn_one + 10), Some("First note"));
+    let fn_named = resolve_heading_anchor_offset(source, "#fn-note").expect("named footnote");
+    assert_eq!(source.get(fn_named..fn_named + 10), Some("Named note"));
 }

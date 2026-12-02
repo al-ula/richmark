@@ -19,14 +19,19 @@ pub fn heading_slug(text: &str) -> String {
     slug
 }
 
-/// Resolves a Markdown fragment anchor (such as `#section-two` or `#intro-1`) to the
-/// UTF-8 byte offset of the matching heading's content inside `source`.
+/// Resolves a Markdown fragment anchor (such as `#section-two`, `#intro-1`, or `#fn-1`)
+/// to the UTF-8 byte offset of the matching heading or footnote definition inside `source`.
 pub fn resolve_heading_anchor_offset(source: &str, fragment: &str) -> Option<usize> {
     let raw = fragment.strip_prefix('#').unwrap_or(fragment);
     if raw.is_empty() {
         return None;
     }
     let target = percent_decode_utf8(raw).to_lowercase();
+    if let Some(footnote_label) = target.strip_prefix("fn-")
+        && let Some(offset) = resolve_footnote_definition_offset(source, footnote_label)
+    {
+        return Some(offset);
+    }
     let mut seen: HashMap<String, usize> = HashMap::new();
     for heading in extract_outline_headings(source) {
         let base = heading_slug(heading.text.as_ref());
@@ -41,6 +46,76 @@ pub fn resolve_heading_anchor_offset(source: &str, fragment: &str) -> Option<usi
             return Some(heading.content_offset);
         }
     }
+    None
+}
+
+fn resolve_footnote_definition_offset(source: &str, target_label: &str) -> Option<usize> {
+    if target_label.is_empty() {
+        return None;
+    }
+    let mut active_fence: Option<(char, usize)> = None;
+    let mut offset = 0usize;
+
+    for raw_line in source.split_inclusive('\n') {
+        let line = raw_line.trim_end_matches(['\r', '\n']);
+        let trimmed_start = line.trim_start_matches(' ');
+        let leading_spaces = line.len().saturating_sub(trimmed_start.len());
+
+        if leading_spaces <= 3 {
+            if let Some((fence_char, fence_len)) = active_fence {
+                let run_len = trimmed_start
+                    .chars()
+                    .take_while(|character| *character == fence_char)
+                    .count();
+                if run_len >= fence_len && trimmed_start[run_len..].trim().is_empty() {
+                    active_fence = None;
+                }
+                offset += raw_line.len();
+                continue;
+            }
+
+            if let Some(first_char) = trimmed_start.chars().next()
+                && (first_char == '`' || first_char == '~')
+            {
+                let run_len = trimmed_start
+                    .chars()
+                    .take_while(|character| *character == first_char)
+                    .count();
+                if run_len >= 3 {
+                    active_fence = Some((first_char, run_len));
+                    offset += raw_line.len();
+                    continue;
+                }
+            }
+
+            if let Some(after_open) = trimmed_start.strip_prefix("[^")
+                && let Some(close) = after_open.find("]:")
+            {
+                let label = &after_open[..close];
+                if !label.is_empty()
+                    && !label
+                        .chars()
+                        .any(|ch| ch.is_whitespace() || matches!(ch, '[' | ']' | '\n' | '\r'))
+                    && label.to_lowercase() == target_label
+                {
+                    let body_start = leading_spaces + 2 + close + 2;
+                    let after_colon = line.get(body_start..).unwrap_or("");
+                    let skipped = if after_colon.starts_with(' ') {
+                        1
+                    } else {
+                        after_colon
+                            .bytes()
+                            .take_while(|&byte| byte == b'\t')
+                            .count()
+                    };
+                    return Some(offset + body_start + skipped);
+                }
+            }
+        }
+
+        offset += raw_line.len();
+    }
+
     None
 }
 

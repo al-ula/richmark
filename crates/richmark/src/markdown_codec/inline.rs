@@ -291,10 +291,13 @@ pub(super) fn parse_markdown_inline_into(
             consumed
         } else if rest.starts_with("[^")
             && let Some((label, consumed)) = parse_footnote_reference(rest)
-            && let Some(footnote_object) = resolve_footnote_object(label, links)
+            && let Some((footnote_object, footnote_style)) =
+                resolve_footnote_object(label, active_style, links)
         {
             flush_literal(output, literal_start, cursor);
-            output.object(offset..offset + consumed, active_style, || footnote_object);
+            output.object(offset..offset + consumed, &footnote_style, || {
+                footnote_object
+            });
             consumed
         } else if active_style.link.is_none()
             && rest.starts_with('<')
@@ -358,18 +361,32 @@ fn style_with_link(target: LinkTarget) -> InlineStyle {
     style
 }
 
-fn resolve_footnote_object(label: &str, links: &MarkdownLinkContext) -> Option<InlineObject> {
+fn resolve_footnote_object(
+    label: &str,
+    active_style: &InlineStyle,
+    links: &MarkdownLinkContext,
+) -> Option<(InlineObject, InlineStyle)> {
     let key = normalize_label(label);
     if let Some(target) = links.footnotes.get(&key) {
         return Some(match *target {
-            FootnoteTarget::Anchor(id) => footnote_reference(id),
-            FootnoteTarget::Index(index) => InlineObject::FootnoteRef { index },
+            FootnoteTarget::Anchor(id) => (footnote_reference(id), active_style.clone()),
+            FootnoteTarget::Index(index) => {
+                let style = if active_style.link.is_none() {
+                    active_style.merge(&style_with_link(LinkTarget {
+                        href: format!("#fn-{key}"),
+                        title: None,
+                    }))
+                } else {
+                    active_style.clone()
+                };
+                (InlineObject::FootnoteRef { index }, style)
+            }
         });
     }
     label
         .parse::<u32>()
         .ok()
-        .map(|index| InlineObject::FootnoteRef { index })
+        .map(|index| (InlineObject::FootnoteRef { index }, active_style.clone()))
 }
 
 fn markdown_style_span<'a>(

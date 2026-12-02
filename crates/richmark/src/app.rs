@@ -307,7 +307,7 @@ impl RichmarkApp {
                     return CommandOutcome::Unsupported;
                 };
                 tab.document_view().update(context, |view, view_context| {
-                    view.select_source(offset, offset, view_context);
+                    view.jump_to_source(offset, view_context);
                 });
                 context.notify();
                 CommandOutcome::Executed
@@ -324,7 +324,7 @@ impl RichmarkApp {
                         return CommandOutcome::NoOp;
                     };
                     tab.document_view().update(context, |view, view_context| {
-                        view.select_source(offset, offset, view_context);
+                        view.jump_to_source(offset, view_context);
                     });
                     context.notify();
                     CommandOutcome::Executed
@@ -363,6 +363,9 @@ impl RichmarkApp {
                 | AppCommand::ReloadFromDisk(_)
                 | AppCommand::SelectTab(_)
                 | AppCommand::CloseTab(_)
+        ) || matches!(
+            &command,
+            AppCommand::ActivateLink(href) if href.starts_with('#')
         );
         if always_focus {
             self.focus_active_editor(window, context);

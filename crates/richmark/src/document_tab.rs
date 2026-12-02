@@ -215,7 +215,7 @@ impl DocumentTab {
                         .and_then(|buffer| resolve_heading_anchor_offset(buffer.text(), href));
                     if let Some(offset) = target_offset {
                         view.update(app_context, |editor, editor_context| {
-                            editor.select_source(offset, offset, editor_context);
+                            editor.jump_to_source(offset, editor_context);
                         });
                         app_context.notify();
                     }

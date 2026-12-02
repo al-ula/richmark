@@ -76,39 +76,51 @@ impl RichDocumentElement {
                 .with_components(&view.document.components)
                 .with_optional_font_resolver(view.font_resolver.as_deref())
                 .with_ui_font_family(theme.ui.font_family.clone());
-            if let Some(pos) = pending_reveal {
-                if viewport_width <= 1.0 || viewport_height <= 1.0 {
+            let mut visible = Vec::new();
+            let reveal_pos = match pending_reveal {
+                Some(pos) if viewport_width <= 1.0 || viewport_height <= 1.0 => {
                     view.pending_reveal = Some(pos);
-                } else if let Some(rect) = view.flow.measure_caret_rect(
+                    None
+                }
+                other => other,
+            };
+            // Converge scroll_y as unmeasured blocks near the jump target expand.
+            for _ in 0..4 {
+                let adjusted = reveal_pos.as_ref().is_some_and(|pos| {
+                    view.flow
+                        .measure_caret_rect(
+                            &view.document,
+                            pos,
+                            Affinity::Downstream,
+                            viewport_width,
+                            view.zoom,
+                            &mut shaper,
+                        )
+                        .is_some_and(|rect| {
+                            crate::gpui::view::reveal_scroll_for_rect(
+                                rect,
+                                &mut view.scroll_x,
+                                &mut view.scroll_y,
+                                viewport_width,
+                                viewport_height,
+                                max_scroll_x,
+                                (view.flow.total_height() - viewport_height).max(0.0),
+                            )
+                        })
+                });
+                visible = view.flow.layout_visible_blocks(
                     &view.document,
-                    &pos,
-                    Affinity::Downstream,
+                    view.scroll_y,
                     viewport_width,
+                    viewport_height,
+                    OVERSCAN_PX,
                     view.zoom,
                     &mut shaper,
-                ) {
-                    let max_y = (view.flow.total_height() - viewport_height).max(0.0);
-                    if rect.x < view.scroll_x {
-                        view.scroll_x = rect.x.clamp(0.0, max_scroll_x);
-                    } else if rect.right() > view.scroll_x + viewport_width {
-                        view.scroll_x = (rect.right() - viewport_width).clamp(0.0, max_scroll_x);
-                    }
-                    if rect.y < view.scroll_y {
-                        view.scroll_y = rect.y.clamp(0.0, max_y);
-                    } else if rect.bottom() > view.scroll_y + viewport_height {
-                        view.scroll_y = (rect.bottom() - viewport_height).clamp(0.0, max_y);
-                    }
+                );
+                if reveal_pos.is_none() || !adjusted {
+                    break;
                 }
             }
-            let visible = view.flow.layout_visible_blocks(
-                &view.document,
-                view.scroll_y,
-                viewport_width,
-                viewport_height,
-                OVERSCAN_PX,
-                view.zoom,
-                &mut shaper,
-            );
 
             if let Some(captured) = anchor {
                 view.scroll_y = view.flow.restore_anchor(captured, viewport_height);

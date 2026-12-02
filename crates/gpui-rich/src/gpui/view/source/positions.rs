@@ -72,6 +72,14 @@ impl RichDocumentView {
         )
     }
 
+    /// Moves the caret to a file byte offset and scrolls the viewport to reveal it.
+    pub fn jump_to_source(&mut self, offset: usize, cx: &mut Context<Self>) -> CommandOutcome {
+        let Some(pos) = self.source_doc_pos(offset) else {
+            return CommandOutcome::NoOp;
+        };
+        self.jump_to_position(&pos, cx)
+    }
+
     /// Applies a batch of source edits as one undoable operation. A stale revision is rejected.
     /// Like programmatic rich transactions, this deliberately bypasses the user interaction policy.
     pub fn apply_source_edits(

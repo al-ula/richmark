@@ -244,3 +244,26 @@ impl RichDocumentView {
         })
     }
 }
+
+pub(crate) fn reveal_scroll_for_rect(
+    rect: crate::layout::geometry::Rect,
+    scroll_x: &mut f32,
+    scroll_y: &mut f32,
+    viewport_width: f32,
+    viewport_height: f32,
+    max_scroll_x: f32,
+    max_scroll_y: f32,
+) -> bool {
+    let prev = (*scroll_x, *scroll_y);
+    if rect.x < *scroll_x {
+        *scroll_x = rect.x.clamp(0.0, max_scroll_x);
+    } else if rect.right() > *scroll_x + viewport_width {
+        *scroll_x = (rect.right() - viewport_width).clamp(0.0, max_scroll_x);
+    }
+    if rect.y < *scroll_y {
+        *scroll_y = rect.y.clamp(0.0, max_scroll_y);
+    } else if rect.bottom() > *scroll_y + viewport_height {
+        *scroll_y = (rect.bottom() - viewport_height).clamp(0.0, max_scroll_y);
+    }
+    (*scroll_x - prev.0).abs() > 0.5 || (*scroll_y - prev.1).abs() > 0.5
+}
