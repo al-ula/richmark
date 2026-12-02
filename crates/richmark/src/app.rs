@@ -4,6 +4,7 @@
 
 pub mod commands;
 mod files;
+pub(crate) mod syntax_theme;
 pub(crate) mod theme_settings;
 mod window;
 
@@ -153,9 +154,7 @@ impl RichmarkApp {
                     let Some(tab) = self.active_tab() else {
                         return CommandOutcome::Unsupported;
                     };
-                    tab.document_view().update(context, |view, view_context| {
-                        view.reveal_source(revealed, view_context);
-                    });
+                    tab.set_source_revealed(revealed, context);
                     context.notify();
                     CommandOutcome::Executed
                 }

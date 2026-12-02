@@ -7,7 +7,7 @@ use crate::table_picker::TablePickerExtension;
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Subscription};
 use gpui_rich::gpui::{
     extension::ExtensionRegistrationError,
-    extensions::mermaid::MermaidExtension,
+    extensions::{mermaid::MermaidExtension, syntax::SyntaxHighlightExtension},
     view::{
         ConfigChange, LinkActivation, RichDocumentEvent, RichDocumentView, ThemeSource,
         ViewConfigPatch,
@@ -283,6 +283,13 @@ impl DocumentTab {
         }
     }
 
+    pub(crate) fn set_source_revealed<V: 'static>(&self, revealed: bool, context: &mut Context<V>) {
+        self.document_view.update(context, |view, view_context| {
+            view.reveal_source(revealed, view_context);
+            crate::app::syntax_theme::apply_source_mode_presentation(view, revealed, view_context);
+        });
+    }
+
     /// Stable identifier for this tab within the current window session.
     pub fn id(&self) -> u64 {
         self.id
@@ -451,6 +458,7 @@ impl DocumentTab {
             view.set_source_buffer(SourceBuffer::new(source), view_context);
             if was_revealed {
                 view.reveal_source(true, view_context);
+                crate::app::syntax_theme::apply_source_mode_presentation(view, true, view_context);
             }
             view.select_source(clamped_cursor, clamped_cursor, view_context);
         });
@@ -567,4 +575,12 @@ pub(crate) fn configure_document_view(
     if let Err(error) = view.install_extension(RichmarkSlashExtension::new(), view_context) {
         log_registration_error("slash command extension", &error);
     }
+    let syntax = SyntaxHighlightExtension::syntect().with_source_language("markdown");
+    if let Err(error) = view.install_syntax_highlighting_with(syntax, view_context) {
+        log_registration_error("syntax highlighting extension", &error);
+    }
+    view.set_theme_customizer(
+        Some(Rc::new(crate::app::syntax_theme::apply_app_syntax_theme)),
+        view_context,
+    );
 }

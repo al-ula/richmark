@@ -217,9 +217,43 @@ pub fn register_default_keybindings(cx: &mut App) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MiddlewareId(pub(super) u64);
 
-/// Identifier returned when registering a [`DecorationProvider`] on [`RichDocumentView`].
+/// Identifier returned when registering a [`DecorationProvider`] or
+/// [`ThemedDecorationProvider`] on [`RichDocumentView`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DecorationProviderId(pub(super) u64);
+
+/// Source-mode metadata for the current top-level block when a view is backed by a
+/// [`crate::model::source::SourceBuffer`].
+#[derive(Clone, Debug)]
+pub struct SourceBlockContext<'a> {
+    /// Authoritative source buffer backing the view.
+    pub buffer: &'a crate::model::source::SourceBuffer,
+    /// Zero-based line index of the current block inside `buffer.lines()`.
+    pub line_index: usize,
+    /// UTF-8 byte range of this line inside `buffer.text()`.
+    pub line_byte_range: Range<usize>,
+    /// Whether raw source syntax is currently revealed (`reveal_source(true)`).
+    pub source_revealed: bool,
+}
+
+/// GPUI-side [`DecorationProvider`] variant that receives the resolved [`RichTheme`] and optional
+/// [`SourceBlockContext`] at prepaint time so ephemeral decorations (such as syntax highlighting)
+/// automatically follow light, dark, and host theme changes.
+pub trait ThemedDecorationProvider {
+    /// Emits transient decorations for `context.block` using `theme` into the checked `writer`.
+    fn collect_decorations(
+        &self,
+        context: &crate::model::decoration::DecorationContext<'_>,
+        theme: &RichTheme,
+        source: Option<&SourceBlockContext<'_>>,
+        writer: &mut crate::model::decoration::DecorationWriter<'_>,
+    );
+}
+
+pub(crate) enum RegisteredDecorationProvider {
+    Plain(Box<dyn DecorationProvider>),
+    Themed(Box<dyn ThemedDecorationProvider>),
+}
 
 /// Ephemeral IME composition state held on [`RichDocumentView`] outside [`Document`] and [`History`].
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -51,7 +51,7 @@ mod prepaint;
 use paint::{
     build_smart_chip_popover_element, collect_pending_custom_nodes, paint_block_chrome,
     paint_block_foreground, paint_block_inline_backgrounds, paint_decoration_overlay,
-    paint_ime_preedit, paint_selected_image_handles, paint_small_label,
+    paint_ime_preedit, paint_selected_image_handles, paint_small_label, shape_small_label,
 };
 
 const OVERSCAN_PX: f32 = 300.0;
@@ -209,20 +209,22 @@ fn visit_visible_decoration_blocks(
     layout: &BlockLayout<GpuiGlyphBackend>,
     x: f32,
     y: f32,
+    top_level_index: Option<usize>,
     vertical: std::ops::Range<f32>,
     table_cells: &TablePaintCells,
-    visit: &mut impl FnMut(&BlockLayout<GpuiGlyphBackend>, f32, f32),
+    visit: &mut impl FnMut(&BlockLayout<GpuiGlyphBackend>, f32, f32, Option<usize>),
 ) {
     if y + layout.height < vertical.start || y > vertical.end {
         return;
     }
-    visit(layout, x, y);
+    visit(layout, x, y, top_level_index);
     if let Some(children) = layout.children() {
         for child in children {
             visit_visible_decoration_blocks(
                 &child.layout,
                 x + child.x,
                 y + child.y,
+                None,
                 vertical.clone(),
                 table_cells,
                 visit,
@@ -236,6 +238,7 @@ fn visit_visible_decoration_blocks(
                     &child.layout,
                     x + content.x + cell.rect.x + child.x,
                     y + content.y + cell.rect.y + child.y,
+                    None,
                     vertical.clone(),
                     table_cells,
                     visit,

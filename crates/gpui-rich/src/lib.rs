@@ -100,6 +100,7 @@
 //! | `gpui-fast` | No | Enables `gpui` and forwards `gpui-kit/gpui-fast` with a compile-time backend synchronization check. |
 //! | `mermaid` | No | Enables `model::extensions::mermaid::BuiltInMermaidBackend` (`merman`) for pure-Rust Mermaid SVG compilation. |
 //! | `equation` | No | Enables `model::extensions::equation::BuiltInEquationBackend` (`ratex-*`) for pure-Rust LaTeX equation layout and SVG rendering. |
+//! | `syntect` | No | Enables `model::extensions::syntax::SyntectBackend` (`syntect` + `two-face`) for pure-Rust code block syntax highlighting. |
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(rustdoc::broken_intra_doc_links, rustdoc::private_intra_doc_links)]

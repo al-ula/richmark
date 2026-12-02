@@ -160,7 +160,29 @@ impl RichDocumentView {
     ) -> DecorationProviderId {
         let id = DecorationProviderId(self.next_decoration_provider_id);
         self.next_decoration_provider_id = self.next_decoration_provider_id.wrapping_add(1);
-        self.decoration_providers.push((id, Box::new(provider)));
+        self.decoration_providers
+            .push((id, RegisteredDecorationProvider::Plain(Box::new(provider))));
+        id
+    }
+
+    /// Builder method attaching a theme-aware [`ThemedDecorationProvider`].
+    pub fn with_themed_decoration_provider(
+        mut self,
+        provider: impl ThemedDecorationProvider + 'static,
+    ) -> Self {
+        self.add_themed_decoration_provider(provider);
+        self
+    }
+
+    /// Registers a theme-aware [`ThemedDecorationProvider`] feeding paint Layers 2, 4, and 5.
+    pub fn add_themed_decoration_provider(
+        &mut self,
+        provider: impl ThemedDecorationProvider + 'static,
+    ) -> DecorationProviderId {
+        let id = DecorationProviderId(self.next_decoration_provider_id);
+        self.next_decoration_provider_id = self.next_decoration_provider_id.wrapping_add(1);
+        self.decoration_providers
+            .push((id, RegisteredDecorationProvider::Themed(Box::new(provider))));
         id
     }
 

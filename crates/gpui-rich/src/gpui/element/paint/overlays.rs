@@ -388,7 +388,7 @@ pub(in super::super) fn paint_ime_preedit(
     ));
 }
 
-pub(super) fn shape_small_label(
+pub(in super::super) fn shape_small_label(
     text: &str,
     font_size_px: f32,
     color: Hsla,

@@ -15,6 +15,7 @@ gpui = ["dep:base64", "dep:emojis", "dep:gpui-kit", "dep:image", "dep:skrifa", "
 gpui-fast = ["gpui", "gpui-kit/gpui-fast"]
 mermaid = ["dep:merman"]
 equation = ["dep:ratex-layout", "dep:ratex-parser", "dep:ratex-svg", "dep:ratex-types"]
+syntect = ["dep:syntect", "dep:two-face"]
 
 [dependencies]
 base64 = { version = "0.22", optional = true }
@@ -29,6 +30,8 @@ regex = "1"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 smallvec = { version = "1", features = ["serde"] }
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy"], optional = true }
+two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"], optional = true }
 unicode-bidi = "0.3.18"
 unicode-linebreak = "0.1"
 unicode-segmentation = "1"

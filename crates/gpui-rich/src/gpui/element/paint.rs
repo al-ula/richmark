@@ -485,7 +485,7 @@ mod custom_nodes;
 pub(super) use custom_nodes::collect_pending_custom_nodes;
 
 mod overlays;
-use overlays::shape_small_label;
+pub(super) use overlays::shape_small_label;
 pub(super) use overlays::{
     build_smart_chip_popover_element, paint_decoration_overlay, paint_ime_preedit,
     paint_selected_image_handles, paint_small_label,

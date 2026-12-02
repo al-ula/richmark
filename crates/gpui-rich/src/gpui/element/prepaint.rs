@@ -182,7 +182,13 @@ impl RichDocumentElement {
                 block_decorations,
                 block_inline_decorations,
                 decoration_overlays,
-            } = collect_visible_decorations(view, &visible, &table_paint_cells, viewport_height);
+            } = collect_visible_decorations(
+                view,
+                &visible,
+                &table_paint_cells,
+                viewport_height,
+                &theme,
+            );
 
             let mut image_assets = HashMap::new();
             for asset_id in visible_image_ids {

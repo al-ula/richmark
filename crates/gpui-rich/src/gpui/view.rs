@@ -482,7 +482,7 @@ pub struct RichDocumentView {
     input_rules: Vec<Box<dyn InputRule>>,
     pending_input_rule_undo: Option<structure::InputRuleUndo>,
     pub(crate) font_resolver: Option<Box<FontResolver>>,
-    pub(crate) decoration_providers: Vec<(DecorationProviderId, Box<dyn DecorationProvider>)>,
+    pub(crate) decoration_providers: Vec<(DecorationProviderId, RegisteredDecorationProvider)>,
     pub(crate) last_viewport_bounds: Bounds<Pixels>,
     pub(crate) hover_target: Option<HoverTarget>,
     emit_hover_events: bool,

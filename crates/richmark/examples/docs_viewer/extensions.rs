@@ -8,77 +8,8 @@ use gpui_rich::gpui::extension::{
 use gpui_rich::layout::geometry::{Insets, pt_to_px};
 use gpui_rich::layout::shaper::InlineBoxMetrics;
 use gpui_rich::model::block::{BlockSpec, block_shape};
-use gpui_rich::model::decoration::{
-    BlockByteRange, DecorationContext, DecorationProvider, DecorationWriter, InlineDecorationStyle,
-};
 use gpui_rich::model::inline::{InlineSpec, InlineVAlign};
-use gpui_rich::model::style::RgbaColor;
 use serde::{Deserialize, Serialize};
-
-pub struct RustSyntaxDecorationProvider;
-
-impl DecorationProvider for RustSyntaxDecorationProvider {
-    fn collect_decorations(
-        &self,
-        context: &DecorationContext<'_>,
-        writer: &mut DecorationWriter<'_>,
-    ) {
-        let Some(code) = context.block.kind().code_block_data() else {
-            return;
-        };
-        let Some(language) = code.language.as_deref() else {
-            return;
-        };
-        let Some(content) = context.block.kind().inline_content() else {
-            return;
-        };
-        if !language.eq_ignore_ascii_case("rust") {
-            return;
-        }
-
-        let keyword_color = RgbaColor::rgb(0xcf, 0x22, 0x2e);
-        let type_color = RgbaColor::rgb(0x82, 0x50, 0xdf);
-        let text = content.text.as_str();
-        let mut start: Option<usize> = None;
-
-        for (index, character) in text
-            .char_indices()
-            .chain(std::iter::once((text.len(), ' ')))
-        {
-            let is_ident = character.is_ascii_alphanumeric() || character == '_';
-            match (start, is_ident) {
-                (None, true) => start = Some(index),
-                (Some(word_start), false) => {
-                    if let Some(word) = text.get(word_start..index) {
-                        if matches!(
-                            word,
-                            "pub" | "trait" | "type" | "fn" | "mut" | "let" | "struct" | "impl"
-                        ) {
-                            if let Err(error) = writer.push_inline(
-                                BlockByteRange::from_usize_range(word_start..index),
-                                InlineDecorationStyle::new().with_foreground(keyword_color),
-                            ) {
-                                eprintln!("docs_viewer: syntax decoration error: {error}");
-                            }
-                        } else if word
-                            .chars()
-                            .next()
-                            .is_some_and(|first| first.is_ascii_uppercase())
-                            && let Err(error) = writer.push_inline(
-                                BlockByteRange::from_usize_range(word_start..index),
-                                InlineDecorationStyle::new().with_foreground(type_color),
-                            )
-                        {
-                            eprintln!("docs_viewer: syntax decoration error: {error}");
-                        }
-                    }
-                    start = None;
-                }
-                _ => {}
-            }
-        }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CalloutData {

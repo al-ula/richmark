@@ -13,6 +13,7 @@ pub(super) fn collect_visible_decorations(
     visible: &[VisibleBlock<GpuiGlyphBackend>],
     table_paint_cells: &TablePaintCells,
     viewport_height: f32,
+    theme: &RichTheme,
 ) -> VisibleDecorations {
     let mut search_match_highlights = Vec::new();
     let mut decoration_highlights = Vec::new();
@@ -32,7 +33,12 @@ pub(super) fn collect_visible_decorations(
             view.chrome_metrics().decoration_gutter_pt.max(0.0),
             view.zoom,
         );
-        let mut collect = |layout: &BlockLayout<GpuiGlyphBackend>, x: f32, y: f32| {
+        let source_buffer = view.source_buffer();
+        let source_revealed = view.source_syntax_revealed().unwrap_or(false);
+        let mut collect = |layout: &BlockLayout<GpuiGlyphBackend>,
+                           x: f32,
+                           y: f32,
+                           top_level_index: Option<usize>| {
             let block_id = layout.id;
             let paragraph = layout.paragraph();
             let content = layout.content_origin();
@@ -56,8 +62,30 @@ pub(super) fn collect_visible_decorations(
                 block,
                 selection: view.selection.as_ref(),
             };
+            let source_context = source_buffer.and_then(|buffer| {
+                let line_index = top_level_index?;
+                let line_byte_range = buffer.lines().get(line_index)?.clone();
+                Some(crate::gpui::view::SourceBlockContext {
+                    buffer,
+                    line_index,
+                    line_byte_range,
+                    source_revealed,
+                })
+            });
             for (_, provider) in &view.decoration_providers {
-                provider.collect_decorations(&context, &mut writer);
+                match provider {
+                    crate::gpui::view::RegisteredDecorationProvider::Plain(provider) => {
+                        provider.collect_decorations(&context, &mut writer);
+                    }
+                    crate::gpui::view::RegisteredDecorationProvider::Themed(provider) => {
+                        provider.collect_decorations(
+                            &context,
+                            theme,
+                            source_context.as_ref(),
+                            &mut writer,
+                        );
+                    }
+                }
             }
             if decorate_source {
                 view.collect_source_text_decorations(block, &mut writer);
@@ -75,6 +103,9 @@ pub(super) fn collect_visible_decorations(
             if let Some(chrome) = aggregated.block.take() {
                 let first_line = paragraph.and_then(|paragraph| paragraph.lines.first());
                 let label_y = text_y + first_line.map_or(0.0, |line| line.rect.y);
+                let line_height = first_line.map_or(font_size_px * 1.25, |line| line.rect.height);
+                let gutter_x = (x - gutter_width).max(0.0);
+                let actual_gutter_width = (x - gutter_x).max(0.0);
                 let placeholder = chrome
                     .empty_placeholder
                     .filter(|_| {
@@ -97,15 +128,10 @@ pub(super) fn collect_visible_decorations(
                     placeholder,
                     gutter: chrome
                         .gutter_label
-                        .filter(|_| gutter_width > 0.0)
+                        .filter(|_| actual_gutter_width > 0.0)
                         .map(|label| {
                             (
-                                Rect::new(
-                                    x - gutter_width,
-                                    label_y,
-                                    gutter_width,
-                                    font_size_px * 1.25,
-                                ),
+                                Rect::new(gutter_x, label_y, actual_gutter_width, line_height),
                                 label,
                             )
                         }),
@@ -173,6 +199,7 @@ pub(super) fn collect_visible_decorations(
                 &block.layout,
                 block.x,
                 block.y,
+                Some(block.block_index),
                 min_y..max_y,
                 table_paint_cells,
                 &mut collect,

@@ -2,3 +2,4 @@
 
 pub mod equation;
 pub mod mermaid;
+pub mod syntax;

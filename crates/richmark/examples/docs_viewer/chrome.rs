@@ -293,7 +293,37 @@ pub fn render_header_bar(
                 cx.listener(|this, _event, _window, cx| {
                     this.document_view.update(cx, |view, cx| {
                         if let Some(currently_revealed) = view.source_syntax_revealed() {
-                            view.reveal_source(!currently_revealed, cx);
+                            let next_revealed = !currently_revealed;
+                            view.reveal_source(next_revealed, cx);
+                            let mut metrics = view.chrome_metrics();
+                            metrics.decoration_gutter_pt = if next_revealed { 40.0 } else { 0.0 };
+                            let style_override = if next_revealed {
+                                ConfigChange::Set(
+                                        StyleSheet::empty().with_style(
+                                            gpui_rich::model::style::NamedStyle {
+                                                id: gpui_rich::model::style::StyleId::NORMAL,
+                                                name: "Source".into(),
+                                                text: InlineStyle::default()
+                                                    .with_font_family("monospace")
+                                                    .with_font_size(10.0),
+                                                space_before_pt: 0.0,
+                                                space_after_pt: 0.0,
+                                                line_height:
+                                                    gpui_rich::model::style::LineHeight::Multiplier(
+                                                        1.5,
+                                                    ),
+                                            },
+                                        ),
+                                    )
+                            } else {
+                                ConfigChange::Clear
+                            };
+                            view.configure(
+                                ViewConfigPatch::new()
+                                    .with_style_override(style_override)
+                                    .with_chrome_metrics(ConfigChange::Set(metrics)),
+                                cx,
+                            );
                         }
                     });
                     cx.notify();

@@ -19,7 +19,7 @@ use documents::{
     DocumentPreset, build_blank_document, build_markdown_source_buffer, build_showcase_document,
     register_sample_assets,
 };
-use extensions::{CalloutBlockRenderer, RustSyntaxDecorationProvider, StatusBadgeRenderer};
+use extensions::{CalloutBlockRenderer, StatusBadgeRenderer};
 use gpui_kit::{
     AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
     Subscription, Window, div,
@@ -63,8 +63,12 @@ impl DocsViewerApp {
                     .with_emit_hover_events(true),
                 cx,
             )
-            .with_asset_provider(assets)
-            .with_decoration_provider(RustSyntaxDecorationProvider);
+            .with_asset_provider(assets);
+            let syntax = gpui_rich::gpui::extensions::syntax::SyntaxHighlightExtension::syntect()
+                .with_source_language("markdown");
+            if let Err(error) = view.install_syntax_highlighting_with(syntax, cx) {
+                eprintln!("docs_viewer: failed to install syntax highlighting: {error}");
+            }
             richmark::markdown_input::register_markdown_input_rules(&mut view);
             if let Err(error) = view.register_block_renderer(CalloutBlockRenderer, cx) {
                 eprintln!("docs_viewer: failed to register callout renderer: {error}");

@@ -229,17 +229,37 @@ impl RichDocumentElement {
                         .content_mask()
                         .bounds
                         .intersect(&Bounds::new(origin, size(px(rect.width), px(rect.height))));
-                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                        paint_small_label(
+                    if bounds.size.width > px(0.0) && bounds.size.height > px(0.0) {
+                        let font_size = pt_to_px(9.0, prepaint.zoom);
+                        let line_height = font_size * 1.25;
+                        let right_gap = pt_to_px(10.0, prepaint.zoom);
+                        let color = if decoration.highlight.is_some() {
+                            theme.canvas.text
+                        } else {
+                            theme.canvas.muted_text
+                        };
+                        let shaped = shape_small_label(
                             label,
-                            origin,
-                            rect.height / 1.25,
-                            theme.canvas.muted_text,
-                            &theme.ui.font_family,
+                            font_size,
+                            color,
+                            &theme.ui.mono_font_family,
                             window,
-                            cx,
                         );
-                    });
+                        let label_x = (rect.width - right_gap - f32::from(shaped.width)).max(0.0);
+                        let label_y = ((rect.height - line_height) * 0.5).max(0.0);
+                        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                            if let Err(error) = shaped.paint(
+                                origin + point(px(label_x), px(label_y)),
+                                px(line_height),
+                                gpui_kit::TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            ) {
+                                eprintln!("rich-gpui: failed to paint gutter label: {error}");
+                            }
+                        });
+                    }
                 }
             }
             if let Some(placeholder) = &prepaint.placeholder {
