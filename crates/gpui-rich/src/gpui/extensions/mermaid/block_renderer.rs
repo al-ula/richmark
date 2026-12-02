@@ -176,7 +176,7 @@ impl<S: BlockSpec<Shape = block_shape::Leaf, Data = MermaidData>> BlockRenderer
                     .into_any_element()
             }
             MermaidViewMode::Diagram => {
-                let max_body_w = (total_w - 2.0 * pad_x).max(48.0);
+                let max_body_w = (total_w - 2.0 * pad_x - 2.0).max(16.0);
                 let render_visual = self.prepare_diagram_visual(
                     block_id,
                     &context.data.source,
@@ -218,7 +218,7 @@ impl<S: BlockSpec<Shape = block_shape::Leaf, Data = MermaidData>> BlockRenderer
                     (total_w, total_w)
                 };
 
-                let max_body_w = (diagram_pane_w - 2.0 * pad_x).max(48.0);
+                let max_body_w = (diagram_pane_w - 2.0 * pad_x - 2.0).max(16.0);
                 let render_visual = self.prepare_diagram_visual(
                     block_id,
                     &context.data.source,

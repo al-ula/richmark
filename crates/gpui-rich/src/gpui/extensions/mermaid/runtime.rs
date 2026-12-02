@@ -311,7 +311,7 @@ pub(super) fn measure_diagram_body_height(
         .get(&block_id)
         .copied()
         .unwrap_or_else(|| MermaidThemePalette::light().fingerprint());
-    let max_body_w = (pane_width - 2.0 * pad_x).max(48.0);
+    let max_body_w = (pane_width - 2.0 * pad_x - 2.0).max(16.0);
     let max_body_h = pt_to_px(
         data.max_height_pt
             .unwrap_or(runtime.config.default_max_height_pt)

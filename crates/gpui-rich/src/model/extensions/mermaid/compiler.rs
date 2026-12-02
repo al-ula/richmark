@@ -3,34 +3,363 @@
 use crate::model::extensions::mermaid::{
     MermaidBackend, MermaidRenderError, MermaidSvg, MermaidThemePalette,
 };
+use fontdb::{Database, Family, ID, Query, Stretch, Style, Weight};
 use merman::svg::{
-    DeterministicTextMeasurer, DiagramThemeCompiler, DiagramThemeSpec, MeasurementProfileId,
-    MermaidThemeCompatibility, SvgEnvironment, SvgPipeline, TextMeasurementPolicy,
-    TextMeasurementProfile, TextMeasurementProfileIdentity, TextMeasurer as _,
+    DeterministicTextMeasurer, DiagramThemeCompiler, DiagramThemeSpec, FontStack,
+    MeasurementProfileId, MermaidThemeCompatibility, SvgEnvironment, SvgPipeline,
+    TextMeasurementPolicy, TextMeasurementProfile, TextMeasurementProfileIdentity,
+    TextMeasurer as _, TextStyle, ThemeTextStyle, TypographySpec,
 };
 use merman::{MermaidThemeId, OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, RwLock};
+use ttf_parser::{Face, Tag};
 
-// Merman's deterministic measurer targets narrower Trebuchet/Arial metrics than the sans-serif
-// fonts resvg uses at rasterization time, which clips node and edge labels.
-const RESVG_LABEL_WIDTH_SCALE: f64 = 1.16;
-const RESVG_SHORT_LABEL_MAX_WIDTH_PX: f64 = 32.0;
-const RESVG_SHORT_LABEL_PADDING_PX: f64 = 6.0;
+// Used when no system font face is available (for example on wasm32 or missing glyphs).
+const FALLBACK_HEURISTIC_WIDTH_SCALE: f64 = 1.25;
+// Small scale margin for subpixel hinting differences between ttf-parser advances and resvg.
+const REAL_FONT_WIDTH_MARGIN: f64 = 1.02;
+// Horizontal breathing room added to every visible label so resvg's overflow:hidden foreignObject
+// fallback never clips outer characters.
+const LABEL_HORIZONTAL_PADDING_PX: f64 = 8.0;
+
+// Ordered list of proportional Latin sans-serif fonts to prefer over fontdb's generic sans-serif
+// alias, which on Linux can resolve to a non-Latin fontconfig alias (causing usvg to fall back to
+// an arbitrary monospace face).
+const PREFERRED_SANS_FAMILIES: &[&str] = &[
+    "IBM Plex Sans",
+    "Inter",
+    "Noto Sans",
+    "Liberation Sans",
+    "DejaVu Sans",
+    "Adwaita Sans",
+    "Cantarell",
+    "Open Sans",
+    "Lato",
+    "Roboto",
+    "Segoe UI",
+    "Helvetica Neue",
+    "Arial",
+    "Helvetica",
+];
+
+type CachedFontFace = Arc<(Vec<u8>, u32)>;
+
+struct SystemFontMeasurer {
+    database: Database,
+    face_cache: RwLock<HashMap<ID, CachedFontFace>>,
+    preferred_sans_family: Option<String>,
+}
+
+impl SystemFontMeasurer {
+    fn new() -> Self {
+        let mut database = Database::new();
+        #[cfg(not(target_family = "wasm"))]
+        database.load_system_fonts();
+        let mut measurer = Self {
+            database,
+            face_cache: RwLock::new(HashMap::new()),
+            preferred_sans_family: None,
+        };
+        measurer.preferred_sans_family = measurer.find_preferred_latin_sans_family();
+        measurer
+    }
+
+    fn face_has_latin_glyphs(&self, id: ID) -> bool {
+        let Some(face_data) = self.load_face_data(id) else {
+            return false;
+        };
+        let Ok(face) = Face::parse(&face_data.0, face_data.1) else {
+            return false;
+        };
+        face.glyph_index('A').is_some()
+            && face.glyph_index('a').is_some()
+            && face.glyph_index('e').is_some()
+    }
+
+    fn find_preferred_latin_sans_family(&self) -> Option<String> {
+        for &family_name in PREFERRED_SANS_FAMILIES {
+            let query = Query {
+                families: &[Family::Name(family_name)],
+                weight: Weight::NORMAL,
+                stretch: Stretch::Normal,
+                style: Style::Normal,
+            };
+            if let Some(id) = self.database.query(&query)
+                && self.database.face(id).is_some_and(|info| !info.monospaced)
+                && self.face_has_latin_glyphs(id)
+            {
+                return Some(family_name.to_owned());
+            }
+        }
+        for info in self.database.faces() {
+            if info.monospaced || info.style != Style::Normal {
+                continue;
+            }
+            if let Some((name, _)) = info.families.first()
+                && self.face_has_latin_glyphs(info.id)
+            {
+                return Some(name.clone());
+            }
+        }
+        None
+    }
+
+    fn diagram_font_stack(&self) -> Option<FontStack> {
+        let mut stack: Vec<String> = Vec::with_capacity(6);
+        if let Some(primary) = &self.preferred_sans_family {
+            stack.push(primary.clone());
+        }
+        for fallback in [
+            "IBM Plex Sans",
+            "Noto Sans",
+            "Liberation Sans",
+            "DejaVu Sans",
+            "sans-serif",
+        ] {
+            if !stack
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(fallback))
+            {
+                stack.push(fallback.to_owned());
+            }
+        }
+        FontStack::new(stack).ok()
+    }
+
+    fn resolve_face_id(
+        &self,
+        font_family: Option<&str>,
+        weight: Weight,
+        font_style: Style,
+    ) -> Option<ID> {
+        let parsed_families = parse_css_font_families(font_family);
+        let family_refs: Vec<Family<'_>> = parsed_families
+            .iter()
+            .map(ParsedFontFamily::as_family)
+            .collect();
+        let query = Query {
+            families: &family_refs,
+            weight,
+            stretch: Stretch::Normal,
+            style: font_style,
+        };
+        if let Some(id) = self.database.query(&query)
+            && self.face_has_latin_glyphs(id)
+        {
+            return Some(id);
+        }
+        if let Some(preferred) = &self.preferred_sans_family {
+            let preferred_query = Query {
+                families: &[Family::Name(preferred.as_str())],
+                weight,
+                stretch: Stretch::Normal,
+                style: font_style,
+            };
+            if let Some(id) = self.database.query(&preferred_query) {
+                return Some(id);
+            }
+        }
+        let fallback_query = Query {
+            families: &[Family::SansSerif],
+            weight,
+            stretch: Stretch::Normal,
+            style: font_style,
+        };
+        self.database
+            .query(&fallback_query)
+            .or_else(|| self.database.faces().next().map(|face| face.id))
+    }
+
+    fn load_face_data(&self, id: ID) -> Option<CachedFontFace> {
+        if let Ok(cache) = self.face_cache.read()
+            && let Some(cached) = cache.get(&id)
+        {
+            return Some(Arc::clone(cached));
+        }
+        let loaded = self.database.with_face_data(id, |bytes, face_index| {
+            Arc::new((bytes.to_vec(), face_index))
+        })?;
+        if let Ok(mut cache) = self.face_cache.write() {
+            cache.insert(id, Arc::clone(&loaded));
+        }
+        Some(loaded)
+    }
+
+    fn measure_text_px(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        fallback: &DeterministicTextMeasurer,
+    ) -> Option<f64> {
+        let font_size = style.font_size;
+        if !font_size.is_finite() || font_size <= 0.0 {
+            return Some(0.0);
+        }
+        let weight = parse_css_font_weight(style.font_weight.as_deref());
+        let font_style = parse_css_font_style(style.font_style.as_deref());
+        let face_id = self.resolve_face_id(style.font_family.as_deref(), weight, font_style)?;
+        let face_data = self.load_face_data(face_id)?;
+        let mut face = Face::parse(&face_data.0, face_data.1).ok()?;
+        if face.is_variable() && weight != Weight::NORMAL {
+            face.set_variation(Tag::from_bytes(b"wght"), f32::from(weight.0));
+        }
+        let units_per_em = f64::from(face.units_per_em());
+        if !units_per_em.is_finite() || units_per_em <= 0.0 {
+            return None;
+        }
+        let scale = font_size / units_per_em;
+        let mut total_width = 0.0;
+        let mut char_buffer = [0u8; 4];
+        for character in text.chars() {
+            if character == '\u{00AD}' {
+                continue;
+            }
+            if let Some(advance) = face
+                .glyph_index(character)
+                .and_then(|glyph_id| face.glyph_hor_advance(glyph_id))
+            {
+                total_width += f64::from(advance) * scale;
+            } else {
+                let encoded = character.encode_utf8(&mut char_buffer);
+                total_width +=
+                    fallback.measure(encoded, style).width * FALLBACK_HEURISTIC_WIDTH_SCALE;
+            }
+        }
+        Some(total_width)
+    }
+}
+
+static SYSTEM_FONT_MEASURER: LazyLock<SystemFontMeasurer> = LazyLock::new(SystemFontMeasurer::new);
+
+enum ParsedFontFamily<'a> {
+    SansSerif,
+    Serif,
+    Monospace,
+    Cursive,
+    Fantasy,
+    Name(&'a str),
+}
+
+impl<'a> ParsedFontFamily<'a> {
+    fn as_family(&self) -> Family<'a> {
+        match self {
+            Self::SansSerif => Family::SansSerif,
+            Self::Serif => Family::Serif,
+            Self::Monospace => Family::Monospace,
+            Self::Cursive => Family::Cursive,
+            Self::Fantasy => Family::Fantasy,
+            Self::Name(name) => Family::Name(name),
+        }
+    }
+}
+
+fn parse_css_font_families(raw: Option<&str>) -> Vec<ParsedFontFamily<'_>> {
+    let mut families = Vec::new();
+    if let Some(stack) = raw {
+        for entry in stack.split(',') {
+            let trimmed = entry
+                .trim()
+                .trim_matches(|character| character == '"' || character == '\'')
+                .trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let parsed = if trimmed.eq_ignore_ascii_case("sans-serif")
+                || trimmed.eq_ignore_ascii_case("system-ui")
+                || trimmed.eq_ignore_ascii_case("ui-sans-serif")
+                || trimmed.eq_ignore_ascii_case("-apple-system")
+                || trimmed.eq_ignore_ascii_case("blinkmacsystemfont")
+            {
+                ParsedFontFamily::SansSerif
+            } else if trimmed.eq_ignore_ascii_case("serif")
+                || trimmed.eq_ignore_ascii_case("ui-serif")
+            {
+                ParsedFontFamily::Serif
+            } else if trimmed.eq_ignore_ascii_case("monospace")
+                || trimmed.eq_ignore_ascii_case("ui-monospace")
+            {
+                ParsedFontFamily::Monospace
+            } else if trimmed.eq_ignore_ascii_case("cursive") {
+                ParsedFontFamily::Cursive
+            } else if trimmed.eq_ignore_ascii_case("fantasy") {
+                ParsedFontFamily::Fantasy
+            } else {
+                ParsedFontFamily::Name(trimmed)
+            };
+            families.push(parsed);
+        }
+    }
+    if families.is_empty() {
+        families.push(ParsedFontFamily::SansSerif);
+    }
+    families
+}
+
+fn parse_css_font_weight(raw: Option<&str>) -> Weight {
+    let Some(trimmed) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Weight::NORMAL;
+    };
+    if trimmed.eq_ignore_ascii_case("bold") || trimmed.eq_ignore_ascii_case("bolder") {
+        return Weight::BOLD;
+    }
+    if trimmed.eq_ignore_ascii_case("normal") || trimmed.eq_ignore_ascii_case("lighter") {
+        return Weight::NORMAL;
+    }
+    trimmed
+        .parse::<u16>()
+        .ok()
+        .map(|numeric| Weight(numeric.clamp(1, 1000)))
+        .unwrap_or(Weight::NORMAL)
+}
+
+fn parse_css_font_style(raw: Option<&str>) -> Style {
+    let Some(trimmed) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Style::Normal;
+    };
+    if trimmed.eq_ignore_ascii_case("italic") {
+        Style::Italic
+    } else if trimmed
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("oblique"))
+    {
+        Style::Oblique
+    } else {
+        Style::Normal
+    }
+}
+
+fn measure_label_width_px(
+    text: &str,
+    style: &TextStyle,
+    fallback: &DeterministicTextMeasurer,
+) -> f64 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let measured = match SYSTEM_FONT_MEASURER.measure_text_px(text, style, fallback) {
+        Some(width) => width * REAL_FONT_WIDTH_MARGIN,
+        None => fallback.measure(text, style).width * FALLBACK_HEURISTIC_WIDTH_SCALE,
+    };
+    if !measured.is_finite() || measured <= 0.0 {
+        return 0.0;
+    }
+    if text.trim().is_empty() {
+        measured
+    } else {
+        measured + LABEL_HORIZONTAL_PADDING_PX
+    }
+}
 
 fn resvg_svg_environment() -> SvgEnvironment {
-    let base = DeterministicTextMeasurer::default();
-    let measurer = DeterministicTextMeasurer::default().with_width_callback(move |text, style| {
-        let scaled = base.measure(text, style).width * RESVG_LABEL_WIDTH_SCALE;
-        if scaled > 0.0 && scaled < RESVG_SHORT_LABEL_MAX_WIDTH_PX {
-            scaled + RESVG_SHORT_LABEL_PADDING_PX
-        } else {
-            scaled
-        }
-    });
+    let fallback = DeterministicTextMeasurer::default();
+    let measurer = DeterministicTextMeasurer::default()
+        .with_width_callback(move |text, style| measure_label_width_px(text, style, &fallback));
     let environment = SvgEnvironment::deterministic();
-    let Ok(profile_id) = MeasurementProfileId::new("gpui-rich-resvg-sans") else {
+    let Ok(profile_id) = MeasurementProfileId::new("gpui-rich-resvg-fontdb") else {
         return environment;
     };
-    let Ok(identity) = TextMeasurementProfileIdentity::new(profile_id, "1") else {
+    let Ok(identity) = TextMeasurementProfileIdentity::new(profile_id, "3") else {
         return environment;
     };
     environment.with_text_measurement_policy(TextMeasurementPolicy::uniform(
@@ -80,7 +409,13 @@ impl MermaidBackend for BuiltInMermaidBackend {
         if let Ok(updated) = compatibility.clone().with_dark_mode(palette.dark) {
             compatibility = updated;
         }
-        let theme_spec = DiagramThemeSpec::new().with_mermaid_compatibility(compatibility);
+        let mut theme_spec = DiagramThemeSpec::new().with_mermaid_compatibility(compatibility);
+        if let Some(font_stack) = SYSTEM_FONT_MEASURER.diagram_font_stack() {
+            theme_spec = theme_spec.with_typography(
+                TypographySpec::default()
+                    .with_default(ThemeTextStyle::default().with_font_stack(font_stack)),
+            );
+        }
         if let Ok(compiled_theme) = DiagramThemeCompiler::new().compile(theme_spec) {
             request = request.with_theme(compiled_theme);
         }
@@ -102,5 +437,58 @@ impl MermaidBackend for BuiltInMermaidBackend {
                 "Mermaid renderer returned an unexpected output format",
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::extensions::mermaid::extract_svg_labels;
+
+    #[test]
+    fn er_relationship_label_width_includes_real_font_metrics_and_padding() {
+        let stack_css = SYSTEM_FONT_MEASURER
+            .preferred_sans_family
+            .as_deref()
+            .unwrap_or("sans-serif");
+        let style = TextStyle {
+            font_family: Some(stack_css.to_owned()),
+            font_size: 14.0,
+            font_weight: None,
+            font_style: None,
+        };
+        let fallback = DeterministicTextMeasurer::default();
+        assert_eq!(measure_label_width_px("", &style, &fallback), 0.0);
+
+        let measured = measure_label_width_px("references", &style, &fallback);
+        if let Some(raw_font_width) =
+            SYSTEM_FONT_MEASURER.measure_text_px("references", &style, &fallback)
+        {
+            assert!(
+                measured >= raw_font_width + LABEL_HORIZONTAL_PADDING_PX,
+                "expected padded width ({measured}) >= raw font width ({raw_font_width}) + padding"
+            );
+        }
+
+        let source = "erDiagram\n    DOCUMENT ||--o{ FOOTNOTE : references\n";
+        let svg = BuiltInMermaidBackend::new()
+            .render_svg(source, &MermaidThemePalette::dark())
+            .expect("compile ER diagram");
+        if let Some(primary) = &SYSTEM_FONT_MEASURER.preferred_sans_family {
+            assert!(
+                svg.svg.contains(primary.as_str()),
+                "expected compiled SVG to declare resolved sans-serif family '{primary}'"
+            );
+        }
+        let (_, labels) = extract_svg_labels(&svg.svg, svg.intrinsic_width, svg.intrinsic_height);
+        let references = labels
+            .iter()
+            .find(|label| label.text == "references")
+            .expect("extracted references label");
+        assert!(
+            f64::from(references.width) >= measured - 1.0,
+            "expected SVG label box width ({}) >= measured width ({measured})",
+            references.width
+        );
     }
 }

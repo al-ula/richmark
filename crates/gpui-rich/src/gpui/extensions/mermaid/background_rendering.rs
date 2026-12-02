@@ -87,7 +87,10 @@ impl<S> MermaidBlockRenderer<S> {
             };
 
         let target_width_dev = quantize_device_px(display_width * scale_factor);
-        let target_height_dev = ((display_height * scale_factor).round() as u32).max(16);
+        let target_height_dev = ((target_width_dev as f32)
+            * (display_height / display_width.max(1.0)))
+        .round()
+        .clamp(16.0, 8192.0) as u32;
         let raster_key = RasterKey {
             source_hash: compile_key.source_hash,
             theme_hash: compile_key.theme_hash,
@@ -319,7 +322,9 @@ fn run_background_compile_and_raster(
         zoom,
     );
     let target_width_dev = quantize_device_px(fitted_w * scale_factor);
-    let target_height_dev = ((fitted_h * scale_factor).round() as u32).max(16);
+    let target_height_dev = ((target_width_dev as f32) * (fitted_h / fitted_w.max(1.0)))
+        .round()
+        .clamp(16.0, 8192.0) as u32;
     let raster_key = RasterKey {
         source_hash: initial_raster_key.source_hash,
         theme_hash: initial_raster_key.theme_hash,

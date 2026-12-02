@@ -3097,6 +3097,7 @@ version = "0.1.0-pre.3"
 dependencies = [
  "base64 0.22.1",
  "emojis",
+ "fontdb",
  "gpui-kit",
  "image",
  "merman",
@@ -3111,6 +3112,7 @@ dependencies = [
  "smallvec",
  "syntect",
  "tiny-skia",
+ "ttf-parser",
  "two-face",
  "unicode-bidi",
  "unicode-linebreak",
