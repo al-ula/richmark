@@ -95,6 +95,14 @@ pub(in super::super) fn parse_bare_autolink(
         ));
     }
 
+    if let Some(after_mailto) = input.strip_prefix("mailto:")
+        && let Some((_, target, email_len)) = parse_bare_email(after_mailto)
+    {
+        let total = 7 + email_len;
+        let display = input.get(..total)?;
+        return Some((display, target, total));
+    }
+
     parse_bare_email(input)
 }
 
@@ -167,6 +175,16 @@ fn trim_gfm_trailing_punctuation(mut url: &str) -> &str {
         if let Some(last) = url.chars().next_back() {
             if matches!(last, '?' | '!' | '.' | ',' | ':' | '*' | '_' | '~') {
                 url = &url[..url.len() - last.len_utf8()];
+                continue;
+            }
+            if last == ';'
+                && let Some(amp) = url.rfind('&')
+                && amp + 1 < url.len() - 1
+                && url[amp + 1..url.len() - 1]
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric())
+            {
+                url = &url[..amp];
                 continue;
             }
             if last == ')' {

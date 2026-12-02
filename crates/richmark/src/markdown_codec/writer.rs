@@ -4,6 +4,7 @@ use gpui_rich::model::block::{
     BlockId, BlockKind, BlockNode, Document, ListId, ListKind, TableBlock, block_kinds,
 };
 use gpui_rich::model::codec::CodecError;
+use gpui_rich::model::edit::structure::ordered_list_markers;
 use gpui_rich::model::extensions::equation::{
     EQUATION_BLOCK_KIND, EquationBlockData, INLINE_EQUATION_KIND, InlineEquationData,
 };
@@ -19,6 +20,7 @@ use std::collections::HashMap;
 struct FootnoteEncodingMaps {
     by_anchor: HashMap<AnchorId, u32>,
     by_block: HashMap<BlockId, u32>,
+    ordered_markers: HashMap<BlockId, String>,
 }
 
 pub(super) fn encode_markdown_document(
@@ -40,6 +42,7 @@ pub(super) fn encode_markdown_document(
     let footnotes = FootnoteEncodingMaps {
         by_anchor,
         by_block,
+        ordered_markers: ordered_list_markers(document),
     };
     encode_markdown_blocks(document.blocks(), "", config, &footnotes, output)
 }
@@ -107,11 +110,16 @@ fn encode_markdown_blocks(
                                 }
                             }
                             ListKind::Ordered(_) => {
-                                let counter = ordered_counters
-                                    .entry((item.list_id, item.indent_level))
-                                    .or_insert(0);
-                                *counter += 1;
-                                output.push_str(&format!("{counter}. "));
+                                if let Some(marker) = footnotes.ordered_markers.get(&block.id()) {
+                                    output.push_str(marker);
+                                    output.push_str(". ");
+                                } else {
+                                    let counter = ordered_counters
+                                        .entry((item.list_id, item.indent_level))
+                                        .or_insert(0);
+                                    *counter += 1;
+                                    output.push_str(&format!("{counter}. "));
+                                }
                             }
                         }
                         output.push_str(&encode_markdown_inline(content, config, footnotes));
@@ -379,7 +387,7 @@ fn encode_markdown_inline(
         let style = &span.style;
         let mut formatted = inner;
         if style.inline_code == Some(true) {
-            formatted = format!("`{formatted}`");
+            formatted = format_markdown_code_span(&formatted);
         } else {
             if style
                 .weight
@@ -412,6 +420,28 @@ fn encode_markdown_inline(
         output.push_str(&formatted);
     }
     output
+}
+
+fn format_markdown_code_span(code: &str) -> String {
+    let mut max_run = 0usize;
+    let mut current_run = 0usize;
+    for byte in code.bytes() {
+        if byte == b'`' {
+            current_run += 1;
+            max_run = max_run.max(current_run);
+        } else {
+            current_run = 0;
+        }
+    }
+    let fence = "`".repeat(max_run + 1);
+    let needs_pad = code.starts_with('`')
+        || code.ends_with('`')
+        || (code.starts_with(' ') && code.ends_with(' ') && !code.bytes().all(|b| b == b' '));
+    if needs_pad {
+        format!("{fence} {code} {fence}")
+    } else {
+        format!("{fence}{code}{fence}")
+    }
 }
 
 fn format_markdown_link(label: &str, link: &LinkTarget) -> String {

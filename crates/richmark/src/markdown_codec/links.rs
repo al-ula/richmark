@@ -2,6 +2,7 @@ mod autolinks;
 
 pub(super) use self::autolinks::{parse_angle_autolink, parse_bare_autolink};
 use super::MarkdownCodecConfig;
+use super::inline::decode_entities_in_string;
 use super::source_edits::{is_code_fence_close, parse_code_fence_open};
 use gpui_rich::model::anchors::AnchorId;
 use gpui_rich::model::style::LinkTarget;
@@ -241,9 +242,14 @@ pub(super) fn parse_link_reference_definition(
         return None;
     }
     let after_colon = trimmed_start.get(after_label..)?.strip_prefix(':')?;
-    let rest = after_colon.trim_start_matches([' ', '\t']);
+    let mut rest = after_colon.trim_start_matches([' ', '\t']);
+    let mut dest_line = 0usize;
     if rest.is_empty() {
-        return None;
+        dest_line = 1;
+        rest = lines.get(1)?.trim_start_matches([' ', '\t']);
+        if rest.is_empty() {
+            return None;
+        }
     }
 
     let (href, dest_len) = parse_destination_token(rest, false)?;
@@ -255,7 +261,7 @@ pub(super) fn parse_link_reference_definition(
     let tail = after_dest.get(ws_len..)?;
 
     if tail.is_empty() {
-        if let Some(next_line) = lines.get(1) {
+        if let Some(next_line) = lines.get(dest_line + 1) {
             let next_trimmed = next_line.trim();
             if !next_trimmed.is_empty()
                 && let Some((title, title_len)) = parse_link_title(next_trimmed)
@@ -269,11 +275,11 @@ pub(super) fn parse_link_reference_definition(
                         href,
                         title: Some(title),
                     },
-                    2,
+                    dest_line + 2,
                 ));
             }
         }
-        return Some((normalized, LinkTarget { href, title: None }, 1));
+        return Some((normalized, LinkTarget { href, title: None }, dest_line + 1));
     }
 
     if ws_len == 0 {
@@ -289,7 +295,7 @@ pub(super) fn parse_link_reference_definition(
             href,
             title: Some(title),
         },
-        1,
+        dest_line + 1,
     ))
 }
 
@@ -484,7 +490,7 @@ fn parse_destination_token(input: &str, stop_at_unbalanced_paren: bool) -> Optio
                         return None;
                     }
                 }
-                '>' => return Some((out, 1 + idx + 1)),
+                '>' => return Some((decode_entities_in_string(&out), 1 + idx + 1)),
                 '<' | '\n' | '\r' => return None,
                 _ => out.push(ch),
             }
@@ -542,7 +548,7 @@ fn parse_destination_token(input: &str, stop_at_unbalanced_paren: bool) -> Optio
     if end == 0 || paren_depth != 0 {
         return None;
     }
-    Some((out, end))
+    Some((decode_entities_in_string(&out), end))
 }
 
 fn parse_link_title(input: &str) -> Option<(String, usize)> {
@@ -568,7 +574,7 @@ fn parse_link_title(input: &str) -> Option<(String, usize)> {
                 return None;
             }
         } else if ch == close {
-            return Some((out, 1 + idx + 1));
+            return Some((decode_entities_in_string(&out), 1 + idx + 1));
         } else if open == '(' && ch == '(' {
             return None;
         } else {

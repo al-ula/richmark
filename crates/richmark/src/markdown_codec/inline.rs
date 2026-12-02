@@ -1,3 +1,8 @@
+mod delimiters;
+mod entities;
+
+use self::delimiters::{parse_code_span, parse_delimited};
+pub(super) use self::entities::{decode_entities_in_string, parse_html_entity};
 use super::MarkdownCodecConfig;
 use super::links::{
     FootnoteTarget, MarkdownLinkContext, normalize_label, parse_angle_autolink,
@@ -60,6 +65,10 @@ pub(super) fn parse_markdown_inline_math(rest: &str) -> Option<(&str, usize)> {
 pub(super) trait MarkdownInlineOutput {
     fn text(&mut self, text: &str, range: Range<usize>, style: &InlineStyle);
 
+    fn substituted(&mut self, text: &str, range: Range<usize>, style: &InlineStyle) {
+        self.text(text, range, style);
+    }
+
     fn syntax(&mut self, _range: Range<usize>) {}
 
     fn object(
@@ -109,6 +118,10 @@ impl MarkdownInlineOutput for SourceMarkdownInline<'_> {
         }
     }
 
+    fn substituted(&mut self, _text: &str, _range: Range<usize>, _style: &InlineStyle) {
+        self.has_objects = true;
+    }
+
     fn syntax(&mut self, range: Range<usize>) {
         if !range.is_empty() {
             self.hidden.push(range);
@@ -146,6 +159,17 @@ impl MarkdownInlineOutput for MappedMarkdownInline<'_> {
         self.append_gap(range.start);
         self.content.push_text(text, style.clone());
         self.from = range.end;
+    }
+
+    fn substituted(&mut self, text: &str, range: Range<usize>, style: &InlineStyle) {
+        self.append_gap(range.start);
+        let start = self.content.len();
+        self.content.push_text(text, style.clone());
+        self.from = range.end;
+        self.objects.push(SourceChange {
+            old: range,
+            new: start..self.content.len(),
+        });
     }
 
     fn syntax(&mut self, range: Range<usize>) {
@@ -202,15 +226,17 @@ pub(super) fn project_source_inline(
     inline.append_gap(text.len());
     mapping.hidden = inline.hidden;
     if !inline.objects.is_empty() {
-        // Compose the physical-line substitutions with the inline-object substitutions.
+        // Compose the physical-line substitutions with inline-object/entity substitutions.
         let mut breaks = mapping.substitutions.iter().peekable();
         let mut composed = Vec::with_capacity(mapping.substitutions.len() + inline.objects.len());
-        let mut removed = 0;
+        let mut delta: isize = 0;
+        let shift =
+            |value: usize, offset: isize| -> usize { (value as isize + offset).max(0) as usize };
         for object in inline.objects {
             while let Some(edit) = breaks.next_if(|edit| edit.new.end <= object.old.start) {
                 composed.push(SourceChange {
                     old: edit.old.clone(),
-                    new: edit.new.start - removed..edit.new.end - removed,
+                    new: shift(edit.new.start, delta)..shift(edit.new.end, delta),
                 });
             }
             let (Some(start), Some(end)) = (
@@ -223,7 +249,7 @@ pub(super) fn project_source_inline(
                 .next_if(|edit| edit.new.start < object.old.end)
                 .is_some()
             {}
-            removed += object.old.len() - object.new.len();
+            delta += object.new.len() as isize - object.old.len() as isize;
             composed.push(SourceChange {
                 old: start..end,
                 new: object.new,
@@ -231,7 +257,7 @@ pub(super) fn project_source_inline(
         }
         composed.extend(breaks.map(|edit| SourceChange {
             old: edit.old.clone(),
-            new: edit.new.start - removed..edit.new.end - removed,
+            new: shift(edit.new.start, delta)..shift(edit.new.end, delta),
         }));
         mapping.substitutions = composed;
     }
@@ -258,14 +284,39 @@ pub(super) fn parse_markdown_inline_into(
             );
         };
         let offset = base + cursor;
+        let prev_char = input
+            .get(..cursor)
+            .and_then(|before| before.chars().next_back());
         let consumed = if rest.starts_with('\\')
             && let Some(ch) = rest.chars().nth(1)
+            && ch.is_ascii_punctuation()
         {
             flush_literal(output, literal_start, cursor);
             output.syntax(offset..offset + 1);
             let end = 1 + ch.len_utf8();
             output.text(&rest[1..end], offset + 1..offset + end, active_style);
             end
+        } else if rest.starts_with('&')
+            && let Some((decoded, consumed)) = parse_html_entity(rest)
+        {
+            flush_literal(output, literal_start, cursor);
+            output.substituted(&decoded, offset..offset + consumed, active_style);
+            consumed
+        } else if rest.starts_with('`') {
+            if let Some((inner, consumed)) = parse_code_span(rest) {
+                flush_literal(output, literal_start, cursor);
+                let start = offset + (inner.as_ptr() as usize - rest.as_ptr() as usize);
+                let end = start + inner.len();
+                output.syntax(offset..start);
+                let style = active_style.merge(&InlineStyle::code());
+                output.text(inner, start..end, &style);
+                output.syntax(end..offset + consumed);
+                consumed
+            } else {
+                // Skip the entire unmatched backtick run as literal text.
+                cursor += rest.bytes().take_while(|&byte| byte == b'`').count();
+                continue;
+            }
         } else if config.math_expressions
             && let Some((math_source, consumed)) = parse_markdown_inline_math(rest)
         {
@@ -312,7 +363,7 @@ pub(super) fn parse_markdown_inline_into(
             output.syntax(end..offset + consumed);
             consumed
         } else if let Some((inner, consumed, overlay, literal)) =
-            markdown_style_span(rest, active_style.link.is_none(), links)
+            markdown_style_span(rest, prev_char, active_style.link.is_none(), links)
         {
             flush_literal(output, literal_start, cursor);
             let start = offset + (inner.as_ptr() as usize - rest.as_ptr() as usize);
@@ -327,12 +378,7 @@ pub(super) fn parse_markdown_inline_into(
             output.syntax(end..offset + consumed);
             consumed
         } else if active_style.link.is_none()
-            && let Some((display, target, consumed)) = parse_bare_autolink(
-                rest,
-                input
-                    .get(..cursor)
-                    .and_then(|before| before.chars().next_back()),
-            )
+            && let Some((display, target, consumed)) = parse_bare_autolink(rest, prev_char)
         {
             flush_literal(output, literal_start, cursor);
             let style = active_style.merge(&style_with_link(target));
@@ -391,14 +437,10 @@ fn resolve_footnote_object(
 
 fn markdown_style_span<'a>(
     rest: &'a str,
+    prev_char: Option<char>,
     allow_links: bool,
     links: &MarkdownLinkContext,
 ) -> Option<(&'a str, usize, InlineStyle, bool)> {
-    if let Some(tail) = rest.strip_prefix('`')
-        && let Some(close) = tail.find('`')
-    {
-        return Some((&tail[..close], close + 2, InlineStyle::code(), true));
-    }
     if allow_links
         && rest.starts_with('[')
         && let Some((label, target, consumed)) = parse_link_or_image(rest, 1, links)
@@ -418,30 +460,15 @@ fn markdown_style_span<'a>(
         ("~~", InlineStyle::default().with_strikethrough(true)),
         ("*", InlineStyle::italic()),
         ("_", InlineStyle::italic()),
+        ("~", InlineStyle::default().with_strikethrough(true)),
     ] {
         if rest.starts_with(marker)
-            && let Some((inner, consumed)) = parse_delimited(rest, marker)
+            && let Some((inner, consumed)) = parse_delimited(rest, marker, prev_char)
         {
             return Some((inner, consumed, overlay, false));
         }
     }
     None
-}
-
-fn parse_delimited<'a>(input: &'a str, marker: &str) -> Option<(&'a str, usize)> {
-    let after_open = input.strip_prefix(marker)?;
-    if after_open.is_empty() || after_open.starts_with(' ') {
-        return None;
-    }
-    let close_pos = after_open.find(marker)?;
-    if close_pos == 0 {
-        return None;
-    }
-    let inner = &after_open[..close_pos];
-    if inner.ends_with(' ') {
-        return None;
-    }
-    Some((inner, marker.len() + close_pos + marker.len()))
 }
 
 fn parse_inline_html_tag(input: &str) -> Option<(&str, usize, InlineStyle)> {

@@ -392,3 +392,74 @@ fn markdown_codec_reports_payload_serialization_failure() {
         Err(CodecError::Serialize { .. })
     ));
 }
+
+#[test]
+fn commonmark_and_gfm_inline_compliance() {
+    let markdown = "\
+foo_bar_baz _italic_ **bold** ~one~ ~~two~~ ~~~three~~~ `` `tick` `` \\*lit\\* \\a &amp; &#65; &#x1F600; \
+https://example.com/a&amp; mailto:dev@example.com [ref][nextline]\n\n\
+[nextline]:\n  https://next.example/a&amp;b \"A &amp; B\"\n";
+    let encoded = EncodedDocument::<MarkdownFormat>::from_raw(markdown);
+    let doc = MarkdownCodec.decode(&encoded).expect("decode inline");
+    let inline = doc.blocks()[0].kind().inline_content().expect("paragraph");
+
+    assert!(inline.text.contains("foo_bar_baz"));
+    assert!(inline.text.contains("~~~three~~~"));
+    assert!(inline.text.contains("*lit*"));
+    assert!(inline.text.contains("\\a"));
+    assert!(inline.text.contains("& A 😀"));
+
+    assert!(
+        !inline
+            .spans
+            .iter()
+            .any(|s| s.style.italic == Some(true) && inline.text[s.range.clone()].contains("bar"))
+    );
+    assert!(
+        inline
+            .spans
+            .iter()
+            .any(|s| s.style.italic == Some(true) && &inline.text[s.range.clone()] == "italic")
+    );
+    assert!(inline.spans.iter().any(|s| {
+        s.style.weight == Some(FontWeight::BOLD) && &inline.text[s.range.clone()] == "bold"
+    }));
+    assert!(
+        inline
+            .spans
+            .iter()
+            .any(|s| s.style.strikethrough == Some(true) && &inline.text[s.range.clone()] == "one")
+    );
+    assert!(
+        inline
+            .spans
+            .iter()
+            .any(|s| s.style.strikethrough == Some(true) && &inline.text[s.range.clone()] == "two")
+    );
+    assert!(
+        inline
+            .spans
+            .iter()
+            .any(|s| s.style.inline_code == Some(true) && &inline.text[s.range.clone()] == "`tick`")
+    );
+    assert!(inline.spans.iter().any(|s| {
+        s.style
+            .link
+            .as_ref()
+            .is_some_and(|l| l.href == "https://example.com/a")
+    }));
+    assert!(inline.spans.iter().any(|s| {
+        s.style
+            .link
+            .as_ref()
+            .is_some_and(|l| l.href == "mailto:dev@example.com")
+    }));
+    assert!(inline.spans.iter().any(|s| {
+        s.style.link.as_ref().is_some_and(|l| {
+            l.href == "https://next.example/a&b" && l.title.as_deref() == Some("A & B")
+        })
+    }));
+
+    let re_encoded = MarkdownCodec.encode(&doc).expect("encode inline");
+    assert!(re_encoded.as_str().contains("`` `tick` ``"));
+}

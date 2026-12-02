@@ -173,7 +173,7 @@ pub(super) fn hit_test_layout_recursive<B: GlyphBackend>(
     local: Point,
     path_prefix: &mut smallvec::SmallVec<[PathSegment; 4]>,
 ) -> Option<CanvasHitResult> {
-    if let Some(chrome_hit) = hit_test_block_chrome(layout, local, layout.id) {
+    if let Some(chrome_hit) = hit_test_block_chrome(layout, local, layout.id, false) {
         return Some(chrome_hit);
     }
     if let Some(hit) = layout.hit_test_local(local) {
@@ -307,6 +307,7 @@ pub(super) fn hit_test_block_chrome<B: GlyphBackend>(
     layout: &BlockLayout<B>,
     local: Point,
     block_id: BlockId,
+    allow_heading_collapse: bool,
 ) -> Option<CanvasHitResult> {
     let empty_hit = HitResult {
         offset: 0,
@@ -315,7 +316,9 @@ pub(super) fn hit_test_block_chrome<B: GlyphBackend>(
         link: None,
     };
     match &layout.kind {
-        BlockLayoutKind::Heading { chevron_rect, .. } if chevron_rect.contains(local) => {
+        BlockLayoutKind::Heading { chevron_rect, .. }
+            if allow_heading_collapse && chevron_rect.contains(local) =>
+        {
             Some(CanvasHitResult {
                 pos: DocPos::top_level(block_id, 0),
                 affinity: Affinity::Downstream,

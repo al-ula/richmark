@@ -363,7 +363,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
         let local = Point::new(canvas_point.x - bx, canvas_point.y - by);
 
         // Check interactive block chrome hit targets (heading chevron, checklist box, code copy button).
-        if let Some(chrome_hit) = hit_test_block_chrome(&layout, local, block.id) {
+        if let Some(chrome_hit) = hit_test_block_chrome(&layout, local, block.id, true) {
             return Some(chrome_hit);
         }
 

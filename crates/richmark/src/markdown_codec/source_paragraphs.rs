@@ -1,6 +1,11 @@
-use super::blocks::{parse_source_heading, quote_prefix};
+use super::blocks::{
+    parse_source_heading, quote_prefix, strip_fence_body_indent, strip_up_to_three_spaces,
+};
 use super::inline::project_source_inline;
-use super::links::{MarkdownLinkContext, is_definition_line};
+use super::links::{
+    MarkdownLinkContext, is_definition_line, parse_footnote_definition,
+    parse_link_reference_definition,
+};
 use super::source_edits::{
     build_markdown_table_row, is_code_fence_close, is_horizontal_rule, looks_like_table_row,
     parse_code_fence_open, parse_list_item_line, parse_table_separator, split_table_row,
@@ -8,7 +13,7 @@ use super::source_edits::{
 use super::source_tables::source_table_alignments;
 use super::{MarkdownCodecConfig, MarkdownSourcePresentation};
 use gpui_rich::model::block::{
-    BlockId, BlockKind, BlockNode, ColumnSpec, Document, TableBlock, TableBorderStyle,
+    BlockId, BlockKind, BlockNode, ColumnSpec, Document, ListId, TableBlock, TableBorderStyle,
 };
 use gpui_rich::model::extensions::equation::{EquationBlockData, EquationBlockSpec};
 use gpui_rich::model::extensions::mermaid::{MermaidData, MermaidSpec};
@@ -77,12 +82,63 @@ fn build_source_quote(
                 links,
                 maps,
             ));
+        } else if let Some((heading_level, heading_body)) = parse_source_heading(body) {
+            let line_range = source.lines()[start + index].clone();
+            let line_text = &source.text()[line_range.clone()];
+            let body_start = if heading_body.is_empty() {
+                line_text.len()
+            } else {
+                heading_body.as_ptr() as usize - line_text.as_ptr() as usize
+            };
+            let body_end = body_start + heading_body.len();
+            let mut map = SourceTextMap {
+                source: line_range,
+                substitutions: Vec::new(),
+                hidden: Vec::new(),
+            };
+            let content = project_source_inline(
+                line_text,
+                body_start..body_end,
+                presentation.config,
+                links,
+                &mut map,
+            );
+            maps.push(map);
+            children.push(BlockNode::new(
+                BlockId(0),
+                BlockKind::heading(heading_level, false, content),
+                BlockStyle::named(StyleId::heading(heading_level)),
+            ));
+        } else if let Some(item) = parse_list_item_line(body) {
+            let (content, map) = build_source_paragraph(
+                source,
+                start + index..start + index + 1,
+                |_| item.body,
+                presentation,
+                links,
+            );
+            maps.push(map);
+            children.push(BlockNode::new(
+                BlockId(0),
+                BlockKind::list_item(
+                    ListId(depth as u64 + 1),
+                    item.kind,
+                    item.indent_level,
+                    item.checked,
+                    content,
+                ),
+                BlockStyle::default()
+                    .with_indent(24.0 * (f32::from(item.indent_level) + 1.0), 0.0)
+                    .with_spacing(None, Some(4.0)),
+            ));
         } else {
             if presentation.paragraph_mode && !body.trim().is_empty() {
-                while quoted
-                    .get(end)
-                    .is_some_and(|&(level, body)| level == depth && !body.trim().is_empty())
-                {
+                while quoted.get(end).is_some_and(|&(level, body)| {
+                    level == depth
+                        && !body.trim().is_empty()
+                        && parse_source_heading(body).is_none()
+                        && parse_list_item_line(body).is_none()
+                }) {
                     end += 1;
                 }
             }
@@ -167,6 +223,8 @@ pub(super) fn project_source_paragraph(
             break;
         }
         if !is_source_paragraph_continuation(next, config)
+            || parse_link_reference_definition(&lines[end..]).is_some()
+            || parse_footnote_definition(&lines[end..]).is_some()
             || source_table_alignments(
                 next,
                 lines.get(end + 1).copied(),
@@ -196,7 +254,7 @@ pub(super) fn project_source_paragraph(
     })
 }
 
-fn build_source_paragraph<'a>(
+pub(super) fn build_source_paragraph<'a>(
     source: &SourceBuffer,
     lines: Range<usize>,
     body: impl Fn(usize) -> &'a str,
@@ -278,12 +336,18 @@ pub(super) fn parse_markdown_fence(
     config: MarkdownCodecConfig,
     document: &mut Document,
 ) -> Option<(BlockNode, usize)> {
-    let (fence_char, fence_len, language) = parse_code_fence_open(lines.first()?.trim())?;
+    let (stripped_open, indent_spaces) = strip_up_to_three_spaces(lines.first()?)?;
+    let (fence_char, fence_len, language) = parse_code_fence_open(stripped_open)?;
     let body = &lines[1..];
-    let close = body
+    let close = body.iter().position(|line| {
+        strip_up_to_three_spaces(line)
+            .is_some_and(|(rest, _)| is_code_fence_close(rest.trim_end(), fence_char, fence_len))
+    });
+    let text = body[..close.unwrap_or(body.len())]
         .iter()
-        .position(|line| is_code_fence_close(line.trim(), fence_char, fence_len));
-    let text = body[..close.unwrap_or(body.len())].join("\n");
+        .map(|line| strip_fence_body_indent(line, indent_spaces))
+        .collect::<Vec<_>>()
+        .join("\n");
     let (kind, style) = match language.as_deref() {
         Some(language) if config.mermaid_fences && language.eq_ignore_ascii_case("mermaid") => (
             BlockKind::leaf::<MermaidSpec>(MermaidData::new(text)),
@@ -316,7 +380,10 @@ pub(super) fn parse_markdown_table(
     }
     let alignments = parse_table_separator(lines.get(1)?.trim())?;
     let header_cells = split_table_row(header);
-    let col_count = header_cells.len().max(alignments.len()).max(1);
+    if header_cells.len() != alignments.len() {
+        return None;
+    }
+    let col_count = alignments.len().max(1);
     let mut rows = vec![build_markdown_table_row(
         &header_cells,
         &alignments,
@@ -365,14 +432,22 @@ pub(super) fn parse_source_markdown_fence(
     let config = presentation.config;
     let lines = all_lines.get(line_index..)?;
     let opening_line = *lines.first()?;
-    let (fence_char, fence_len, language) = parse_code_fence_open(opening_line.trim())?;
+    let (stripped_open, indent_spaces) = strip_up_to_three_spaces(opening_line)?;
+    let (fence_char, fence_len, language) = parse_code_fence_open(stripped_open)?;
     let body = lines.get(1..).unwrap_or(&[]);
-    let close = body
-        .iter()
-        .position(|line| is_code_fence_close(line.trim(), fence_char, fence_len));
+    let close = body.iter().position(|line| {
+        strip_up_to_three_spaces(line)
+            .is_some_and(|(rest, _)| is_code_fence_close(rest.trim_end(), fence_char, fence_len))
+    });
     let body_line_count = close.unwrap_or(body.len());
     let len = close.map_or(lines.len(), |end| end + 2);
-    let text = body.get(..body_line_count).unwrap_or(&[]).join("\n");
+    let text = body
+        .get(..body_line_count)
+        .unwrap_or(&[])
+        .iter()
+        .map(|line| strip_fence_body_indent(line, indent_spaces))
+        .collect::<Vec<_>>()
+        .join("\n");
 
     if let Some(language_name) = language.as_deref() {
         for codec in &presentation.custom_fences {
@@ -428,7 +503,14 @@ pub(super) fn parse_source_markdown_fence(
                 .lines()
                 .get(line_index + 1..line_index + 1 + body_line_count)
                 .unwrap_or(&[])
-                .to_vec();
+                .iter()
+                .map(|range| {
+                    let line_text = source.text().get(range.clone()).unwrap_or("");
+                    let stripped = strip_fence_body_indent(line_text, indent_spaces);
+                    let prefix = line_text.len() - stripped.len();
+                    range.start + prefix..range.end
+                })
+                .collect();
             let closing_line = close.map(|end| line_index + 1 + end);
             let block = BlockNode::new(
                 document.alloc_block_id(),

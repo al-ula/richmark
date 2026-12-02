@@ -1,3 +1,11 @@
+mod leaf;
+
+use self::leaf::{
+    is_list_continuation_line, parse_indented_code_block, parse_setext_underline,
+    project_source_atx_heading, project_source_definition_lines, project_source_indented_code,
+    project_source_list_item, project_source_setext_heading, project_source_special_block,
+};
+pub(super) use self::leaf::{strip_fence_body_indent, strip_up_to_three_spaces};
 use super::inline::{SourceMarkdownInline, parse_markdown_inline_into, project_source_inline};
 use super::links::{
     FootnoteTarget, MarkdownLinkContext, collect_document_definitions, collect_source_link_context,
@@ -10,6 +18,7 @@ use super::source_edits::{
 use super::source_paragraphs::{
     is_source_paragraph_line, parse_markdown_fence, parse_markdown_table,
     parse_source_markdown_fence, project_source_paragraph, project_source_quote,
+    source_paragraph_break,
 };
 use super::source_tables::parse_source_markdown_table;
 use super::{MarkdownCodecConfig, MarkdownSourcePresentation};
@@ -20,8 +29,7 @@ use gpui_rich::model::inline::InlineContent;
 use gpui_rich::model::payload::CustomPayload;
 use gpui_rich::model::source::{
     SourceBlockInteraction, SourceBlockMapping, SourceBlockPresentation, SourceBuffer,
-    SourceChange, SourceInlinePresentation, SourceLinePresentation, SourceRichPresentation,
-    SourceTextMap,
+    SourceInlinePresentation, SourceLinePresentation, SourceRichPresentation, SourceTextMap,
 };
 use gpui_rich::model::style::{BlockStyle, InlineStyle, StyleId};
 
@@ -33,7 +41,7 @@ pub(super) fn parse_markdown_blocks(
     lines: &[&str],
     config: MarkdownCodecConfig,
     document: &mut Document,
-) -> Vec<BlockNode> {
+) -> (Vec<BlockNode>, Vec<(BlockId, u32)>) {
     let (references, footnote_defs) = collect_document_definitions(lines, config);
     let mut links = MarkdownLinkContext {
         references,
@@ -49,10 +57,18 @@ pub(super) fn parse_markdown_blocks(
         footnote_entries.push((body_block_id, def.body_lines));
     }
 
-    let mut blocks = parse_markdown_blocks_with_links(lines, config, &links, document);
+    let mut ordered_restarts = Vec::new();
+    let mut blocks =
+        parse_markdown_blocks_with_links(lines, config, &links, document, &mut ordered_restarts);
     for (body_block_id, body_lines) in footnote_entries {
         let line_refs: Vec<&str> = body_lines.iter().map(String::as_str).collect();
-        let mut children = parse_markdown_blocks_with_links(&line_refs, config, &links, document);
+        let mut children = parse_markdown_blocks_with_links(
+            &line_refs,
+            config,
+            &links,
+            document,
+            &mut ordered_restarts,
+        );
         if children.is_empty() {
             let child_id = document.alloc_block_id();
             children.push(BlockNode::new(
@@ -67,7 +83,7 @@ pub(super) fn parse_markdown_blocks(
             BlockStyle::default(),
         ));
     }
-    blocks
+    (blocks, ordered_restarts)
 }
 
 fn parse_markdown_blocks_with_links(
@@ -75,10 +91,11 @@ fn parse_markdown_blocks_with_links(
     config: MarkdownCodecConfig,
     links: &MarkdownLinkContext,
     document: &mut Document,
+    ordered_restarts: &mut Vec<(BlockId, u32)>,
 ) -> Vec<BlockNode> {
     let mut blocks = Vec::new();
     let mut index = 0usize;
-    let mut active_list_id: Option<(bool, ListId)> = None;
+    let mut active_list_id: Option<(u8, ListId)> = None;
 
     while index < lines.len() {
         let line = lines[index];
@@ -177,8 +194,19 @@ fn parse_markdown_blocks_with_links(
             continue;
         }
 
-        // Horizontal rule (`---`, `***`, `___`).
-        if is_horizontal_rule(trimmed) {
+        // Indented code block (4 spaces or tab, outside an active list).
+        if active_list_id.is_none()
+            && let Some((block, consumed)) = parse_indented_code_block(&lines[index..], document)
+        {
+            blocks.push(block);
+            index += consumed;
+            continue;
+        }
+
+        // Horizontal rule (`---`, `***`, `___`, 0–3 leading spaces).
+        if strip_up_to_three_spaces(line)
+            .is_some_and(|(rest, _)| is_horizontal_rule(rest.trim_end()))
+        {
             active_list_id = None;
             let id = document.alloc_block_id();
             blocks.push(BlockNode::new(
@@ -190,8 +218,10 @@ fn parse_markdown_blocks_with_links(
             continue;
         }
 
-        // ATX Heading (`#` .. `######`).
-        if let Some((level, text)) = parse_atx_heading(trimmed) {
+        // ATX Heading (`#` .. `######`, 0–3 leading spaces).
+        if let Some((level, text)) =
+            strip_up_to_three_spaces(line).and_then(|(rest, _)| parse_atx_heading(rest.trim_end()))
+        {
             active_list_id = None;
             let id = document.alloc_block_id();
             let content = parse_markdown_inline(text, config, links);
@@ -217,8 +247,13 @@ fn parse_markdown_blocks_with_links(
                     break;
                 }
             }
-            let mut children =
-                parse_markdown_blocks_with_links(&quote_lines, config, links, document);
+            let mut children = parse_markdown_blocks_with_links(
+                &quote_lines,
+                config,
+                links,
+                document,
+                ordered_restarts,
+            );
             if children.is_empty() {
                 let child_id = document.alloc_block_id();
                 children.push(BlockNode::new(
@@ -246,54 +281,87 @@ fn parse_markdown_blocks_with_links(
             continue;
         }
 
-        // List items (bullet, checklist, ordered).
-        if let Some((kind, indent_level, checked, body)) = parse_list_item_line(line) {
-            let is_ordered = matches!(kind, ListKind::Ordered(_));
-            let list_id = match active_list_id {
-                Some((prev_ordered, id)) if prev_ordered == is_ordered => id,
+        // List items (bullet, checklist, ordered) with indented continuation lines.
+        if let Some(item) = parse_list_item_line(line) {
+            let (list_id, is_new_list) = match active_list_id {
+                Some((prev_marker, id)) if prev_marker == item.marker_char => (id, false),
                 _ => {
                     let allocated = document.alloc_list_id();
                     let next_id = ListId(allocated.0.max(blocks.len() as u64 + 1));
-                    active_list_id = Some((is_ordered, next_id));
-                    next_id
+                    active_list_id = Some((item.marker_char, next_id));
+                    (next_id, true)
                 }
             };
             let id = document.alloc_block_id();
-            let indent_pt = 24.0 * (f32::from(indent_level) + 1.0);
+            if is_new_list
+                && matches!(item.kind, ListKind::Ordered(_))
+                && let Some(start) = item.start
+                && start != 1
+            {
+                ordered_restarts.push((id, start.max(1)));
+            }
+            let mut item_lines = vec![item.body];
+            index += 1;
+            while index < lines.len() && is_list_continuation_line(lines[index], config) {
+                item_lines.push(lines[index].trim_start_matches([' ', '\t']));
+                index += 1;
+            }
+            let mut joined_body = String::new();
+            for (line_idx, item_line) in item_lines.iter().enumerate() {
+                if line_idx + 1 < item_lines.len() {
+                    let (end_len, break_char) = source_paragraph_break(item_line);
+                    joined_body.push_str(item_line.get(..end_len).unwrap_or(item_line));
+                    joined_body.push(break_char);
+                } else {
+                    joined_body.push_str(item_line.trim_end());
+                }
+            }
+            let indent_pt = 24.0 * (f32::from(item.indent_level) + 1.0);
             let mut style = BlockStyle::default().with_indent(indent_pt, 0.0);
             style.space_after_pt = Some(4.0);
             blocks.push(BlockNode::new(
                 id,
                 BlockKind::list_item(
                     list_id,
-                    kind,
-                    indent_level,
-                    checked,
-                    parse_markdown_inline(body, config, links),
+                    item.kind,
+                    item.indent_level,
+                    item.checked,
+                    parse_markdown_inline(&joined_body, config, links),
                 ),
                 style,
             ));
-            index += 1;
             continue;
         }
 
-        // Paragraph: collect contiguous plain lines until blank line or block starter.
+        // Paragraph (or Setext heading if followed by `===` / `---` underline).
         active_list_id = None;
         let mut paragraph_lines = Vec::new();
+        let mut setext_level = None;
         while index < lines.len() {
             let current = lines[index];
             let current_trimmed = current.trim();
-            if current_trimmed.is_empty()
-                || (!paragraph_lines.is_empty()
-                    && ((config.math_expressions && current_trimmed.starts_with("$$"))
-                        || parse_code_fence_open(current_trimmed).is_some()
-                        || is_horizontal_rule(current_trimmed)
-                        || parse_atx_heading(current_trimmed).is_some()
-                        || current_trimmed.starts_with('>')
-                        || parse_list_item_line(current).is_some()
-                        || is_definition_line(current)))
-            {
+            if current_trimmed.is_empty() {
                 break;
+            }
+            if !paragraph_lines.is_empty() {
+                if let Some(level) = parse_setext_underline(current) {
+                    setext_level = Some(level);
+                    index += 1;
+                    break;
+                }
+                if (config.math_expressions && current_trimmed.starts_with("$$"))
+                    || strip_up_to_three_spaces(current).is_some_and(|(rest, _)| {
+                        let r = rest.trim_end();
+                        parse_code_fence_open(r).is_some()
+                            || is_horizontal_rule(r)
+                            || parse_atx_heading(r).is_some()
+                    })
+                    || current_trimmed.starts_with('>')
+                    || parse_list_item_line(current).is_some()
+                    || is_definition_line(current)
+                {
+                    break;
+                }
             }
             paragraph_lines.push(current);
             index += 1;
@@ -301,21 +369,34 @@ fn parse_markdown_blocks_with_links(
 
         let mut joined = String::new();
         for (line_idx, para_line) in paragraph_lines.iter().enumerate() {
-            if line_idx > 0 {
-                if paragraph_lines[line_idx - 1].ends_with("  ") {
-                    joined.push('\n');
-                } else {
-                    joined.push(' ');
-                }
+            let trimmed_start = if line_idx > 0 {
+                para_line.trim_start_matches([' ', '\t'])
+            } else {
+                para_line
+            };
+            if line_idx + 1 < paragraph_lines.len() {
+                let (end_len, break_char) = source_paragraph_break(trimmed_start);
+                joined.push_str(trimmed_start.get(..end_len).unwrap_or(trimmed_start));
+                joined.push(break_char);
+            } else {
+                joined.push_str(trimmed_start.trim_end());
             }
-            joined.push_str(para_line.trim_end());
         }
         let id = document.alloc_block_id();
-        blocks.push(BlockNode::new(
-            id,
-            BlockKind::paragraph(parse_markdown_inline(&joined, config, links)),
-            BlockStyle::default(),
-        ));
+        let content = parse_markdown_inline(&joined, config, links);
+        if let Some(level) = setext_level {
+            blocks.push(BlockNode::new(
+                id,
+                BlockKind::heading(level, false, content),
+                BlockStyle::named(StyleId::heading(level)),
+            ));
+        } else {
+            blocks.push(BlockNode::new(
+                id,
+                BlockKind::paragraph(content),
+                BlockStyle::default(),
+            ));
+        }
     }
 
     blocks
@@ -334,45 +415,39 @@ pub(crate) fn project_markdown_source(
     let links = collect_source_link_context(&lines, config);
     let mut projection = SourceRichPresentation::default();
     let mut document = Document::new();
-    let mut active_list: Option<(bool, ListId)> = None;
+    let mut active_list: Option<(u8, ListId)> = None;
     let mut line = 0;
     while let Some(&text) = lines.get(line) {
         let trimmed = text.trim();
-        let heading = parse_source_heading(text);
-        if let Some((kind, indent, checked, body)) = parse_list_item_line(text)
-            && !is_horizontal_rule(trimmed)
+        if let Some(next_line) =
+            project_source_definition_lines(&lines, line, config, &links, &mut projection)
         {
-            let ordered = matches!(kind, ListKind::Ordered(_));
+            active_list = None;
+            line = next_line;
+            continue;
+        }
+        if active_list.is_none()
+            && let Some(indented_code) =
+                project_source_indented_code(source, &lines, line, presentation, &mut document)
+        {
+            line = indented_code.lines.end;
+            projection.blocks.push(indented_code);
+            continue;
+        }
+        let heading = parse_source_heading(text);
+        if let Some(item) = parse_list_item_line(text)
+            && !strip_up_to_three_spaces(text)
+                .is_some_and(|(rest, _)| is_horizontal_rule(rest.trim_end()))
+        {
             let list = match active_list {
-                Some((previous_ordered, id)) if previous_ordered == ordered => id,
+                Some((previous_marker, id)) if previous_marker == item.marker_char => id,
                 _ => document.alloc_list_id(),
             };
-            active_list = Some((ordered, list));
-            let range = source.lines()[line].clone();
-            let body_start = range.end - body.len();
-            let mut mapping = SourceTextMap {
-                substitutions: vec![SourceChange {
-                    old: range.start..body_start,
-                    new: 0..0,
-                }],
-                source: range,
-                hidden: Vec::new(),
-            };
-            let content = project_source_inline(body, 0..body.len(), config, &links, &mut mapping);
-            let style = BlockStyle::default()
-                .with_indent(24.0 * (f32::from(indent) + 1.0), 0.0)
-                .with_spacing(None, Some(4.0));
-            projection.blocks.push(SourceBlockPresentation {
-                lines: line..line + 1,
-                block: BlockNode::new(
-                    BlockId(0),
-                    BlockKind::list_item(list, kind, indent, checked, content),
-                    style,
-                ),
-                interaction: SourceBlockInteraction::Interactive,
-                mapping: SourceBlockMapping::Text(mapping),
-            });
-            line += 1;
+            active_list = Some((item.marker_char, list));
+            let block_presentation =
+                project_source_list_item(source, &lines, line, item, list, presentation, &links);
+            line = block_presentation.lines.end;
+            projection.blocks.push(block_presentation);
             continue;
         }
         active_list = None;
@@ -393,6 +468,9 @@ pub(crate) fn project_markdown_source(
                         .flatten()
                 })
                 .or_else(|| project_source_quote(source, &lines, line, presentation, &links))
+                .or_else(|| {
+                    project_source_setext_heading(source, &lines, line, presentation, &links)
+                })
                 .or_else(|| project_source_special_block(&lines, line, presentation))
         {
             let next_line = block_presentation.lines.end;
@@ -426,6 +504,13 @@ pub(crate) fn project_markdown_source(
             projection.blocks.push(paragraph);
             continue;
         }
+        if let Some((level, body)) = heading {
+            projection.blocks.push(project_source_atx_heading(
+                source, line, text, level, body, config, &links,
+            ));
+            line += 1;
+            continue;
+        }
         let mut entry = SourceLinePresentation {
             line,
             ..Default::default()
@@ -434,62 +519,37 @@ pub(crate) fn project_markdown_source(
             line,
             spans: Vec::new(),
         };
-        let (body, start, end) = if let Some((level, body)) = heading {
-            entry.style = BlockStyle::named(StyleId::heading(level));
-            let start = if body.is_empty() {
-                text.len()
-            } else {
-                body.as_ptr() as usize - text.as_ptr() as usize
-            };
-            let end = start + body.len();
-            if start > 0 {
-                entry.hidden.push(0..start);
-            }
-            (body, start, end)
-        } else {
-            (text, 0, text.len())
+        let mut styled = SourceMarkdownInline {
+            hidden: &mut entry.hidden,
+            spans: &mut inline.spans,
+            has_objects: false,
         };
-        let inline_body = if !is_definition_line(text) {
-            Some((body, start, false))
-        } else {
-            footnote_definition_body_offset(text).map(|offset| (&text[offset..], offset, true))
-        };
-        if let Some((inline_slice, inline_start, keep_prefix)) = inline_body {
-            let mut styled = SourceMarkdownInline {
-                hidden: &mut entry.hidden,
-                spans: &mut inline.spans,
-                has_objects: false,
+        parse_markdown_inline_into(
+            text,
+            0,
+            &InlineStyle::default(),
+            config,
+            &links,
+            &mut styled,
+        );
+        if styled.has_objects {
+            let mut mapping = SourceTextMap {
+                source: source.lines()[line].clone(),
+                substitutions: Vec::new(),
+                hidden: Vec::new(),
             };
-            parse_markdown_inline_into(
-                inline_slice,
-                inline_start,
-                &InlineStyle::default(),
-                config,
-                &links,
-                &mut styled,
-            );
-            if styled.has_objects && !keep_prefix {
-                let mut mapping = SourceTextMap {
-                    source: source.lines()[line].clone(),
-                    substitutions: Vec::new(),
-                    hidden: Vec::new(),
-                };
-                let content = project_source_inline(text, start..end, config, &links, &mut mapping);
-                let kind = BlockKind::paragraph(content);
-                projection.blocks.push(SourceBlockPresentation {
-                    lines: line..line + 1,
-                    block: BlockNode::new(BlockId(0), kind, entry.style),
-                    interaction: SourceBlockInteraction::Interactive,
-                    mapping: SourceBlockMapping::Text(mapping),
-                });
-                line += 1;
-                continue;
-            }
+            let content = project_source_inline(text, 0..text.len(), config, &links, &mut mapping);
+            let kind = BlockKind::paragraph(content);
+            projection.blocks.push(SourceBlockPresentation {
+                lines: line..line + 1,
+                block: BlockNode::new(BlockId(0), kind, entry.style),
+                interaction: SourceBlockInteraction::Interactive,
+                mapping: SourceBlockMapping::Text(mapping),
+            });
+            line += 1;
+            continue;
         }
-        if end < text.len() {
-            entry.hidden.push(end..text.len());
-        }
-        if !entry.hidden.is_empty() || heading.is_some() {
+        if !entry.hidden.is_empty() {
             projection.lines.push(entry);
         }
         if !inline.spans.is_empty() {
@@ -500,60 +560,10 @@ pub(crate) fn project_markdown_source(
     projection
 }
 
-fn project_source_special_block(
-    lines: &[&str],
-    line: usize,
-    presentation: &MarkdownSourcePresentation,
-) -> Option<SourceBlockPresentation> {
-    let trimmed = lines[line].trim();
-    let (block, len, interaction) = if let Some(rest) = trimmed
-        .strip_prefix("$$")
-        .filter(|_| presentation.config.math_expressions)
-    {
-        let (body, len) = if rest.is_empty() {
-            let close = lines[line + 1..]
-                .iter()
-                .position(|line| line.trim() == "$$")?
-                + line
-                + 1;
-            (lines[line + 1..close].join("\n"), close - line + 1)
-        } else {
-            (rest.strip_suffix("$$")?.trim().to_owned(), 1)
-        };
-        (
-            BlockNode::new(
-                BlockId(0),
-                BlockKind::leaf::<EquationBlockSpec>(EquationBlockData::new(body)),
-                BlockStyle::default().with_spacing(Some(8.0), Some(10.0)),
-            ),
-            len,
-            presentation.fence_interaction,
-        )
-    } else if is_horizontal_rule(trimmed) {
-        (
-            BlockNode::new(
-                BlockId(0),
-                BlockKind::horizontal_rule(),
-                BlockStyle::default().with_spacing(Some(10.0), Some(10.0)),
-            ),
-            1,
-            SourceBlockInteraction::CollapseOnFocus,
-        )
-    } else {
-        return None;
-    };
-    Some(SourceBlockPresentation {
-        lines: line..line + len,
-        block,
-        interaction,
-        mapping: SourceBlockMapping::Opaque,
-    })
-}
-
 pub(super) fn parse_source_heading(text: &str) -> Option<(u8, &str)> {
-    let text = text.trim_start();
-    let (level, body) = parse_atx_heading(text)?;
-    text.as_bytes()
+    let (rest, _) = strip_up_to_three_spaces(text)?;
+    let (level, body) = parse_atx_heading(rest.trim_end())?;
+    rest.as_bytes()
         .get(usize::from(level))
         .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
         .then_some((level, body))
@@ -561,25 +571,13 @@ pub(super) fn parse_source_heading(text: &str) -> Option<(u8, &str)> {
 
 pub(super) fn quote_prefix(text: &str) -> &str {
     let mut body = text;
-    while let Some(after) = body
-        .trim_start_matches([' ', '\t'])
-        .strip_prefix('>')
-        .and_then(|after| after.strip_prefix([' ', '\t']))
+    while let Some((rest, _)) = strip_up_to_three_spaces(body)
+        && let Some(after_gt) = rest.strip_prefix('>')
     {
-        body = after;
+        body = after_gt
+            .strip_prefix(' ')
+            .or_else(|| after_gt.strip_prefix('\t'))
+            .unwrap_or(after_gt);
     }
     &text[..text.len() - body.len()]
-}
-
-fn footnote_definition_body_offset(line: &str) -> Option<usize> {
-    parse_footnote_definition(&[line])?;
-    let colon = line.find("]:")?;
-    let after_colon = colon + 2;
-    let rest = line.get(after_colon..)?;
-    let skipped = if rest.starts_with(' ') {
-        1
-    } else {
-        rest.bytes().take_while(|&byte| byte == b'\t').count()
-    };
-    Some(after_colon + skipped)
 }

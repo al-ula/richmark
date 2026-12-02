@@ -430,3 +430,158 @@ fn source_projection_resolves_reference_links_autolinks_and_footnotes() {
     // Definition lines are not merged into the paragraph block.
     assert_eq!(first_block.lines, 0..1);
 }
+
+#[test]
+fn commonmark_blocks_lists_setext_indented_code_and_tables() {
+    use super::{MarkdownCodec, MarkdownFormat};
+    use gpui_rich::model::block::ListKind;
+    use gpui_rich::model::codec::{DocumentCodec, EncodedDocument};
+
+    let markdown = "\
+Main Title
+===
+
+Sub Title
+---
+
+    indented_code()
+    second_line()
+
+  ```rust
+  let x = 1;
+  ```
+
+Line one\\
+Line two
+
+5. fifth item
+   continued line
+6. [x] ordered task
+
+- dash item
+* star item
+
+| A | B |
+| --- | --- |
+| 1 | 2 | extra |
+| only_one |
+";
+    let encoded = EncodedDocument::<MarkdownFormat>::from_raw(markdown);
+    let doc = MarkdownCodec.decode(&encoded).expect("decode blocks");
+
+    assert_eq!(
+        doc.blocks()[0].kind().heading_data().map(|h| h.level),
+        Some(1)
+    );
+    assert_eq!(
+        doc.blocks()[1].kind().heading_data().map(|h| h.level),
+        Some(2)
+    );
+    assert_eq!(
+        doc.blocks()[2]
+            .kind()
+            .inline_content()
+            .map(|c| c.text.as_str()),
+        Some("indented_code()\nsecond_line()")
+    );
+    assert_eq!(
+        doc.blocks()[3]
+            .kind()
+            .inline_content()
+            .map(|c| c.text.as_str()),
+        Some("let x = 1;")
+    );
+    assert_eq!(
+        doc.blocks()[4]
+            .kind()
+            .inline_content()
+            .map(|c| c.text.as_str()),
+        Some("Line one\nLine two")
+    );
+    assert_eq!(
+        doc.blocks()[5]
+            .kind()
+            .inline_content()
+            .map(|c| c.text.as_str()),
+        Some("fifth item continued line")
+    );
+    assert_eq!(
+        doc.blocks()[6]
+            .kind()
+            .list_item_data()
+            .map(|i| (i.kind, i.checked)),
+        Some((ListKind::Checklist, Some(true)))
+    );
+    // Different bullet markers (- vs *) produce distinct ListIds.
+    let dash_list = doc.blocks()[7].kind().list_item_data().unwrap().list_id;
+    let star_list = doc.blocks()[8].kind().list_item_data().unwrap().list_id;
+    assert_ne!(dash_list, star_list);
+
+    // Table pads short row and truncates extra cell.
+    let table = doc.blocks()[9].kind().table_block().expect("table");
+    assert_eq!(table.columns.len(), 2);
+    assert_eq!(table.rows.len(), 3);
+    assert_eq!(table.rows[1].cells.len(), 2);
+    assert_eq!(table.rows[2].cells.len(), 2);
+
+    // Ordered list start number 5 round-trips in encode.
+    let re_encoded = MarkdownCodec.encode(&doc).expect("encode blocks");
+    assert!(re_encoded.as_str().contains("5. fifth item continued line"));
+
+    // Live source projection handles Setext, indented code, entity substitution, and blockquote children.
+    let live_src = "\
+Title
+===
+
+    code_line()
+
+> # Quoted Heading
+> - quoted item
+>plain
+
+A &amp; B
+
+[^multi]: First paragraph.
+
+    Second indented paragraph inside footnote.
+
+[docs]: https://docs.rs
+    \"Rust Crate Documentation\"
+[next-line-ref]:
+  https://example.com/next-line \"Next Line &amp; Entities\"
+";
+    let source = SourceBuffer::new(live_src.into());
+    let mut presentation = MarkdownSourcePresentation::default().with_paragraph_mode(true);
+    let projected = presentation.project_rich(&source, None);
+    assert!(
+        projected
+            .blocks
+            .iter()
+            .any(|b| b.block.kind().heading_data().map(|h| h.level) == Some(1))
+    );
+    // Only the real indented code block should project as CodeBlock (not footnote/link ref continuations).
+    assert_eq!(
+        projected
+            .blocks
+            .iter()
+            .filter(|b| matches!(b.mapping, SourceBlockMapping::CodeBlock { .. }))
+            .count(),
+        1
+    );
+    assert!(projected.blocks.iter().any(|b| {
+        b.block.kind().is_blockquote() && b.block.kind().children().is_some_and(|c| c.len() == 3)
+    }));
+    assert!(projected.blocks.iter().any(|b| {
+        b.block
+            .kind()
+            .inline_content()
+            .is_some_and(|c| c.text == "A & B")
+    }));
+    // Multi-line [next-line-ref] must not be folded into a paragraph block or self-linked.
+    assert!(!projected.blocks.iter().any(|b| {
+        b.block
+            .kind()
+            .inline_content()
+            .is_some_and(|c| c.text.contains("next-line-ref"))
+    }));
+}

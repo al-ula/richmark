@@ -44,10 +44,11 @@ pub(crate) fn plan_markdown_source_edit(
         RichCommand::ToggleChecklistItem(_) => {
             let range = source.lines().get(target_line)?;
             let text = source.text().get(range.clone())?;
-            let (ListKind::Checklist, _, Some(checked), body) = parse_list_item_line(text)? else {
+            let item = parse_list_item_line(text)?;
+            let (ListKind::Checklist, Some(checked)) = (item.kind, item.checked) else {
                 return None;
             };
-            let marker = text[..text.len() - body.len()].rfind('[')? + range.start + 1;
+            let marker = text[..text.len() - item.body.len()].rfind('[')? + range.start + 1;
             let end = marker + usize::from(source.text().as_bytes()[marker] != b']');
             Some(vec![SourceEdit {
                 range: marker..end,
@@ -374,7 +375,33 @@ pub(super) fn parse_atx_heading(trimmed: &str) -> Option<(u8, &str)> {
     Some((hashes as u8, content))
 }
 
-pub(super) fn parse_list_item_line(line: &str) -> Option<(ListKind, u8, Option<bool>, &str)> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ParsedListItem<'a> {
+    pub(super) kind: ListKind,
+    pub(super) marker_char: u8,
+    pub(super) indent_level: u8,
+    pub(super) checked: Option<bool>,
+    pub(super) start: Option<u32>,
+    pub(super) body: &'a str,
+}
+
+fn parse_task_prefix(body: &str) -> Option<(bool, &str)> {
+    if let Some(task_body) = body
+        .strip_prefix("[ ] ")
+        .or_else(|| body.strip_prefix("[] "))
+    {
+        return Some((false, task_body));
+    }
+    if let Some(task_body) = body
+        .strip_prefix("[x] ")
+        .or_else(|| body.strip_prefix("[X] "))
+    {
+        return Some((true, task_body));
+    }
+    None
+}
+
+pub(super) fn parse_list_item_line(line: &str) -> Option<ParsedListItem<'_>> {
     let leading_spaces: usize = line
         .chars()
         .take_while(|&ch| ch == ' ' || ch == '\t')
@@ -383,40 +410,60 @@ pub(super) fn parse_list_item_line(line: &str) -> Option<(ListKind, u8, Option<b
     let indent_level = (leading_spaces / 2).min(6) as u8;
     let trimmed = line.trim_start();
 
-    for bullet in ["- ", "* ", "+ "] {
+    for (marker_char, bullet) in [(b'-', "- "), (b'*', "* "), (b'+', "+ ")] {
         if let Some(body) = trimmed.strip_prefix(bullet) {
-            if let Some(task_body) = body
-                .strip_prefix("[ ] ")
-                .or_else(|| body.strip_prefix("[] "))
-            {
-                return Some((ListKind::Checklist, indent_level, Some(false), task_body));
+            if let Some((checked, task_body)) = parse_task_prefix(body) {
+                return Some(ParsedListItem {
+                    kind: ListKind::Checklist,
+                    marker_char,
+                    indent_level,
+                    checked: Some(checked),
+                    start: None,
+                    body: task_body,
+                });
             }
-            if let Some(task_body) = body
-                .strip_prefix("[x] ")
-                .or_else(|| body.strip_prefix("[X] "))
-            {
-                return Some((ListKind::Checklist, indent_level, Some(true), task_body));
-            }
-            return Some((ListKind::Bullet, indent_level, None, body));
+            return Some(ParsedListItem {
+                kind: ListKind::Bullet,
+                marker_char,
+                indent_level,
+                checked: None,
+                start: None,
+                body,
+            });
         }
     }
 
     let digit_count = trimmed
         .bytes()
+        .take(9)
         .take_while(|byte| byte.is_ascii_digit())
         .count();
     if digit_count > 0
         && let Some(after_digits) = trimmed.get(digit_count..)
-        && let Some(body) = after_digits
+        && let Some((marker_char, body)) = after_digits
             .strip_prefix(". ")
-            .or_else(|| after_digits.strip_prefix(") "))
+            .map(|body| (b'.', body))
+            .or_else(|| after_digits.strip_prefix(") ").map(|body| (b')', body)))
     {
-        return Some((
-            ListKind::Ordered(NumberStyle::Decimal),
+        let start = trimmed.get(..digit_count)?.parse::<u32>().ok();
+        if let Some((checked, task_body)) = parse_task_prefix(body) {
+            return Some(ParsedListItem {
+                kind: ListKind::Checklist,
+                marker_char,
+                indent_level,
+                checked: Some(checked),
+                start,
+                body: task_body,
+            });
+        }
+        return Some(ParsedListItem {
+            kind: ListKind::Ordered(NumberStyle::Decimal),
+            marker_char,
             indent_level,
-            None,
+            checked: None,
+            start,
             body,
-        ));
+        });
     }
 
     None

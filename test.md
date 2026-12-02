@@ -17,6 +17,12 @@ Jump to a section: [Headings](#headings), [Inline Formatting](#inline-formatting
 
 ### Heading with **bold**, *italic*, `code`, and $x^2$ ###
 
+Setext Heading Level 1
+======================
+
+Setext Heading Level 2
+----------------------
+
 ---
 
 ## Paragraphs and Line Breaks
@@ -40,13 +46,17 @@ so the next line also starts after a hard line break.
 - Italic with asterisks: *subtle emphasis*
 - Italic with underscores: _subtle emphasis_
 - Bold and italic combined: ***bold and italic***
-- Strikethrough: ~~deprecated syntax~~
+- Strikethrough (double tilde): ~~deprecated syntax~~
+- Strikethrough (GFM single tilde): ~legacy option~ (while ~~~triple tildes~~~ stay literal)
+- Intraword underscores stay literal: `foo_bar_baz` -> foo_bar_baz and max_buffer_size
 - Inline code: `let value = document.block_count();`
+- Multi-backtick code span: ``let tick = "`";`` and `` `edge spaces stripped` ``
 - Underline: <u>underlined text</u>
 - Superscript: E = mc<sup>2</sup> and 2<sup>10</sup> = 1024
 - Subscript: H<sub>2</sub>O and CO<sub>2</sub>
 - Nested styles: **bold with *italic*, `inline code`, <u>underline</u>, and ~~strikethrough~~**
-- Escaped punctuation: \*asterisks\*, \_underscores\_, \`backticks\`, \[brackets\], \$100, and \\backslash
+- Escaped punctuation: \*asterisks\*, \_underscores\_, \`backticks\`, \[brackets\], \$100, and \\backslash (non-punctuation \a stays literal)
+- HTML entities and numeric references: &amp; &lt;tag&gt; &copy; &reg; &trade; &mdash; &rarr; &infin; &#65; &#x1F680;
 - Unicode and emoji: 🚀 Richmark ✨ supports Café, naïve, 日本語, 한국어, and 🧪 emojis.
 
 ---
@@ -69,6 +79,7 @@ so the next line also starts after a hard line break.
 - Full reference link: [Visit Example][example-site]
 - Collapsed reference link: [Rust Docs][]
 - Shortcut reference link: [MDN Web Docs]
+- Next-line definition with entities: [Next-Line Reference][next-line-ref]
 
 ### Autolinks
 
@@ -78,6 +89,9 @@ so the next line also starts after a hard line break.
 - Bare HTTP URL: http://example.org/status
 - Bare www URL: www.example.net/guide
 - Bare email address: support@example.com
+- Bare mailto autolink: mailto:dev@example.com
+- Trailing punctuation & entity trimming: (https://example.com/wiki_(test)), https://example.com/item&amp;
+- Unsafe scheme stays literal: [Blocked](javascript:alert(1))
 
 ---
 
@@ -104,6 +118,10 @@ so the next line also starts after a hard line break.
 1) Ordered item using parenthesis delimiter
 2) Second item using parenthesis delimiter
 
+5. Ordered list starting at five
+   with an indented continuation line
+6. Sixth item following the custom start number
+
 ### Task Lists
 
 - [x] Parse headings, paragraphs, and inline marks
@@ -111,6 +129,9 @@ so the next line also starts after a hard line break.
 - [ ] Add custom keyboard shortcuts
   - [x] Nested completed subtask
   - [ ] Nested pending subtask with inline math $f(x) = x + 1$
+
+1. [x] Ordered completed task
+2. [ ] Ordered pending task
 
 ---
 
@@ -126,6 +147,13 @@ so the next line also starts after a hard line break.
 > Level 1 quote
 > > Level 2 nested quote
 > > > Level 3 deeply nested quote
+
+>Compact blockquote without a space after `>`.
+
+> ### Quoted Heading
+> - Quoted bullet item
+> - [x] Quoted completed task
+> 1. Quoted ordered item
 
 ---
 
@@ -216,6 +244,19 @@ echo "Nested code fence inside Markdown"
 ```
 ````
 
+### Indented Fenced Code Block
+
+  ```rust
+  // Opening fence indented by two spaces
+  let aligned = true;
+  ```
+
+### Indented Code Block (4 Spaces)
+
+    fn indented_block() -> &'static str {
+        "Decoded from 4-space indentation"
+    }
+
 ---
 
 ## Tables
@@ -237,6 +278,13 @@ echo "Nested code fence inside Markdown"
 | Active Users | 1,240 | 1,890 | 2,510 | 3,420 |
 | Latency (ms) | 42 | 36 | 29 | 24 |
 | Uptime (%) | 99.91 | 99.95 | 99.98 | 99.99 |
+
+### Entities and Single-Tilde Strike in Cells
+
+| Input | Rendered |
+| :--- | :--- |
+| `&amp;` &amp; `&#x1F680;` | A &amp; B &#x1F680; |
+| `~old~` and `` `` `code` `` `` | ~old~ and `` `code` `` |
 
 ---
 
@@ -367,4 +415,6 @@ Richmark supports numeric footnotes[^1] as well as named footnotes[^multi-para] 
 [Rust Docs]: https://docs.rs
     "Rust Crate Documentation"
 [MDN Web Docs]: https://developer.mozilla.org "MDN Web Docs"
+[next-line-ref]:
+  https://example.com/next-line?a=1&amp;b=2 "Next Line &amp; Entities"
 [banner-img]: https://example.com/assets/banner.png "Sample Banner"

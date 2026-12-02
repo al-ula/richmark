@@ -83,13 +83,14 @@ fn paint_table_chrome(
             border_color,
             BorderStyle::Solid,
         ));
+        let nested_controls = controls.nested();
         for child in &cell.children {
             paint_block_chrome(
                 &child.layout,
                 origin_x + cell.rect.x + child.x,
                 origin_y + cell.rect.y + child.y,
                 zoom,
-                controls,
+                &nested_controls,
                 viewport_bounds,
                 chrome_custom_nodes,
                 table_paint_cells,
@@ -228,13 +229,14 @@ pub(super) fn paint_block_chrome(
                 gpui_kit::transparent_black(),
                 BorderStyle::Solid,
             ));
+            let nested_controls = controls.nested();
             for child in children {
                 paint_block_chrome(
                     &child.layout,
                     block_x + child.x,
                     block_y + child.y,
                     zoom,
-                    controls,
+                    &nested_controls,
                     viewport_bounds,
                     chrome_custom_nodes,
                     table_paint_cells,
@@ -418,13 +420,14 @@ pub(super) fn paint_block_chrome(
                 window,
                 cx,
             );
+            let nested_controls = controls.nested();
             for child in children {
                 paint_block_chrome(
                     &child.layout,
                     block_x + child.x,
                     block_y + child.y,
                     zoom,
-                    controls,
+                    &nested_controls,
                     viewport_bounds,
                     chrome_custom_nodes,
                     table_paint_cells,

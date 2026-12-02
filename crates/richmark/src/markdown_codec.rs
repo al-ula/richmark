@@ -17,10 +17,12 @@ use self::writer::encode_markdown_document;
 use gpui_rich::model::block::{BlockId, BlockNode, Document};
 use gpui_rich::model::codec::{CodecError, DocumentCodec, EncodedDocument};
 use gpui_rich::model::command::RichCommand;
+use gpui_rich::model::edit::ListNumbering;
 use gpui_rich::model::source::{
     SourceBlockInteraction, SourceBuffer, SourceChangeSet, SourceEdit, SourceLinePresentation,
     SourcePresentation, SourceRichPresentation,
 };
+use gpui_rich::model::transaction::{Step, Transaction};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -244,9 +246,19 @@ impl DocumentCodec for ConfigurableMarkdownCodec {
         let normalized = input.as_str().replace("\r\n", "\n").replace('\r', "\n");
         let lines: Vec<&str> = normalized.split('\n').collect();
         let mut document = Document::new();
-        let blocks = parse_markdown_blocks(&lines, self.config, &mut document);
+        let (blocks, ordered_restarts) = parse_markdown_blocks(&lines, self.config, &mut document);
         for block in blocks {
             document.push_block(block);
+        }
+        if !ordered_restarts.is_empty() {
+            let steps = ordered_restarts
+                .into_iter()
+                .map(|(block_id, start)| Step::SetListNumbering {
+                    block_id,
+                    numbering: Some(ListNumbering::Restart(start)),
+                })
+                .collect();
+            document.apply(Transaction::new(steps));
         }
         Ok(document)
     }

@@ -393,6 +393,7 @@ struct PendingAnchoredOverlay {
     render: OverlayRenderFn,
 }
 
+#[derive(Clone)]
 struct BlockChromeControls {
     heading_chevrons: bool,
     heading_collapse_overrides: Arc<HashMap<BlockId, bool>>,
@@ -400,6 +401,15 @@ struct BlockChromeControls {
     code_language: bool,
     hovered_code_language: Option<BlockId>,
     copied_code_block: Option<BlockId>,
+}
+
+impl BlockChromeControls {
+    fn nested(&self) -> Self {
+        Self {
+            heading_chevrons: false,
+            ..self.clone()
+        }
+    }
 }
 
 /// Prepaint payload passed from `Element::prepaint` into `Element::paint`.
