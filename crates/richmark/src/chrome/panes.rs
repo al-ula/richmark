@@ -1,14 +1,16 @@
 use crate::RichmarkApp;
 use crate::app::commands::{
-    ActiveDocumentStats, ActiveExternalChangePending, AppCommand, FooterVisible, SourceRevealed,
+    ActiveDocumentStats, ActiveExternalChangePending, ActiveStatusNotice, AppCommand,
+    FooterVisible, SourceRevealed,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::separator::Separator;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, Context, IntoElement, Styled as _, px};
+use gpui_kit::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, div, px};
 
 /// Renders the warning ribbon above the footer when the active document changed on disk
 /// while local unsaved edits exist.
@@ -75,6 +77,7 @@ pub fn render_footer_bar(
     let theme = context.theme();
     let source_revealed = app.query(SourceRevealed, context).unwrap_or(false);
     let stats = app.query(ActiveDocumentStats, context);
+    let status_notice = app.query(ActiveStatusNotice, context);
     let metric_label = app.status_metric().format(stats);
     let cursor_label = format!("Ln {}, Col {}", stats.line, stats.column);
 
@@ -100,6 +103,17 @@ pub fn render_footer_bar(
             )
             .left(Separator::vertical().h(px(12.0)))
             .left(cursor_label)
+            .when_some(status_notice, |bar, notice| {
+                bar.left(Separator::vertical().h(px(12.0))).left(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .text_color(theme.muted_foreground)
+                        .child(Spinner::new().xsmall().color(theme.muted_foreground))
+                        .child(notice.label),
+                )
+            })
             .right(
                 Button::new("footer-stats")
                     .ghost()

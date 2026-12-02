@@ -6,11 +6,15 @@
 use super::{SyntaxHighlightBackend, SyntaxHighlightSpan};
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::LazyLock;
+use std::sync::OnceLock;
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 use syntect::util::LinesWithEndings;
 
-static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+static SYNTAXES: OnceLock<SyntaxSet> = OnceLock::new();
+
+fn syntax_set() -> &'static SyntaxSet {
+    SYNTAXES.get_or_init(two_face::syntax::extra_newlines)
+}
 
 /// Pure-Rust [`SyntaxHighlightBackend`] backed by `syntect` and `two-face`'s syntax definitions.
 #[derive(Clone, Copy, Debug, Default)]
@@ -29,6 +33,14 @@ impl SyntectBackend {
 }
 
 impl SyntaxHighlightBackend for SyntectBackend {
+    fn is_warm(&self) -> bool {
+        SYNTAXES.get().is_some()
+    }
+
+    fn warm_up(&self) {
+        let _syntaxes = syntax_set();
+    }
+
     fn highlight(&self, language: &str, code: &str) -> Vec<SyntaxHighlightSpan> {
         let Some(syntax) = find_syntax(language) else {
             return Vec::new();
@@ -74,7 +86,7 @@ fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
         .split(|character: char| character.is_whitespace() || character == ',')
         .next()
         .unwrap_or(trimmed);
-    let syntaxes = &*SYNTAXES;
+    let syntaxes = syntax_set();
     let canonical = normalize_language_name(primary);
     let alias = match canonical.as_str() {
         "text" => return None,
@@ -91,7 +103,7 @@ fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
 }
 
 fn parse(syntax: &SyntaxReference, text: &str) -> Vec<SyntaxHighlightSpan> {
-    let syntaxes = &*SYNTAXES;
+    let syntaxes = syntax_set();
     let mut parser = ParseState::new(syntax);
     let mut scopes = ScopeStack::new();
     let mut names = HashMap::<Scope, Option<&'static str>>::new();

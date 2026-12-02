@@ -288,6 +288,7 @@ impl RichDocumentView {
                     self.execute_source_extension_edit(revision, invocation, cx)
                 }
             }
+            RichCommand::SetHorizontalLayout(_) | RichCommand::SetMargins(_) => return None,
             command if command.is_document_mutation() => {
                 let source = self.source.as_mut()?;
                 let Some(edits) = source

@@ -8,21 +8,27 @@ use gpui_rich::gpui::shaper::hsla_to_rgba;
 use gpui_rich::gpui::theme::RichTheme;
 use gpui_rich::gpui::view::{ConfigChange, RichDocumentView, ViewConfigPatch};
 use gpui_rich::layout::block::BlockChromeMetrics;
+use gpui_rich::model::command::RichCommand;
 use gpui_rich::model::extensions::syntax::SyntaxPalette;
 use gpui_rich::model::style::{
-    InlineStyle, LineHeight, NamedStyle, RgbaColor, StyleId, StyleSheet,
+    Edges, InlineStyle, LineHeight, NamedStyle, RgbaColor, StyleId, StyleSheet,
 };
 
 const SOURCE_GUTTER_WIDTH_PT: f32 = 40.0;
+const SOURCE_PAPER_MARGINS_PT: Edges = Edges::new(16.0, 20.0, 20.0, 48.0);
 
-/// Configures monospace typography, tight line spacing, and a line-number gutter when raw source
-/// mode is revealed, restoring default rich presentation when hidden.
+/// Configures compact paper margins, monospace typography, tight line spacing, and a line-number
+/// gutter when raw source mode is revealed, restoring normal margins when hidden.
 pub(crate) fn apply_source_mode_presentation(
     view: &mut RichDocumentView,
     revealed: bool,
     context: &mut Context<RichDocumentView>,
 ) {
     let (style_override, chrome_metrics) = if revealed {
+        view.dispatch_programmatic_command(
+            RichCommand::SetMargins(SOURCE_PAPER_MARGINS_PT),
+            context,
+        );
         let style = StyleSheet::empty().with_style(NamedStyle {
             id: StyleId::NORMAL,
             name: "Source".into(),
@@ -37,6 +43,7 @@ pub(crate) fn apply_source_mode_presentation(
         metrics.decoration_gutter_pt = SOURCE_GUTTER_WIDTH_PT;
         (ConfigChange::Set(style), ConfigChange::Set(metrics))
     } else {
+        view.dispatch_programmatic_command(RichCommand::SetMargins(Edges::MARGINS_NORMAL), context);
         (
             ConfigChange::Clear,
             ConfigChange::Set(BlockChromeMetrics::default()),

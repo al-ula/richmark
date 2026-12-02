@@ -11,6 +11,7 @@ use crate::model::block::BlockId;
 use crate::model::decoration::{
     BlockByteRange, DecorationContext, DecorationProvider, DecorationWriter, InlineDecorationStyle,
 };
+use crate::model::query::ExtensionQuery;
 use crate::model::source::SourceBuffer;
 use crate::model::style::RgbaColor;
 use std::cell::RefCell;
@@ -45,11 +46,48 @@ impl SyntaxHighlightSpan {
 
 /// Pluggable pure-Rust backend that tokenizes code blocks into semantic highlight spans.
 pub trait SyntaxHighlightBackend: Send + Sync {
+    /// Returns `true` when syntax definitions are already initialized and ready for use.
+    fn is_warm(&self) -> bool {
+        true
+    }
+
+    /// Optional hook to pre-initialize syntax definitions off the UI thread.
+    fn warm_up(&self) {}
+
     /// Highlights `code` using the grammar matching `language` and returns ordered,
     /// non-overlapping [`SyntaxHighlightSpan`]s.
     ///
     /// Returns an empty vector when `language` is unknown or represents plain text.
     fn highlight(&self, language: &str, code: &str) -> Vec<SyntaxHighlightSpan>;
+}
+
+/// Current background activity status of an installed syntax highlighting extension.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyntaxHighlightStatus {
+    /// `true` while syntax definitions are being initialized in the background.
+    pub warming_up: bool,
+    /// Number of code blocks currently being highlighted in the background.
+    pub pending_blocks: usize,
+    /// `true` while a revealed source buffer highlight pass is running in the background.
+    pub pending_source: bool,
+    /// Deduplicated, sorted language identifiers currently being highlighted in the background.
+    pub pending_languages: Vec<String>,
+}
+
+impl SyntaxHighlightStatus {
+    /// Returns `true` when any background syntax warm-up or highlight task is active.
+    pub fn is_busy(&self) -> bool {
+        self.warming_up || self.pending_blocks > 0 || self.pending_source
+    }
+}
+
+/// Typed [`ExtensionQuery`] returning the active [`SyntaxHighlightStatus`] for a view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SyntaxHighlightStatusQuery;
+
+impl ExtensionQuery for SyntaxHighlightStatusQuery {
+    const ID: &'static str = "gpui_rich.syntax.status";
+    type Output = SyntaxHighlightStatus;
 }
 
 /// Semantic syntax highlighting color palette mapped by highlight name.
@@ -290,6 +328,46 @@ impl SyntaxHighlightCache {
         self.entries.clear();
     }
 
+    /// Returns cached spans when `(block_id, version, language, text_len)` matches an existing
+    /// cache entry without running the backend.
+    pub fn get_cached(
+        &self,
+        block_id: BlockId,
+        version: u64,
+        language: &str,
+        text_len: usize,
+    ) -> Option<&[SyntaxHighlightSpan]> {
+        let entry = self.entries.get(&block_id)?;
+        if entry.version == version && entry.text_len == text_len && entry.language == language {
+            Some(entry.spans.as_slice())
+        } else {
+            None
+        }
+    }
+
+    /// Stores computed highlight spans for `(block_id, version, language, text_len)`.
+    pub fn insert(
+        &mut self,
+        block_id: BlockId,
+        version: u64,
+        language: String,
+        text_len: usize,
+        spans: Vec<SyntaxHighlightSpan>,
+    ) {
+        if self.entries.len() >= self.capacity && !self.entries.contains_key(&block_id) {
+            self.entries.clear();
+        }
+        self.entries.insert(
+            block_id,
+            CachedBlockHighlights {
+                version,
+                language,
+                text_len,
+                spans,
+            },
+        );
+    }
+
     /// Returns cached spans for `(block_id, version, language, text)` or computes and caches them
     /// using `backend`.
     pub fn get_or_highlight(
@@ -300,27 +378,37 @@ impl SyntaxHighlightCache {
         text: &str,
         backend: &dyn SyntaxHighlightBackend,
     ) -> &[SyntaxHighlightSpan] {
-        let needs_recompute = self.entries.get(&block_id).is_none_or(|entry| {
-            entry.version != version || entry.text_len != text.len() || entry.language != language
-        });
-        if needs_recompute {
-            if self.entries.len() >= self.capacity && !self.entries.contains_key(&block_id) {
-                self.entries.clear();
-            }
+        if self
+            .get_cached(block_id, version, language, text.len())
+            .is_none()
+        {
             let spans = backend.highlight(language, text);
-            self.entries.insert(
-                block_id,
-                CachedBlockHighlights {
-                    version,
-                    language: language.to_owned(),
-                    text_len: text.len(),
-                    spans,
-                },
-            );
+            self.insert(block_id, version, language.to_owned(), text.len(), spans);
         }
         self.entries
             .get(&block_id)
             .map_or(&[], |entry| entry.spans.as_slice())
+    }
+}
+
+/// Emits precomputed [`SyntaxHighlightSpan`]s into `writer` using `palette`.
+pub fn emit_syntax_spans(
+    spans: &[SyntaxHighlightSpan],
+    palette: &SyntaxPalette,
+    writer: &mut DecorationWriter<'_>,
+) {
+    for span in spans {
+        let Some(color) = palette.color(span.name) else {
+            continue;
+        };
+        if let Err(error) = writer.push_inline(
+            BlockByteRange::from_usize_range(span.range.clone()),
+            InlineDecorationStyle::new()
+                .with_foreground(color)
+                .with_priority(SYNTAX_DECORATION_PRIORITY),
+        ) {
+            eprintln!("gpui-rich: syntax highlight decoration rejected: {error}");
+        }
     }
 }
 
@@ -357,19 +445,7 @@ pub fn emit_code_block_syntax_decorations(
         text,
         backend,
     );
-    for span in spans {
-        let Some(color) = palette.color(span.name) else {
-            continue;
-        };
-        if let Err(error) = writer.push_inline(
-            BlockByteRange::from_usize_range(span.range.clone()),
-            InlineDecorationStyle::new()
-                .with_foreground(color)
-                .with_priority(SYNTAX_DECORATION_PRIORITY),
-        ) {
-            eprintln!("gpui-rich: syntax highlight decoration rejected: {error}");
-        }
-    }
+    emit_syntax_spans(spans, palette, writer);
 }
 
 /// Revision-keyed cache of whole-buffer [`SyntaxHighlightSpan`]s for revealed source mode.
@@ -388,6 +464,39 @@ impl SourceSyntaxCache {
         Self::default()
     }
 
+    /// Returns cached whole-buffer spans when `(revision, language, text_len)` matches.
+    pub fn get_cached(
+        &self,
+        revision: u64,
+        language: &str,
+        text_len: usize,
+    ) -> Option<&[SyntaxHighlightSpan]> {
+        if self.populated
+            && self.revision == revision
+            && self.text_len == text_len
+            && self.language == language
+        {
+            Some(self.spans.as_slice())
+        } else {
+            None
+        }
+    }
+
+    /// Stores whole-buffer spans for `(revision, language, text_len)`.
+    pub fn insert(
+        &mut self,
+        revision: u64,
+        language: String,
+        text_len: usize,
+        spans: Vec<SyntaxHighlightSpan>,
+    ) {
+        self.spans = spans;
+        self.revision = revision;
+        self.text_len = text_len;
+        self.language = language;
+        self.populated = true;
+    }
+
     /// Returns cached whole-buffer spans for `(revision, language, text)` or recomputes them.
     pub fn get_or_highlight(
         &mut self,
@@ -396,36 +505,23 @@ impl SourceSyntaxCache {
         text: &str,
         backend: &dyn SyntaxHighlightBackend,
     ) -> &[SyntaxHighlightSpan] {
-        if !self.populated
-            || self.revision != revision
-            || self.text_len != text.len()
-            || self.language != language
-        {
-            self.spans = backend.highlight(language, text);
-            self.revision = revision;
-            self.text_len = text.len();
-            self.language.clear();
-            self.language.push_str(language);
-            self.populated = true;
+        if self.get_cached(revision, language, text.len()).is_none() {
+            let spans = backend.highlight(language, text);
+            self.insert(revision, language.to_owned(), text.len(), spans);
         }
         &self.spans
     }
 
-    /// Emits syntax highlight decorations for one revealed source line (`line_byte_range`) using a
-    /// cached whole-buffer highlight pass.
-    pub fn emit_line_decorations(
-        &mut self,
-        buffer: &SourceBuffer,
-        language: &str,
+    /// Emits precomputed whole-buffer `spans` sliced to `line_byte_range` into `writer`.
+    pub fn emit_spans_for_line(
+        spans: &[SyntaxHighlightSpan],
         line_byte_range: Range<usize>,
-        backend: &dyn SyntaxHighlightBackend,
         palette: &SyntaxPalette,
         writer: &mut DecorationWriter<'_>,
     ) {
-        if line_byte_range.is_empty() || language.trim().is_empty() {
+        if line_byte_range.is_empty() {
             return;
         }
-        let spans = self.get_or_highlight(buffer.revision(), language, buffer.text(), backend);
         let first = spans.partition_point(|span| span.range.end <= line_byte_range.start);
         for span in &spans[first..] {
             if span.range.start >= line_byte_range.end {
@@ -448,6 +544,24 @@ impl SourceSyntaxCache {
                 eprintln!("gpui-rich: source syntax decoration rejected: {error}");
             }
         }
+    }
+
+    /// Emits syntax highlight decorations for one revealed source line (`line_byte_range`) using a
+    /// cached whole-buffer highlight pass.
+    pub fn emit_line_decorations(
+        &mut self,
+        buffer: &SourceBuffer,
+        language: &str,
+        line_byte_range: Range<usize>,
+        backend: &dyn SyntaxHighlightBackend,
+        palette: &SyntaxPalette,
+        writer: &mut DecorationWriter<'_>,
+    ) {
+        if line_byte_range.is_empty() || language.trim().is_empty() {
+            return;
+        }
+        let spans = self.get_or_highlight(buffer.revision(), language, buffer.text(), backend);
+        Self::emit_spans_for_line(spans, line_byte_range, palette, writer);
     }
 }
 

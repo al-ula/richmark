@@ -401,7 +401,7 @@ fn paint_paragraph_foreground(
 }
 
 pub(super) fn foreground_override_for_byte(
-    extra_decorations: &[InlineDecoration],
+    extra_decorations: &[&InlineDecoration],
     byte_index: usize,
 ) -> Option<RgbaColor> {
     let mut best: Option<(i32, RgbaColor)> = None;

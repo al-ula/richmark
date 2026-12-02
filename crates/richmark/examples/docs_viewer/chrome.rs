@@ -291,6 +291,7 @@ pub fn render_header_bar(
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _event, _window, cx| {
+                    let paper_spec = this.last_paper_spec;
                     this.document_view.update(cx, |view, cx| {
                         if let Some(currently_revealed) = view.source_syntax_revealed() {
                             let next_revealed = !currently_revealed;
@@ -298,24 +299,34 @@ pub fn render_header_bar(
                             let mut metrics = view.chrome_metrics();
                             metrics.decoration_gutter_pt = if next_revealed { 40.0 } else { 0.0 };
                             let style_override = if next_revealed {
+                                view.dispatch_programmatic_command(
+                                    RichCommand::SetMargins(gpui_rich::model::style::Edges::new(
+                                        16.0, 20.0, 20.0, 48.0,
+                                    )),
+                                    cx,
+                                );
                                 ConfigChange::Set(
-                                        StyleSheet::empty().with_style(
-                                            gpui_rich::model::style::NamedStyle {
-                                                id: gpui_rich::model::style::StyleId::NORMAL,
-                                                name: "Source".into(),
-                                                text: InlineStyle::default()
-                                                    .with_font_family("monospace")
-                                                    .with_font_size(10.0),
-                                                space_before_pt: 0.0,
-                                                space_after_pt: 0.0,
-                                                line_height:
-                                                    gpui_rich::model::style::LineHeight::Multiplier(
-                                                        1.5,
-                                                    ),
-                                            },
-                                        ),
-                                    )
+                                    StyleSheet::empty().with_style(
+                                        gpui_rich::model::style::NamedStyle {
+                                            id: gpui_rich::model::style::StyleId::NORMAL,
+                                            name: "Source".into(),
+                                            text: InlineStyle::default()
+                                                .with_font_family("monospace")
+                                                .with_font_size(10.0),
+                                            space_before_pt: 0.0,
+                                            space_after_pt: 0.0,
+                                            line_height:
+                                                gpui_rich::model::style::LineHeight::Multiplier(
+                                                    1.5,
+                                                ),
+                                        },
+                                    ),
+                                )
                             } else {
+                                view.dispatch_programmatic_command(
+                                    RichCommand::SetMargins(paper_spec.margins_pt),
+                                    cx,
+                                );
                                 ConfigChange::Clear
                             };
                             view.configure(

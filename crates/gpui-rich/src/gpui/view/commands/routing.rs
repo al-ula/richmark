@@ -340,6 +340,17 @@ impl RichDocumentView {
         config: crate::model::style::DocumentLayoutConfig,
         cx: &mut Context<Self>,
     ) -> CommandOutcome {
+        if self.source.is_some() {
+            if self.document.config == config {
+                return CommandOutcome::NoOp;
+            }
+            let anchor = self.flow.capture_anchor(self.scroll_y);
+            self.document.config = config;
+            self.flow.invalidate_all();
+            self.resync_layout_with_anchor(anchor);
+            cx.notify();
+            return CommandOutcome::Executed;
+        }
         self.commit_atomic(
             Transaction::new(vec![Step::SetDocumentLayout(Box::new(config))]),
             cx,

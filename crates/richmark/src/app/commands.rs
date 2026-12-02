@@ -4,8 +4,9 @@ use crate::RichmarkApp;
 use crate::document_tab::{DocumentStats, OutlineHeading};
 use gpui_kit::component::ThemeMode;
 use gpui_kit::{App, KeyBinding, SharedString};
-use gpui_rich::gpui::view::ViewQuery;
+use gpui_rich::gpui::view::{ExtensionRequest, ViewQuery};
 use gpui_rich::model::command::RichCommand;
+use gpui_rich::model::extensions::syntax::SyntaxHighlightStatusQuery;
 use std::path::PathBuf;
 
 /// GPUI key context active across the Richmark application shell.
@@ -270,6 +271,47 @@ pub enum ThemeSelection {
 pub struct ThemeChoice {
     pub name: SharedString,
     pub mode: ThemeMode,
+}
+
+/// A transient background activity notice displayed in the footer status bar (such as syntax
+/// grammar loading or future language server work).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusNotice {
+    /// Concise status label displayed beside the footer spinner.
+    pub label: SharedString,
+}
+
+/// Active background loading notice for the footer status bar, if any.
+pub struct ActiveStatusNotice;
+
+impl AppQuery for ActiveStatusNotice {
+    type Output = Option<StatusNotice>;
+
+    fn execute(self, app: &RichmarkApp, context: &App) -> Self::Output {
+        let status = app.editor(context).and_then(|editor| {
+            editor
+                .query(ExtensionRequest(&SyntaxHighlightStatusQuery))
+                .ok()
+        })?;
+        if status.warming_up {
+            let label = if status.pending_languages.is_empty() {
+                "Loading syntect…".into()
+            } else {
+                format!("Loading syntect ({})…", status.pending_languages.join(", ")).into()
+            };
+            Some(StatusNotice { label })
+        } else if !status.pending_languages.is_empty() {
+            Some(StatusNotice {
+                label: format!("Highlighting {}…", status.pending_languages.join(", ")).into(),
+            })
+        } else if status.pending_source || status.pending_blocks > 0 {
+            Some(StatusNotice {
+                label: "Highlighting…".into(),
+            })
+        } else {
+            None
+        }
+    }
 }
 
 /// Forwards a typed query to the active editor without changing its result.

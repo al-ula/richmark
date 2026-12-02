@@ -11,15 +11,20 @@ pub(super) fn paint_text_fragment(
 ) {
     let baseline_y = line_baseline_y - fragment.baseline_shift_px;
     let font_size = px(fragment.font_size_px);
-    let has_foreground_overrides = extra_decorations
+    let fragment_foregrounds: smallvec::SmallVec<[&InlineDecoration; 16]> = extra_decorations
         .iter()
-        .any(|decoration| decoration.foreground.is_some());
+        .filter(|decoration| {
+            decoration.foreground.is_some()
+                && decoration.range().start < fragment.doc_range.end
+                && decoration.range().end > fragment.doc_range.start
+        })
+        .collect();
 
     for run in &fragment.runs {
         let base_color = theme.resolve_text_color(run.color);
         for glyph in &run.glyphs {
-            let color = if has_foreground_overrides {
-                foreground_override_for_byte(extra_decorations, glyph.byte_index)
+            let color = if !fragment_foregrounds.is_empty() {
+                foreground_override_for_byte(&fragment_foregrounds, glyph.byte_index)
                     .map(|override_color| theme.resolve_text_color(override_color))
                     .unwrap_or(base_color)
             } else {

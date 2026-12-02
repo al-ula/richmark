@@ -1,22 +1,25 @@
 //! Built-in GPUI code block and revealed source syntax highlighting extension implementing
 //! [`ExtensionPlugin`] and [`ThemedDecorationProvider`], with typed [`SyntaxTheme`] resolution on
-//! [`RichTheme`].
+//! [`RichTheme`] and non-blocking background highlighting.
 
 use crate::gpui::extension::{ExtensionPlugin, ExtensionRegistrationError};
 use crate::gpui::shaper::hsla_to_rgba;
 use crate::gpui::theme::RichTheme;
 use crate::gpui::view::{RichDocumentView, SourceBlockContext, ThemedDecorationProvider};
+use crate::model::block::BlockId;
 use crate::model::decoration::{DecorationContext, DecorationWriter};
 #[cfg(feature = "syntect")]
 use crate::model::extensions::syntax::SyntectBackend;
 use crate::model::extensions::syntax::{
-    SourceSyntaxCache, SyntaxHighlightBackend, SyntaxHighlightCache, SyntaxPalette,
-    emit_code_block_syntax_decorations,
+    SourceSyntaxCache, SyntaxHighlightBackend, SyntaxHighlightCache, SyntaxHighlightStatus,
+    SyntaxHighlightStatusQuery, SyntaxPalette, emit_syntax_spans,
 };
 use crate::model::selection::DocumentSelection;
 use crate::model::style::RgbaColor;
-use gpui_kit::Context;
+use gpui_kit::{AsyncApp, Context, Task, WeakEntity};
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// Optional typed syntax highlighting palette attached to a [`RichTheme`] via
@@ -79,13 +82,139 @@ fn default_active_line_color(theme: &RichTheme) -> RgbaColor {
     hsla_to_rgba(color)
 }
 
+struct AsyncSyntaxState {
+    warming_up: bool,
+    _warmup_task: Option<Task<()>>,
+    block_cache: SyntaxHighlightCache,
+    source_cache: SourceSyntaxCache,
+    in_flight_blocks: HashMap<BlockId, (u64, String, Task<()>)>,
+    in_flight_source: Option<(u64, String, Task<()>)>,
+}
+
 struct ThemedSyntaxDecorationProvider {
     backend: Arc<dyn SyntaxHighlightBackend>,
-    block_cache: RefCell<SyntaxHighlightCache>,
-    source_cache: RefCell<SourceSyntaxCache>,
+    state: Rc<RefCell<AsyncSyntaxState>>,
+    async_app: AsyncApp,
+    parent_view: WeakEntity<RichDocumentView>,
     source_language: Option<String>,
     source_line_numbers: bool,
     source_active_line_highlight: bool,
+}
+
+impl ThemedSyntaxDecorationProvider {
+    fn schedule_block_highlight(
+        &self,
+        block_id: BlockId,
+        version: u64,
+        language: &str,
+        text: &str,
+    ) {
+        let mut state = self.state.borrow_mut();
+        if state
+            .in_flight_blocks
+            .get(&block_id)
+            .is_some_and(|(active_version, _, _)| *active_version == version)
+        {
+            return;
+        }
+        let backend = Arc::clone(&self.backend);
+        let owned_language = language.to_owned();
+        let tracked_language = owned_language.clone();
+        let owned_text = text.to_owned();
+        let text_len = owned_text.len();
+        let state_weak = Rc::downgrade(&self.state);
+        let parent_view = self.parent_view.clone();
+
+        let task = self.async_app.spawn(async move |async_app: &mut AsyncApp| {
+            async_app.update(|cx| {
+                if let Some(view) = parent_view.upgrade() {
+                    view.update(cx, |_, cx| cx.notify());
+                }
+            });
+            let lang_for_bg = owned_language.clone();
+            let spans = async_app
+                .background_executor()
+                .spawn(async move { backend.highlight(&lang_for_bg, &owned_text) })
+                .await;
+            async_app.update(|cx| {
+                let Some(state_rc) = state_weak.upgrade() else {
+                    return;
+                };
+                {
+                    let mut runtime = state_rc.borrow_mut();
+                    runtime
+                        .block_cache
+                        .insert(block_id, version, owned_language, text_len, spans);
+                    if runtime
+                        .in_flight_blocks
+                        .get(&block_id)
+                        .is_some_and(|(active_version, _, _)| *active_version == version)
+                    {
+                        runtime.in_flight_blocks.remove(&block_id);
+                    }
+                }
+                if let Some(view) = parent_view.upgrade() {
+                    view.update(cx, |_, cx| cx.notify());
+                }
+            });
+        });
+        state
+            .in_flight_blocks
+            .insert(block_id, (version, tracked_language, task));
+    }
+
+    fn schedule_source_highlight(&self, revision: u64, language: &str, buffer_text: &str) {
+        let mut state = self.state.borrow_mut();
+        if state
+            .in_flight_source
+            .as_ref()
+            .is_some_and(|(active_revision, _, _)| *active_revision == revision)
+        {
+            return;
+        }
+        let backend = Arc::clone(&self.backend);
+        let owned_language = language.to_owned();
+        let tracked_language = owned_language.clone();
+        let owned_text = buffer_text.to_owned();
+        let text_len = owned_text.len();
+        let state_weak = Rc::downgrade(&self.state);
+        let parent_view = self.parent_view.clone();
+
+        let task = self.async_app.spawn(async move |async_app: &mut AsyncApp| {
+            async_app.update(|cx| {
+                if let Some(view) = parent_view.upgrade() {
+                    view.update(cx, |_, cx| cx.notify());
+                }
+            });
+            let lang_for_bg = owned_language.clone();
+            let spans = async_app
+                .background_executor()
+                .spawn(async move { backend.highlight(&lang_for_bg, &owned_text) })
+                .await;
+            async_app.update(|cx| {
+                let Some(state_rc) = state_weak.upgrade() else {
+                    return;
+                };
+                {
+                    let mut runtime = state_rc.borrow_mut();
+                    runtime
+                        .source_cache
+                        .insert(revision, owned_language, text_len, spans);
+                    if runtime
+                        .in_flight_source
+                        .as_ref()
+                        .is_some_and(|(active_revision, _, _)| *active_revision == revision)
+                    {
+                        runtime.in_flight_source = None;
+                    }
+                }
+                if let Some(view) = parent_view.upgrade() {
+                    view.update(cx, |_, cx| cx.notify());
+                }
+            });
+        });
+        state.in_flight_source = Some((revision, tracked_language, task));
+    }
 }
 
 impl ThemedDecorationProvider for ThemedSyntaxDecorationProvider {
@@ -113,33 +242,76 @@ impl ThemedDecorationProvider for ThemedSyntaxDecorationProvider {
             {
                 writer.set_block_highlight(active_line);
             }
-            if let Some(language) = self.source_language.as_deref() {
-                let mut cache = self.source_cache.borrow_mut();
-                cache.emit_line_decorations(
-                    source.buffer,
-                    language,
-                    source.line_byte_range.clone(),
-                    self.backend.as_ref(),
-                    &syntax_theme.palette,
-                    writer,
-                );
+            if let Some(language) = self.source_language.as_deref()
+                && !source.line_byte_range.is_empty()
+                && !language.trim().is_empty()
+            {
+                let revision = source.buffer.revision();
+                let buffer_text = source.buffer.text();
+                let cached = {
+                    let state = self.state.borrow();
+                    if let Some(spans) =
+                        state
+                            .source_cache
+                            .get_cached(revision, language, buffer_text.len())
+                    {
+                        SourceSyntaxCache::emit_spans_for_line(
+                            spans,
+                            source.line_byte_range.clone(),
+                            &syntax_theme.palette,
+                            writer,
+                        );
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !cached {
+                    self.schedule_source_highlight(revision, language, buffer_text);
+                }
             }
             return;
         }
 
-        let mut cache = self.block_cache.borrow_mut();
-        emit_code_block_syntax_decorations(
-            context,
-            self.backend.as_ref(),
-            &mut cache,
-            &syntax_theme.palette,
-            writer,
-        );
+        let Some(code) = context.block.kind().code_block_data() else {
+            return;
+        };
+        let Some(language) = code.language.as_deref().map(str::trim) else {
+            return;
+        };
+        if language.is_empty() {
+            return;
+        }
+        let Some(content) = context.block.kind().inline_content() else {
+            return;
+        };
+        let text = content.text.as_str();
+        if text.is_empty() {
+            return;
+        }
+
+        let cached = {
+            let state = self.state.borrow();
+            if let Some(spans) = state.block_cache.get_cached(
+                context.block.id,
+                context.block.version,
+                language,
+                text.len(),
+            ) {
+                emit_syntax_spans(spans, &syntax_theme.palette, writer);
+                true
+            } else {
+                false
+            }
+        };
+        if !cached {
+            self.schedule_block_highlight(context.block.id, context.block.version, language, text);
+        }
     }
 }
 
-/// Built-in GPUI [`ExtensionPlugin`] attaching theme-aware code block and optional revealed-source
-/// syntax highlighting to a [`RichDocumentView`].
+/// Built-in GPUI [`ExtensionPlugin`] attaching theme-aware, non-blocking code block and optional
+/// revealed-source syntax highlighting to a [`RichDocumentView`].
 pub struct SyntaxHighlightExtension {
     backend: Arc<dyn SyntaxHighlightBackend>,
     cache_capacity: usize,
@@ -199,12 +371,74 @@ impl ExtensionPlugin for SyntaxHighlightExtension {
     fn install(
         self,
         view: &mut RichDocumentView,
-        _cx: &mut Context<RichDocumentView>,
+        cx: &mut Context<RichDocumentView>,
     ) -> Result<(), ExtensionRegistrationError> {
+        let needs_warmup = !self.backend.is_warm();
+        let state = Rc::new(RefCell::new(AsyncSyntaxState {
+            warming_up: needs_warmup,
+            _warmup_task: None,
+            block_cache: SyntaxHighlightCache::new(self.cache_capacity),
+            source_cache: SourceSyntaxCache::new(),
+            in_flight_blocks: HashMap::new(),
+            in_flight_source: None,
+        }));
+        let async_app = cx.to_async();
+        let parent_view = cx.entity().downgrade();
+
+        if needs_warmup {
+            let warmup_backend = Arc::clone(&self.backend);
+            let state_weak = Rc::downgrade(&state);
+            let warmup_view = parent_view.clone();
+            let warmup_task = async_app.spawn(async move |async_app: &mut AsyncApp| {
+                async_app
+                    .background_executor()
+                    .spawn(async move {
+                        warmup_backend.warm_up();
+                    })
+                    .await;
+                async_app.update(|cx| {
+                    if let Some(state_rc) = state_weak.upgrade() {
+                        let mut runtime = state_rc.borrow_mut();
+                        runtime.warming_up = false;
+                        runtime._warmup_task = None;
+                    }
+                    if let Some(view) = warmup_view.upgrade() {
+                        view.update(cx, |_, cx| cx.notify());
+                    }
+                });
+            });
+            state.borrow_mut()._warmup_task = Some(warmup_task);
+        }
+
+        let query_state = Rc::clone(&state);
+        view.register_query::<SyntaxHighlightStatusQuery>(move |_, _| {
+            let runtime = query_state.borrow();
+            let mut pending_languages: Vec<String> = runtime
+                .in_flight_blocks
+                .values()
+                .map(|(_, language, _)| language.clone())
+                .chain(
+                    runtime
+                        .in_flight_source
+                        .iter()
+                        .map(|(_, language, _)| language.clone()),
+                )
+                .collect();
+            pending_languages.sort();
+            pending_languages.dedup();
+            SyntaxHighlightStatus {
+                warming_up: runtime.warming_up,
+                pending_blocks: runtime.in_flight_blocks.len(),
+                pending_source: runtime.in_flight_source.is_some(),
+                pending_languages,
+            }
+        })?;
+
         view.add_themed_decoration_provider(ThemedSyntaxDecorationProvider {
             backend: self.backend,
-            block_cache: RefCell::new(SyntaxHighlightCache::new(self.cache_capacity)),
-            source_cache: RefCell::new(SourceSyntaxCache::new()),
+            state,
+            async_app,
+            parent_view,
             source_language: self.source_language,
             source_line_numbers: self.source_line_numbers,
             source_active_line_highlight: self.source_active_line_highlight,
