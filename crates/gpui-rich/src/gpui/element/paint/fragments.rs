@@ -65,6 +65,18 @@ pub(super) fn paint_text_fragment(
         .first()
         .map(|run| theme.resolve_text_color(run.color))
         .unwrap_or(theme.canvas.text);
+    let run_color_for_range = |range: &std::ops::Range<usize>| {
+        fragment
+            .runs
+            .iter()
+            .find(|run| {
+                run.glyphs
+                    .iter()
+                    .any(|glyph| range.contains(&glyph.byte_index))
+            })
+            .map(|run| theme.resolve_text_color(run.color))
+            .unwrap_or(default_run_color)
+    };
     let thickness = px((fragment.font_size_px * 0.065).clamp(1.0, 2.5));
 
     for decoration in &fragment.decorations {
@@ -76,10 +88,11 @@ pub(super) fn paint_text_fragment(
         if width <= 0.0 {
             continue;
         }
+        let decoration_color = run_color_for_range(&decoration.doc_range);
 
         if let Some(underline) = decoration.underline {
             let (color, wavy) = match underline {
-                UnderlineKind::Solid => (default_run_color, false),
+                UnderlineKind::Solid => (decoration_color, false),
                 UnderlineKind::Wavy(wavy_color) => (theme.resolve_text_color(wavy_color), true),
             };
             let underline_y = baseline_y + (fragment.descent * 0.35).max(1.5);
@@ -101,7 +114,7 @@ pub(super) fn paint_text_fragment(
                 px(width),
                 &StrikethroughStyle {
                     thickness,
-                    color: Some(default_run_color),
+                    color: Some(decoration_color),
                 },
             );
         }

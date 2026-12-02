@@ -230,3 +230,36 @@ fn plans_heading_list_mark_and_table_edits_preserving_crlf() -> Result<(), Strin
 
     Ok(())
 }
+
+#[test]
+fn soft_break_policy_and_separator_hiding_between_paragraphs() {
+    let mut hidden_soft = MarkdownSourcePresentation::default().with_visible_soft_breaks(false);
+    let plain = SourceBuffer::new("First\n\nSecond".into());
+    assert_eq!(
+        hidden_soft.plan_edit(&plain, 5..5, &RichCommand::InsertSoftBreak),
+        Some(Vec::new())
+    );
+
+    let hard = SourceBuffer::new("First  \n\nSecond".into());
+    let hard_edits = hidden_soft
+        .plan_edit(&hard, 7..7, &RichCommand::InsertSoftBreak)
+        .expect("hard break inserts newline");
+    assert_eq!(hard_edits.len(), 1);
+    assert_eq!(hard_edits[0].text, "\n");
+
+    let mut visible_soft = MarkdownSourcePresentation::default().with_visible_soft_breaks(true);
+    let mut buffer = SourceBuffer::new("First\n\nSecond".into());
+    let soft_edits = visible_soft
+        .plan_edit(&buffer, 5..5, &RichCommand::InsertSoftBreak)
+        .expect("visible soft break inserts newline");
+    buffer.apply(buffer.revision(), soft_edits).unwrap();
+    assert_eq!(buffer.text(), "First\n\n\nSecond");
+    let projected = visible_soft.project_rich(&buffer, None);
+    // Only the separator line before "Second" (line 2) is hidden; line 1 stays visible.
+    assert_eq!(projected.hidden_lines, vec![2..3]);
+
+    // Typing on the second of three blank lines turns the first into a hidden separator.
+    let typed = SourceBuffer::new("First\n\nMiddle\n\nSecond".into());
+    let projected = visible_soft.project_rich(&typed, None);
+    assert_eq!(projected.hidden_lines, vec![1..2, 3..4]);
+}

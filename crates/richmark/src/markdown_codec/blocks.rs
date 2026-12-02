@@ -405,10 +405,15 @@ pub(crate) fn project_markdown_source(
             while lines.get(line).is_some_and(|line| line.trim().is_empty()) {
                 line += 1;
             }
-            // Retain the final empty line as the caret stop for the new paragraph.
-            let hidden_end = line.min(lines.len() - 1);
-            if start < hidden_end {
-                projection.hidden_lines.push(start..hidden_end);
+            if line < lines.len() {
+                // Hide only the separator blank line immediately before the next block.
+                projection.hidden_lines.push(line - 1..line);
+            } else {
+                // Retain the final empty line at EOF as the caret stop for the new paragraph.
+                let hidden_end = line - 1;
+                if start < hidden_end {
+                    projection.hidden_lines.push(start..hidden_end);
+                }
             }
             continue;
         }

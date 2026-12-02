@@ -2,7 +2,8 @@ use super::blocks::quote_prefix;
 use super::inline::{parse_markdown_inline_into, parse_markdown_inline_math};
 use super::links::MarkdownLinkContext;
 use super::source_paragraphs::{
-    code_fence_language_range, is_source_paragraph_line, split_table_row_ranges,
+    code_fence_language_range, is_source_paragraph_line, source_paragraph_break,
+    split_table_row_ranges,
 };
 use super::source_tables::{
     find_markdown_table_containing, repair_pasted_markdown_table, split_at_source_line_break,
@@ -86,9 +87,8 @@ pub(crate) fn plan_markdown_source_edit(
             {
                 return Some(vec![edit]);
             }
-            let text = source
-                .text()
-                .get(source.lines().get(target_line)?.clone())?;
+            let line_range = source.lines().get(target_line)?;
+            let text = source.text().get(line_range.clone())?;
             let prefix = quote_prefix(text);
             if !prefix.is_empty() {
                 let separator = source.line_break_at(target_line);
@@ -104,6 +104,14 @@ pub(crate) fn plan_markdown_source_edit(
             }
             if !is_source_paragraph_line(text, presentation.config) {
                 return None;
+            }
+            if !split_paragraph && !presentation.show_soft_breaks {
+                let before_caret = text
+                    .get(..selection.start.saturating_sub(line_range.start))
+                    .unwrap_or("");
+                if source_paragraph_break(before_caret).1 != '\n' {
+                    return Some(Vec::new());
+                }
             }
             let separator = source.line_break_at(target_line);
             Some(vec![SourceEdit {
