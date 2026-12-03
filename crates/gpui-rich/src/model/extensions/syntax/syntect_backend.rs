@@ -3,14 +3,15 @@
 //! Maps TextMate scopes onto semantic highlight names (`"keyword"`, `"string"`, `"comment"`, etc.)
 //! so colors follow the active [`super::SyntaxPalette`] or host application theme.
 
-use super::{SyntaxHighlightBackend, SyntaxHighlightSpan};
-use std::collections::HashMap;
+use super::{SyntaxHighlightBackend, SyntaxHighlightSpan, SyntaxLanguageInfo};
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::OnceLock;
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 use syntect::util::LinesWithEndings;
 
 static SYNTAXES: OnceLock<SyntaxSet> = OnceLock::new();
+static SUPPORTED_LANGUAGES: OnceLock<Vec<SyntaxLanguageInfo>> = OnceLock::new();
 
 fn syntax_set() -> &'static SyntaxSet {
     SYNTAXES.get_or_init(two_face::syntax::extra_newlines)
@@ -39,6 +40,12 @@ impl SyntaxHighlightBackend for SyntectBackend {
 
     fn warm_up(&self) {
         let _syntaxes = syntax_set();
+    }
+
+    fn supported_languages(&self) -> Vec<SyntaxLanguageInfo> {
+        SUPPORTED_LANGUAGES
+            .get_or_init(build_supported_languages)
+            .clone()
     }
 
     fn highlight(&self, language: &str, code: &str) -> Vec<SyntaxHighlightSpan> {
@@ -73,6 +80,48 @@ fn normalize_language_name(name: &str) -> String {
         "yml" => "yaml".to_owned(),
         _ => lowered,
     }
+}
+
+fn build_supported_languages() -> Vec<SyntaxLanguageInfo> {
+    let syntaxes = syntax_set();
+    let mut seen_ids = HashSet::new();
+    let mut languages = Vec::new();
+    for syntax in syntaxes.syntaxes() {
+        if syntax.hidden || syntax.name == "Plain Text" {
+            continue;
+        }
+        let raw_id = syntax
+            .file_extensions
+            .first()
+            .map(String::as_str)
+            .unwrap_or(syntax.name.as_str());
+        let id = normalize_language_name(raw_id);
+        if id.is_empty() || id == "text" || !seen_ids.insert(id.clone()) {
+            continue;
+        }
+        let mut aliases = Vec::new();
+        for extension in &syntax.file_extensions {
+            let lowered = extension.to_ascii_lowercase();
+            if lowered != id && !aliases.contains(&lowered) {
+                aliases.push(lowered);
+            }
+        }
+        let lowered_name = syntax.name.to_ascii_lowercase();
+        if lowered_name != id && !aliases.contains(&lowered_name) {
+            aliases.push(lowered_name);
+        }
+        languages.push(SyntaxLanguageInfo {
+            id,
+            name: syntax.name.clone(),
+            aliases,
+        });
+    }
+    languages.sort_by(|left, right| {
+        left.name
+            .to_ascii_lowercase()
+            .cmp(&right.name.to_ascii_lowercase())
+    });
+    languages
 }
 
 fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {

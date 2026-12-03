@@ -306,6 +306,16 @@ fn boundary_ergonomics_exit_and_builtin_block_commands_roundtrip() {
         Some(CommandOutcome::RejectedByPolicy)
     );
     assert_eq!(
+        policy.check_command(
+            &RichCommand::SetCodeBlockLanguageFor {
+                block_id: p1,
+                language: Some("rs".to_owned()),
+            },
+            CommandSource::User
+        ),
+        Some(CommandOutcome::RejectedByPolicy)
+    );
+    assert_eq!(
         policy.check_command(&RichCommand::InsertHorizontalRule, CommandSource::User),
         Some(CommandOutcome::RejectedByPolicy)
     );

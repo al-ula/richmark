@@ -127,6 +127,23 @@ impl<B: GlyphBackend> FlowLayout<B> {
         Some(Rect::new(origin.x, origin.y, layout.width, layout.height))
     }
 
+    /// Returns the canvas-space bounding rectangle of a visible code block's header language label.
+    pub fn code_block_language_rect_in_visible(
+        &self,
+        block_id: BlockId,
+        visible: &[VisibleBlock<B>],
+    ) -> Option<Rect> {
+        let (layout, origin) = self.block_layout_in_visible(block_id, visible)?;
+        match &layout.kind {
+            BlockLayoutKind::CodeBlock { language_rect, .. }
+                if language_rect.width > 0.0 && language_rect.height > 0.0 =>
+            {
+                Some(language_rect.translate(origin.x, origin.y))
+            }
+            _ => None,
+        }
+    }
+
     /// Returns the canvas-space bounding rectangle of UTF-8 byte `range` inside a visible
     /// text-bearing block (including blockquote and table-cell descendants).
     pub fn text_range_rect_in_visible(

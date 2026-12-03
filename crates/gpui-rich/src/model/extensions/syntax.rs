@@ -44,6 +44,17 @@ impl SyntaxHighlightSpan {
     }
 }
 
+/// Metadata describing one language supported by a [`SyntaxHighlightBackend`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyntaxLanguageInfo {
+    /// Canonical lowercase identifier stored in a code block (for example `"rust"`).
+    pub id: String,
+    /// Human-readable display label (for example `"Rust"`).
+    pub name: String,
+    /// Optional lowercase aliases or file extensions for search matching.
+    pub aliases: Vec<String>,
+}
+
 /// Pluggable pure-Rust backend that tokenizes code blocks into semantic highlight spans.
 pub trait SyntaxHighlightBackend: Send + Sync {
     /// Returns `true` when syntax definitions are already initialized and ready for use.
@@ -53,6 +64,11 @@ pub trait SyntaxHighlightBackend: Send + Sync {
 
     /// Optional hook to pre-initialize syntax definitions off the UI thread.
     fn warm_up(&self) {}
+
+    /// Optional catalog of languages supported by this backend.
+    fn supported_languages(&self) -> Vec<SyntaxLanguageInfo> {
+        Vec::new()
+    }
 
     /// Highlights `code` using the grammar matching `language` and returns ordered,
     /// non-overlapping [`SyntaxHighlightSpan`]s.
@@ -88,6 +104,15 @@ pub struct SyntaxHighlightStatusQuery;
 impl ExtensionQuery for SyntaxHighlightStatusQuery {
     const ID: &'static str = "gpui_rich.syntax.status";
     type Output = SyntaxHighlightStatus;
+}
+
+/// Typed [`ExtensionQuery`] returning languages supported by the active syntax backend.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SupportedSyntaxLanguagesQuery;
+
+impl ExtensionQuery for SupportedSyntaxLanguagesQuery {
+    const ID: &'static str = "gpui_rich.syntax.supported_languages";
+    type Output = Vec<SyntaxLanguageInfo>;
 }
 
 /// Semantic syntax highlighting color palette mapped by highlight name.

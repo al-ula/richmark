@@ -26,6 +26,9 @@ pub const COMPLETION_MENU_OVERLAY_ID: &str = "gpui_rich.completion_menu";
 /// Built-in overlay identifier for passive hover popups (such as link previews).
 pub const HOVER_POPUP_OVERLAY_ID: &str = "gpui_rich.hover_popup";
 
+/// Built-in overlay identifier for the code block language picker popover.
+pub const CODE_BLOCK_LANGUAGE_PICKER_OVERLAY_ID: &str = "gpui_rich.code_block_language_picker";
+
 /// Stable identifier for a registered anchored overlay on [`RichDocumentView`].
 ///
 /// Updating an overlay with the same [`OverlayId`] replaces it in place without flicker.
@@ -102,6 +105,8 @@ pub enum OverlayAnchor {
     },
     /// Tracks a block's full structural bounds.
     Block { block_id: BlockId },
+    /// Tracks a code block's header language control.
+    CodeBlockLanguage { block_id: BlockId },
     /// Tracks one table row.
     TableRow { table_id: BlockId, row: usize },
     /// Tracks one table column.

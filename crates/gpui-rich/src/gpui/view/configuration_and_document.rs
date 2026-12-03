@@ -24,6 +24,8 @@ impl RichDocumentView {
             placeholder: None,
             smart_chip_popover_renderer: None,
             dropdown_menu_renderer: None,
+            code_block_language_picker_renderer: None,
+            active_code_language_picker_block: None,
             open_external_links: true,
             link_activation: LinkActivation::default(),
             ime_preedit: None,
@@ -322,6 +324,7 @@ impl RichDocumentView {
     pub fn clear_overlays(&mut self, cx: &mut Context<Self>) {
         let had_completion = self.completion.active_session.take().is_some();
         self.hover_popup.clear_state();
+        self.active_code_language_picker_block = None;
         if self.overlays.clear() || had_completion {
             cx.notify();
         }
@@ -342,6 +345,11 @@ impl RichDocumentView {
                 crate::gpui::overlay::HOVER_POPUP_OVERLAY_ID,
             )) {
                 self.hover_popup.clear_state();
+            }
+            if !self.overlays.contains(&OverlayId::new(
+                crate::gpui::overlay::CODE_BLOCK_LANGUAGE_PICKER_OVERLAY_ID,
+            )) {
+                self.active_code_language_picker_block = None;
             }
             cx.notify();
         }

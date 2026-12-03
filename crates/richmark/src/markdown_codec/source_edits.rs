@@ -124,7 +124,8 @@ pub(crate) fn plan_markdown_source_edit(
                 },
             }])
         }
-        RichCommand::SetCodeBlockLanguage(language) => {
+        RichCommand::SetCodeBlockLanguage(language)
+        | RichCommand::SetCodeBlockLanguageFor { language, .. } => {
             let lines: Vec<&str> = source
                 .lines()
                 .iter()

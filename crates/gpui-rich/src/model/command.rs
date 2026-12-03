@@ -164,6 +164,11 @@ pub enum RichCommand {
     ToggleBlockquote,
     ToggleCodeBlock,
     SetCodeBlockLanguage(Option<String>),
+    /// Sets the syntax language on a specific code block without moving the active selection.
+    SetCodeBlockLanguageFor {
+        block_id: BlockId,
+        language: Option<String>,
+    },
     InsertHorizontalRule,
     InsertTable {
         rows: usize,
@@ -267,6 +272,7 @@ impl RichCommand {
             | Self::ToggleBlockquote
             | Self::ToggleCodeBlock
             | Self::SetCodeBlockLanguage(_)
+            | Self::SetCodeBlockLanguageFor { .. }
             | Self::InsertHorizontalRule
             | Self::InsertTable { .. }
             | Self::SetTextAlign(_)
@@ -338,6 +344,7 @@ impl RichCommand {
             Self::ToggleBlockquote => "rich.format.toggle_blockquote",
             Self::ToggleCodeBlock => "rich.format.toggle_code_block",
             Self::SetCodeBlockLanguage(_) => "rich.format.set_code_block_language",
+            Self::SetCodeBlockLanguageFor { .. } => "rich.format.set_code_block_language_for",
             Self::InsertHorizontalRule => "rich.edit.insert_horizontal_rule",
             Self::InsertTable { .. } => "rich.table.insert",
             Self::SetTextAlign(_) => "rich.format.set_text_align",

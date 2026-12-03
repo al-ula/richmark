@@ -25,6 +25,16 @@ impl RichDocumentView {
             let line = self.document.top_level_index(*block_id)?;
             let offset = source.lines().get(line)?.start;
             offset..offset
+        } else if let RichCommand::SetCodeBlockLanguageFor { block_id, .. } = command {
+            let offset = self
+                .document
+                .doc_pos_for_block(*block_id, 0)
+                .and_then(|pos| self.source_offset(&pos))
+                .or_else(|| {
+                    let line = self.document.top_level_index(*block_id)?;
+                    Some(source.lines().get(line)?.start)
+                })?;
+            offset..offset
         } else {
             selection_range()
         };

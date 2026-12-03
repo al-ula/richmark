@@ -11,8 +11,8 @@ use crate::model::decoration::{DecorationContext, DecorationWriter};
 #[cfg(feature = "syntect")]
 use crate::model::extensions::syntax::SyntectBackend;
 use crate::model::extensions::syntax::{
-    SourceSyntaxCache, SyntaxHighlightBackend, SyntaxHighlightCache, SyntaxHighlightStatus,
-    SyntaxHighlightStatusQuery, SyntaxPalette, emit_syntax_spans,
+    SourceSyntaxCache, SupportedSyntaxLanguagesQuery, SyntaxHighlightBackend, SyntaxHighlightCache,
+    SyntaxHighlightStatus, SyntaxHighlightStatusQuery, SyntaxPalette, emit_syntax_spans,
 };
 use crate::model::selection::DocumentSelection;
 use crate::model::style::RgbaColor;
@@ -431,6 +431,15 @@ impl ExtensionPlugin for SyntaxHighlightExtension {
                 pending_blocks: runtime.in_flight_blocks.len(),
                 pending_source: runtime.in_flight_source.is_some(),
                 pending_languages,
+            }
+        })?;
+
+        let languages_backend = Arc::clone(&self.backend);
+        view.register_query::<SupportedSyntaxLanguagesQuery>(move |_, _| {
+            if languages_backend.is_warm() {
+                languages_backend.supported_languages()
+            } else {
+                Vec::new()
             }
         })?;
 

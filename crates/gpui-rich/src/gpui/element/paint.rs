@@ -275,9 +275,13 @@ pub(super) fn paint_block_chrome(
             {
                 let font_size = pt_to_px(8.5, zoom);
                 let line_height = font_size * 1.25;
+                let active =
+                    controls.code_language && controls.active_code_language == Some(layout.id);
                 let hovered =
                     controls.code_language && controls.hovered_code_language == Some(layout.id);
-                let foreground = if hovered {
+                let foreground = if active {
+                    theme.ui.control_active_foreground
+                } else if hovered {
                     theme.ui.control_foreground
                 } else {
                     theme.canvas.muted_text
@@ -289,8 +293,29 @@ pub(super) fn paint_block_chrome(
                     origin,
                     size(px(language_rect.width), px(language_rect.height)),
                 );
+                if active || hovered {
+                    let (pill_bg, pill_border) = if active {
+                        (
+                            theme.ui.control_active_background,
+                            theme.ui.control_active_border,
+                        )
+                    } else {
+                        (
+                            theme.ui.item_hover_background,
+                            gpui_kit::transparent_black(),
+                        )
+                    };
+                    window.paint_quad(quad(
+                        label_bounds,
+                        Corners::all(px(pt_to_px(theme.ui.control_radius, zoom))),
+                        pill_bg,
+                        Edges::all(px(if active { 1.0 } else { 0.0 })),
+                        pill_border,
+                        BorderStyle::Solid,
+                    ));
+                }
                 let text_y = ((language_rect.height - line_height) * 0.5).max(0.0);
-                let text_x = pt_to_px(2.0, zoom);
+                let text_x = pt_to_px(if controls.code_language { 5.0 } else { 2.0 }, zoom);
                 let bounds = window.content_mask().bounds.intersect(&label_bounds);
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     if let Err(error) = shaped.paint(

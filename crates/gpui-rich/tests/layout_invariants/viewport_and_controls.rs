@@ -460,6 +460,10 @@ fn interactive_checklist_code_copy_and_table_divider_hit_tests() {
         .unwrap();
     assert_eq!(language_hit.code_block_language, Some(code_id));
     assert_eq!(language_hit.code_block_copy, None);
+    assert_eq!(
+        flow.code_block_language_rect_in_visible(code_id, &visible),
+        Some(language_rect.translate(code_vis.x, code_vis.y))
+    );
 
     // Table column divider hit test.
     let table_vis = visible.iter().find(|v| v.id == table_id).unwrap();

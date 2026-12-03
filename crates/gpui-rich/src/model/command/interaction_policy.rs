@@ -296,6 +296,7 @@ impl InteractionPolicy {
             RichCommand::ToggleBlockquote
             | RichCommand::ToggleCodeBlock
             | RichCommand::SetCodeBlockLanguage(_)
+            | RichCommand::SetCodeBlockLanguageFor { .. }
             | RichCommand::InsertHorizontalRule => self.can_format_blocks(),
             RichCommand::PasteHtml { .. } | RichCommand::PasteFragment { .. } => {
                 self.can_paste_rich_text()

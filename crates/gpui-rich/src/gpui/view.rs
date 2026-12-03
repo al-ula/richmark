@@ -64,6 +64,7 @@ mod actions;
 mod anchors;
 mod canvas_drag;
 mod clipboard;
+mod code_language_picker;
 mod commands;
 pub(crate) mod components;
 mod hover_popup;
@@ -78,6 +79,7 @@ mod table;
 pub use crate::model::query::ActiveTableContext;
 pub use actions::*;
 pub use canvas_drag::CanvasDragSource;
+pub use code_language_picker::{CodeBlockLanguagePickerRenderer, CodeBlockLanguagePickerSnapshot};
 pub use components::{DropdownMenuRenderer, DropdownMenuSnapshot};
 pub use hover_popup::{HoverPopupConfig, HoverPopupContext, HoverPopupRenderer, HoverPopupTarget};
 pub(crate) use input::image_resize_handle_rects;
@@ -507,6 +509,8 @@ pub struct RichDocumentView {
     pub(crate) placeholder: Option<gpui_kit::SharedString>,
     pub(crate) smart_chip_popover_renderer: Option<SmartChipPopoverRenderer>,
     pub(crate) dropdown_menu_renderer: Option<DropdownMenuRenderer>,
+    pub(crate) code_block_language_picker_renderer: Option<CodeBlockLanguagePickerRenderer>,
+    pub(crate) active_code_language_picker_block: Option<BlockId>,
     pub open_external_links: bool,
     pub link_activation: LinkActivation,
     pub ime_preedit: Option<ImePreedit>,

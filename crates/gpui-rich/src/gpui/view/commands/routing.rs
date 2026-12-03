@@ -157,6 +157,7 @@ impl RichDocumentView {
                 cx.emit(RichDocumentEvent::CodeBlockLanguageRequested {
                     block_id: *block_id,
                 });
+                self.toggle_code_block_language_picker(*block_id, cx);
                 CommandOutcome::Executed
             }
             RichCommand::OpenLink(href) => {
@@ -281,6 +282,9 @@ impl RichDocumentView {
             RichCommand::ToggleCodeBlock => self.execute_toggle_code_block(cx),
             RichCommand::SetCodeBlockLanguage(language) => {
                 self.execute_set_code_block_language(language.clone(), cx)
+            }
+            RichCommand::SetCodeBlockLanguageFor { block_id, language } => {
+                self.execute_set_code_block_language_for(*block_id, language.clone(), cx)
             }
             RichCommand::InsertHorizontalRule => self.execute_insert_horizontal_rule(cx),
             RichCommand::InsertTable {

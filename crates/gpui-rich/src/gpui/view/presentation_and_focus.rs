@@ -110,6 +110,25 @@ impl RichDocumentView {
         cx.notify();
     }
 
+    /// Builder method overriding the default code block language picker overlay UI.
+    pub fn with_code_block_language_picker_renderer(
+        mut self,
+        renderer: CodeBlockLanguagePickerRenderer,
+    ) -> Self {
+        self.code_block_language_picker_renderer = Some(renderer);
+        self
+    }
+
+    /// Replaces or clears the custom [`CodeBlockLanguagePickerRenderer`].
+    pub fn set_code_block_language_picker_renderer(
+        &mut self,
+        renderer: Option<CodeBlockLanguagePickerRenderer>,
+        cx: &mut Context<Self>,
+    ) {
+        self.code_block_language_picker_renderer = renderer;
+        cx.notify();
+    }
+
     /// Builder method overriding the default hover popup UI.
     pub fn with_hover_popup_renderer(mut self, renderer: HoverPopupRenderer) -> Self {
         self.hover_popup.renderer = Some(renderer);

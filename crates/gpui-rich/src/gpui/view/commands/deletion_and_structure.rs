@@ -284,14 +284,23 @@ impl RichDocumentView {
         language: Option<String>,
         cx: &mut Context<Self>,
     ) -> CommandOutcome {
-        self.ime_preedit = None;
-        self.history.break_coalescing();
         let Some((_, focus, _)) = self.active_text_selection() else {
             return CommandOutcome::NoOp;
         };
         let Some(block_id) = focus.leaf_block_id() else {
             return CommandOutcome::NoOp;
         };
+        self.execute_set_code_block_language_for(block_id, language, cx)
+    }
+
+    pub(super) fn execute_set_code_block_language_for(
+        &mut self,
+        block_id: BlockId,
+        language: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> CommandOutcome {
+        self.ime_preedit = None;
+        self.history.break_coalescing();
         let selection_before = self.selection.clone();
         let Some(transaction) = self.document.build_set_code_block_language_transaction(
             block_id,

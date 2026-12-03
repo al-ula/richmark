@@ -363,6 +363,9 @@ impl RichDocumentElement {
                         OverlayAnchor::Block { block_id } => {
                             view.flow.block_rect_in_visible(*block_id, &visible)
                         }
+                        OverlayAnchor::CodeBlockLanguage { block_id } => view
+                            .flow
+                            .code_block_language_rect_in_visible(*block_id, &visible),
                         OverlayAnchor::TableRow { table_id, row } => view
                             .flow
                             .table_rect_in_visible(*table_id, &visible)
@@ -530,6 +533,7 @@ impl RichDocumentElement {
                     code_copy: policy.can_copy_code(),
                     code_language: policy.can_format_blocks(),
                     hovered_code_language: view.hovered_code_language,
+                    active_code_language: view.active_code_language_picker_block,
                     copied_code_block: view.copied_code_block,
                 },
                 policy.editing.enabled,
