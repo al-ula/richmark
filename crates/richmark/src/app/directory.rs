@@ -3,7 +3,7 @@
 use super::commands::{AppCommand, SidebarPanel};
 use crate::RichmarkApp;
 use crate::directory_tree::{OpenDirectory, normalize_path};
-use crate::document_tab::DocumentTab;
+use crate::document_tab::{DocumentTab, decode_text_bytes};
 use gpui_kit::{AppContext as _, Context, Task, Window};
 use gpui_rich::model::command::CommandOutcome;
 use std::collections::HashSet;
@@ -206,8 +206,8 @@ impl RichmarkApp {
             return CommandOutcome::Executed;
         }
 
-        let source = match std::fs::read_to_string(&path) {
-            Ok(contents) => contents,
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
             Err(error) => {
                 self.report_error(
                     format!("Could not open {}: {error}", path.display()),
@@ -223,7 +223,14 @@ impl RichmarkApp {
             .unwrap_or("Untitled")
             .to_string();
 
-        self.open_document_with_preview(title, Some(path), source, preview, context);
+        match decode_text_bytes(bytes) {
+            Some(source) => {
+                self.open_document_with_preview(title, Some(path), source, preview, context);
+            }
+            None => {
+                self.open_binary_tab(title, Some(path), preview, context);
+            }
+        }
         CommandOutcome::Executed
     }
 

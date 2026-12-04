@@ -210,29 +210,52 @@
         return [primaryBytes, ...otherBytes.filter((bytes) => bytes !== null)];
       }
 
+      function decodeUploadedText(buffer) {
+        const bytes = new Uint8Array(buffer);
+        const sniffLen = Math.min(bytes.length, 8192);
+        for (let index = 0; index < sniffLen; index += 1) {
+          if (bytes[index] === 0) {
+            return null;
+          }
+        }
+        try {
+          // Match the desktop reader: preserve the BOM and reject invalid UTF-8.
+          return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+        } catch (_error) {
+          return null;
+        }
+      }
+
       function openUploadDialog() {
         const input = document.createElement("input");
         input.type = "file";
-        input.accept = ".md,.markdown,.txt,text/markdown,text/plain";
         input.addEventListener("change", async () => {
           const file = input.files?.[0];
           if (!file) {
             return;
           }
           try {
-            // Match the desktop reader: preserve the BOM and reject invalid UTF-8.
-            const source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
-              .decode(await file.arrayBuffer());
-            dispatch_command_json(
-              JSON.stringify({
-                OpenDocument: {
-                  title: file.name,
-                  source,
-                },
-              }),
-            );
+            const source = decodeUploadedText(await file.arrayBuffer());
+            if (source === null) {
+              dispatch_command_json(
+                JSON.stringify({
+                  OpenBinaryNotice: {
+                    title: file.name,
+                  },
+                }),
+              );
+            } else {
+              dispatch_command_json(
+                JSON.stringify({
+                  OpenDocument: {
+                    title: file.name,
+                    source,
+                  },
+                }),
+              );
+            }
           } catch (error) {
-            console.error("Failed to read uploaded Markdown file:", error);
+            console.error("Failed to read uploaded file:", error);
           }
         });
         input.click();

@@ -24,9 +24,9 @@
 
 use crate::RichmarkApp;
 use crate::app::commands::{
-    ActiveDocumentStats, ActiveExternalChangePending, ActiveTabIndex, ActiveWindowTitle,
-    AppCommand, EditorQuery, FooterVisible, HardBreakMarkersVisible, SidebarOpen,
-    SoftBreaksVisible, SourceRevealed, TabCount, ThemeSettings,
+    ActiveDocumentStats, ActiveExternalChangePending, ActiveTabIndex, ActiveTabIsBinary,
+    ActiveWindowTitle, AppCommand, EditorQuery, FooterVisible, HardBreakMarkersVisible,
+    SidebarOpen, SoftBreaksVisible, SourceRevealed, TabCount, ThemeSettings,
 };
 use crate::chrome::RichmarkIcons;
 use gpui_kit::component::scroll::ScrollbarMode;
@@ -67,6 +67,7 @@ enum WebQuery {
     HardBreakMarkersVisible,
     TabCount,
     ActiveTabIndex,
+    ActiveTabIsBinary,
     ActiveWindowTitle,
     SidebarOpen,
     FooterVisible,
@@ -144,6 +145,9 @@ pub fn query_json(query: &str) -> Result<String, JsValue> {
                 WebQuery::TabCount => serde_json::to_string(&app.query(TabCount, context)),
                 WebQuery::ActiveTabIndex => {
                     serde_json::to_string(&app.query(ActiveTabIndex, context))
+                }
+                WebQuery::ActiveTabIsBinary => {
+                    serde_json::to_string(&app.query(ActiveTabIsBinary, context))
                 }
                 WebQuery::ActiveWindowTitle => {
                     serde_json::to_string(app.query(ActiveWindowTitle, context).as_ref())

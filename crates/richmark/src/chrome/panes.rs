@@ -1,8 +1,9 @@
 use crate::RichmarkApp;
 use crate::app::commands::{
-    ActiveDocumentStats, ActiveExternalChangePending, ActiveStatusNotice, AppCommand,
-    FooterVisible, SourceRevealed,
+    ActiveDocumentStats, ActiveExternalChangePending, ActiveStatusNotice, ActiveTabIsBinary,
+    AppCommand, FooterVisible, SourceRevealed,
 };
+use crate::document_tab::DocumentTab;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::separator::Separator;
@@ -10,7 +11,61 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, div, px};
+use gpui_kit::{
+    AnyElement, Context, FontWeight, IntoElement, ParentElement as _, Styled as _, div, px,
+};
+
+/// Renders the centered notice pane shown when an unsupported binary file tab is active.
+pub fn render_binary_notice(tab: &DocumentTab, context: &mut Context<RichmarkApp>) -> AnyElement {
+    let theme = context.theme();
+    #[cfg(not(target_family = "wasm"))]
+    let path = tab.path().map(std::path::Path::to_path_buf);
+    #[cfg(target_family = "wasm")]
+    let _ = tab;
+
+    let container = div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .px_6()
+        .bg(theme.background)
+        .child(
+            div()
+                .text_lg()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.foreground)
+                .child("Could not open file"),
+        )
+        .child(
+            div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child("Binary files are not supported"),
+        );
+
+    #[cfg(not(target_family = "wasm"))]
+    let container = container.when_some(path, |pane, target_path| {
+        pane.child(
+            div().pt_2().child(
+                Button::new("open-in-default-app")
+                    .outline()
+                    .small()
+                    .label("Open in Default App")
+                    .on_click(context.listener(move |this, _event, _window, context| {
+                        this.dispatch_command(
+                            AppCommand::OpenInDefaultApp(target_path.clone()),
+                            context,
+                        );
+                    })),
+            ),
+        )
+    });
+
+    container.into_any_element()
+}
 
 /// Renders the warning ribbon above the footer when the active document changed on disk
 /// while local unsaved edits exist.
@@ -72,6 +127,10 @@ pub fn render_footer_bar(
 ) -> Option<AnyElement> {
     if !app.query(FooterVisible, context) {
         return None;
+    }
+
+    if app.query(ActiveTabIsBinary, context) {
+        return Some(StatusBar::new().right("Binary").into_any_element());
     }
 
     let theme = context.theme();

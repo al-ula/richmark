@@ -10,6 +10,7 @@ mod syntect_backend;
 pub use syntect_backend::SyntectBackend;
 
 use crate::model::block::BlockId;
+use crate::model::command::{ExtensionCommand, ReadOnly};
 use crate::model::decoration::{
     BlockByteRange, DecorationContext, DecorationProvider, DecorationWriter, InlineDecorationStyle,
 };
@@ -114,6 +115,16 @@ pub struct SupportedSyntaxLanguagesQuery;
 impl ExtensionQuery for SupportedSyntaxLanguagesQuery {
     const ID: &'static str = "gpui_rich.syntax.supported_languages";
     type Output = Vec<SyntaxLanguageInfo>;
+}
+
+/// Typed read-only [`ExtensionCommand`] that updates the language token used for revealed source
+/// mode highlighting (for example after Save As changes a document's file extension).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetSourceLanguageCommand(pub Option<String>);
+
+impl ExtensionCommand for SetSourceLanguageCommand {
+    const ID: &'static str = "gpui_rich.syntax.set_source_language";
+    type Effect = ReadOnly;
 }
 
 struct CachedBlockHighlights {

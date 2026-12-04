@@ -65,12 +65,23 @@ pub enum AppCommand {
     OpenDocument {
         /// Display title or file name for the opened tab.
         title: String,
-        /// Exact UTF-8 Markdown source text.
+        /// Exact UTF-8 source text.
         source: String,
         /// Optional filesystem path watched for external changes on native targets.
         #[cfg_attr(target_family = "wasm", serde(default))]
         path: Option<PathBuf>,
     },
+    /// Open a tab displaying an unsupported-binary-file notice for `title` and optional `path`.
+    OpenBinaryNotice {
+        /// Display title or file name for the opened tab.
+        title: String,
+        /// Optional filesystem path offered to "Open in Default App" on native targets.
+        #[cfg_attr(target_family = "wasm", serde(default))]
+        path: Option<PathBuf>,
+    },
+    /// Launch the operating system's default application for `path`.
+    #[cfg(not(target_family = "wasm"))]
+    OpenInDefaultApp(PathBuf),
     /// Save the active document to its associated path, or choose one for an untitled tab.
     /// In the browser, download the Markdown instead.
     SaveDocument,
@@ -277,6 +288,17 @@ impl AppQuery for ActiveOutlineHeadings {
 
     fn execute(self, app: &RichmarkApp, context: &App) -> Self::Output {
         app.active_outline_headings(context)
+    }
+}
+
+/// Whether the active tab represents an unsupported binary file.
+pub struct ActiveTabIsBinary;
+
+impl AppQuery for ActiveTabIsBinary {
+    type Output = bool;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.active_tab_is_binary()
     }
 }
 

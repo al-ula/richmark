@@ -3,15 +3,15 @@ use super::commands::SaveAs;
 use super::commands::{AppCommand, RICHMARK_KEY_CONTEXT, Save};
 use crate::RichmarkApp;
 use crate::chrome::{
-    render_external_change_ribbon, render_footer_bar, render_sidebar, render_tab_bar,
-    render_title_bar,
+    render_binary_notice, render_external_change_ribbon, render_footer_bar, render_sidebar,
+    render_tab_bar, render_title_bar,
 };
 use gpui_kit::base::FocusableExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Window,
-    div,
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    Styled as _, Window, div,
 };
 use gpui_rich::gpui::view::RichEditor;
 
@@ -22,9 +22,13 @@ impl Render for RichmarkApp {
         let sidebar = render_sidebar(self, context);
         let external_change_ribbon = render_external_change_ribbon(self, context);
         let footer_bar = render_footer_bar(self, context);
-        let active_editor = self
-            .active_tab()
-            .map(|tab| RichEditor::new(tab.document_view()).focus_ring(false));
+        let active_pane: Option<AnyElement> = self.active_tab().map(|tab| {
+            if let Some(view) = tab.document_view() {
+                RichEditor::new(view).focus_ring(false).into_any_element()
+            } else {
+                render_binary_notice(tab, context)
+            }
+        });
         let background = context.theme().background;
         let foreground = context.theme().foreground;
 
@@ -60,7 +64,7 @@ impl Render for RichmarkApp {
                             .min_w_0()
                             .min_h_0()
                             .size_full()
-                            .children(active_editor),
+                            .children(active_pane),
                     ),
             )
             .when_some(external_change_ribbon, |container, ribbon| {

@@ -82,18 +82,18 @@ impl RichmarkApp {
             });
 
         let initial_tab = DocumentTab::new_untitled(1, "Untitled", source.into(), false, context);
-        let initial_focus = initial_tab
-            .document_view()
-            .read(context)
-            .focus_handle
-            .clone();
-        window.focus(&initial_focus, context);
+        if let Some(view) = initial_tab.document_view() {
+            let initial_focus = view.read(context).focus_handle.clone();
+            window.focus(&initial_focus, context);
+        }
 
         let theme_subscription = context.observe_global::<BaseTheme>(|this, context| {
             for tab in &this.tabs {
-                tab.document_view().update(context, |_view, view_context| {
-                    view_context.notify();
-                });
+                if let Some(view) = tab.document_view() {
+                    view.update(context, |_view, view_context| {
+                        view_context.notify();
+                    });
+                }
             }
             context.notify();
         });
@@ -213,6 +213,20 @@ impl RichmarkApp {
                     title
                 };
                 self.open_document(normalized_title, path, source, context);
+                CommandOutcome::Executed
+            }
+            AppCommand::OpenBinaryNotice { title, path } => {
+                let normalized_title = if title.trim().is_empty() {
+                    "Binary File".to_owned()
+                } else {
+                    title
+                };
+                self.open_binary_tab(normalized_title, path, false, context);
+                CommandOutcome::Executed
+            }
+            #[cfg(not(target_family = "wasm"))]
+            AppCommand::OpenInDefaultApp(path) => {
+                context.open_with_system(&path);
                 CommandOutcome::Executed
             }
             AppCommand::SaveDocument => self.save_document(context),
@@ -365,10 +379,10 @@ impl RichmarkApp {
                 CommandOutcome::Executed
             }
             AppCommand::JumpToOffset(offset) => {
-                let Some(tab) = self.active_tab() else {
+                let Some(view) = self.active_tab().and_then(DocumentTab::document_view) else {
                     return CommandOutcome::Unsupported;
                 };
-                tab.document_view().update(context, |view, view_context| {
+                view.update(context, |view, view_context| {
                     view.jump_to_source(offset, view_context);
                 });
                 context.notify();
@@ -378,6 +392,9 @@ impl RichmarkApp {
                 let Some(tab) = self.active_tab() else {
                     return CommandOutcome::Unsupported;
                 };
+                let Some(view) = tab.document_view() else {
+                    return CommandOutcome::Unsupported;
+                };
                 if href.starts_with('#') {
                     let Some(offset) = tab
                         .source(context)
@@ -385,13 +402,13 @@ impl RichmarkApp {
                     else {
                         return CommandOutcome::NoOp;
                     };
-                    tab.document_view().update(context, |view, view_context| {
+                    view.update(context, |view, view_context| {
                         view.jump_to_source(offset, view_context);
                     });
                     context.notify();
                     CommandOutcome::Executed
                 } else {
-                    tab.document_view().update(context, |view, view_context| {
+                    view.update(context, |view, view_context| {
                         view.dispatch_command(
                             gpui_rich::model::command::RichCommand::OpenLink(href),
                             view_context,
@@ -400,10 +417,10 @@ impl RichmarkApp {
                 }
             }
             AppCommand::Editor(command) => {
-                let Some(tab) = self.active_tab() else {
+                let Some(view) = self.active_tab().and_then(DocumentTab::document_view) else {
                     return CommandOutcome::Unsupported;
                 };
-                tab.document_view().update(context, |view, view_context| {
+                view.update(context, |view, view_context| {
                     view.dispatch_command(command, view_context)
                 })
             }
@@ -422,6 +439,7 @@ impl RichmarkApp {
             command,
             AppCommand::NewTab
                 | AppCommand::OpenDocument { .. }
+                | AppCommand::OpenBinaryNotice { .. }
                 | AppCommand::ReloadFromDisk(_)
                 | AppCommand::SelectTab(_)
                 | AppCommand::CloseTab(_)
@@ -535,6 +553,10 @@ impl RichmarkApp {
             .unwrap_or_default()
     }
 
+    pub(crate) fn active_tab_is_binary(&self) -> bool {
+        self.active_tab().is_some_and(DocumentTab::is_binary)
+    }
+
     pub(crate) fn active_external_change_pending(&self) -> bool {
         self.active_tab()
             .is_some_and(DocumentTab::has_external_change)
@@ -548,7 +570,8 @@ impl RichmarkApp {
 
     pub(crate) fn editor<'a>(&self, context: &'a App) -> Option<&'a RichDocumentView> {
         self.active_tab()
-            .map(|tab| tab.document_view().read(context))
+            .and_then(DocumentTab::document_view)
+            .map(|view| view.read(context))
     }
 
     pub(crate) fn active_tab(&self) -> Option<&DocumentTab> {
@@ -582,9 +605,11 @@ impl RichmarkApp {
     }
 
     fn focus_active_editor(&self, window: &mut Window, context: &mut Context<Self>) {
-        if let Some(tab) = self.active_tab() {
-            let focus_handle = tab.document_view().read(context).focus_handle.clone();
+        if let Some(view) = self.active_tab().and_then(DocumentTab::document_view) {
+            let focus_handle = view.read(context).focus_handle.clone();
             window.focus(&focus_handle, context);
+        } else {
+            window.focus(&self.focus_handle, context);
         }
     }
 }

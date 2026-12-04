@@ -15,150 +15,15 @@ use gpui_rich::gpui::{
         ViewConfigPatch,
     },
 };
+#[cfg(not(target_family = "wasm"))]
+use gpui_rich::model::command::RichCommand;
+#[cfg(not(target_family = "wasm"))]
+use gpui_rich::model::extensions::syntax::SetSourceLanguageCommand;
 use gpui_rich::model::source::SourceBuffer;
 use std::path::{Path, PathBuf};
 use std::{cell::Cell, rc::Rc};
 
-/// Decision taken when a watched document's contents change on disk.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExternalChangeDecision {
-    /// Disk contents match the active state or were already dismissed.
-    NoOp,
-    /// Document has no unsaved edits, so replace the editor buffer directly.
-    AutoReload,
-    /// Disk contents now match the user's edited buffer; clear dirty and conflict state.
-    SyncClean,
-    /// Disk contents reverted to the original saved snapshot; clear any pending conflict.
-    ClearConflict,
-    /// Document has unsaved edits that diverge from disk; show the conflict warning ribbon.
-    ShowConflict,
-}
-
-/// Evaluates how an external disk update should affect a tab based on its current state.
-pub fn decide_external_change(
-    saved_source: &str,
-    current_source: &str,
-    disk_source: &str,
-    pending_external_source: Option<&str>,
-    dismissed_external_source: Option<&str>,
-) -> ExternalChangeDecision {
-    let is_dirty = current_source != saved_source;
-    if !is_dirty {
-        if disk_source == saved_source {
-            if pending_external_source.is_some() {
-                return ExternalChangeDecision::ClearConflict;
-            }
-            return ExternalChangeDecision::NoOp;
-        }
-        return ExternalChangeDecision::AutoReload;
-    }
-
-    if disk_source == current_source {
-        return ExternalChangeDecision::SyncClean;
-    }
-    if disk_source == saved_source {
-        if pending_external_source.is_some() {
-            return ExternalChangeDecision::ClearConflict;
-        }
-        return ExternalChangeDecision::NoOp;
-    }
-    if dismissed_external_source == Some(disk_source) {
-        return ExternalChangeDecision::NoOp;
-    }
-    if pending_external_source == Some(disk_source) {
-        return ExternalChangeDecision::NoOp;
-    }
-
-    ExternalChangeDecision::ShowConflict
-}
-
-/// A Markdown heading entry shown in the document outline sidebar.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OutlineHeading {
-    /// Heading depth from 1 (`#`) to 6 (`######`).
-    pub level: u8,
-    /// Display text of the heading without leading or trailing `#` markers.
-    pub text: SharedString,
-    /// Byte offset of the heading line start inside the active `SourceBuffer`.
-    pub line_offset: usize,
-    /// Byte offset of the heading text start right after the `#` marker and space.
-    pub content_offset: usize,
-}
-
-/// Live cursor and size statistics computed from the active document's source buffer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(target_family = "wasm", derive(serde::Serialize))]
-pub struct DocumentStats {
-    /// One-based line number of the active cursor.
-    pub line: usize,
-    /// One-based Unicode scalar column of the active cursor.
-    pub column: usize,
-    /// Whitespace-delimited word count.
-    pub words: usize,
-    /// Unicode scalar character count.
-    pub characters: usize,
-}
-
-impl Default for DocumentStats {
-    fn default() -> Self {
-        Self {
-            line: 1,
-            column: 1,
-            words: 0,
-            characters: 0,
-        }
-    }
-}
-
-/// Which document metric is shown in the footer status bar.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum StatusMetric {
-    /// Show whitespace-delimited word count.
-    #[default]
-    Words,
-    /// Show Unicode scalar character count.
-    Characters,
-    /// Show both word and character counts.
-    WordsAndCharacters,
-}
-
-impl StatusMetric {
-    /// Advances to the next display mode in the cycle.
-    pub fn next(self) -> Self {
-        match self {
-            Self::Words => Self::Characters,
-            Self::Characters => Self::WordsAndCharacters,
-            Self::WordsAndCharacters => Self::Words,
-        }
-    }
-
-    /// Formats `stats` according to the active metric mode.
-    pub fn format(self, stats: DocumentStats) -> String {
-        match self {
-            Self::Words => {
-                let unit = if stats.words == 1 { "word" } else { "words" };
-                format!("{} {unit}", stats.words)
-            }
-            Self::Characters => {
-                let unit = if stats.characters == 1 {
-                    "char"
-                } else {
-                    "chars"
-                };
-                format!("{} {unit}", stats.characters)
-            }
-            Self::WordsAndCharacters => format!("{}w · {}c", stats.words, stats.characters),
-        }
-    }
-}
-
-/// An open Markdown document tab with its own source-preserving editor view.
-pub struct DocumentTab {
-    id: u64,
-    title: SharedString,
-    path: Option<PathBuf>,
-    is_untitled: bool,
-    is_preview: Cell<bool>,
+struct EditorTabState {
     saved_source: String,
     #[cfg(not(target_family = "wasm"))]
     save_generation: u64,
@@ -168,6 +33,21 @@ pub struct DocumentTab {
     hard_break_markers: Rc<Cell<bool>>,
     _observer: Subscription,
     _link_subscription: Subscription,
+}
+
+enum TabContent {
+    Editor(EditorTabState),
+    Binary,
+}
+
+/// An open document tab with either a source-preserving editor or a binary-file notice.
+pub struct DocumentTab {
+    id: u64,
+    title: SharedString,
+    path: Option<PathBuf>,
+    is_untitled: bool,
+    is_preview: Cell<bool>,
+    content: TabContent,
 }
 
 impl DocumentTab {
@@ -180,6 +60,9 @@ impl DocumentTab {
         show_soft_breaks: bool,
         context: &mut Context<V>,
     ) -> Self {
+        let title = title.into();
+        let open_in_source_mode = should_open_in_source_mode(path.as_deref(), title.as_ref());
+        let source_language = source_language_for_file(path.as_deref(), title.as_ref());
         let saved_source = source.clone();
         let hard_break_markers = Rc::new(Cell::new(false));
         let document_view = context.new(|view_context| {
@@ -198,7 +81,15 @@ impl DocumentTab {
                 )),
                 view_context,
             );
-            configure_document_view(&mut view, view_context);
+            configure_document_view(&mut view, &source_language, view_context);
+            if open_in_source_mode {
+                view.reveal_source(true, view_context);
+                crate::app::syntax_theme::apply_source_mode_presentation(
+                    &mut view,
+                    true,
+                    view_context,
+                );
+            }
             view.select_source(0, 0, view_context);
             view
         });
@@ -228,19 +119,33 @@ impl DocumentTab {
 
         Self {
             id,
+            title,
+            path,
+            is_untitled: false,
+            is_preview: Cell::new(false),
+            content: TabContent::Editor(EditorTabState {
+                saved_source,
+                #[cfg(not(target_family = "wasm"))]
+                save_generation: 0,
+                pending_external_source: None,
+                dismissed_external_source: None,
+                document_view,
+                hard_break_markers,
+                _observer: observer,
+                _link_subscription: link_subscription,
+            }),
+        }
+    }
+
+    /// Creates a tab that displays an unsupported-binary-file notice instead of an editor.
+    pub fn new_binary(id: u64, title: impl Into<SharedString>, path: Option<PathBuf>) -> Self {
+        Self {
+            id,
             title: title.into(),
             path,
             is_untitled: false,
             is_preview: Cell::new(false),
-            saved_source,
-            #[cfg(not(target_family = "wasm"))]
-            save_generation: 0,
-            pending_external_source: None,
-            dismissed_external_source: None,
-            document_view,
-            hard_break_markers,
-            _observer: observer,
-            _link_subscription: link_subscription,
+            content: TabContent::Binary,
         }
     }
 
@@ -254,6 +159,25 @@ impl DocumentTab {
         let mut tab = Self::new(id, title, None, source, show_soft_breaks, context);
         tab.is_untitled = true;
         tab
+    }
+
+    fn editor_state(&self) -> Option<&EditorTabState> {
+        match &self.content {
+            TabContent::Editor(state) => Some(state),
+            TabContent::Binary => None,
+        }
+    }
+
+    fn editor_state_mut(&mut self) -> Option<&mut EditorTabState> {
+        match &mut self.content {
+            TabContent::Editor(state) => Some(state),
+            TabContent::Binary => None,
+        }
+    }
+
+    /// Returns whether this tab represents an unsupported binary file.
+    pub fn is_binary(&self) -> bool {
+        matches!(self.content, TabContent::Binary)
     }
 
     pub(crate) fn is_empty_untitled(&self, context: &App) -> bool {
@@ -283,12 +207,15 @@ impl DocumentTab {
         visible: bool,
         context: &mut Context<V>,
     ) {
-        self.document_view.update(context, |view, view_context| {
+        let Some(state) = self.editor_state() else {
+            return;
+        };
+        state.document_view.update(context, |view, view_context| {
             view.set_source_presentation(
                 Some(Box::new(
                     MarkdownSourcePresentation::default()
                         .with_visible_soft_breaks(visible)
-                        .with_hard_break_markers(Rc::clone(&self.hard_break_markers)),
+                        .with_hard_break_markers(Rc::clone(&state.hard_break_markers)),
                 )),
                 view_context,
             );
@@ -300,13 +227,19 @@ impl DocumentTab {
         visible: bool,
         context: &mut Context<V>,
     ) {
-        if self.hard_break_markers.replace(visible) != visible {
-            self.document_view.update(context, |_, cx| cx.notify());
+        let Some(state) = self.editor_state() else {
+            return;
+        };
+        if state.hard_break_markers.replace(visible) != visible {
+            state.document_view.update(context, |_, cx| cx.notify());
         }
     }
 
     pub(crate) fn set_source_revealed<V: 'static>(&self, revealed: bool, context: &mut Context<V>) {
-        self.document_view.update(context, |view, view_context| {
+        let Some(state) = self.editor_state() else {
+            return;
+        };
+        state.document_view.update(context, |view, view_context| {
             view.reveal_source(revealed, view_context);
             crate::app::syntax_theme::apply_source_mode_presentation(view, revealed, view_context);
         });
@@ -340,7 +273,8 @@ impl DocumentTab {
     }
 
     pub(crate) fn source<'a>(&self, context: &'a App) -> Option<&'a str> {
-        self.document_view
+        self.editor_state()?
+            .document_view
             .read(context)
             .source_buffer()
             .map(|buffer| buffer.text())
@@ -348,42 +282,65 @@ impl DocumentTab {
 
     pub(crate) fn record_saved_source(&mut self, source: String) {
         self.is_untitled = false;
-        self.saved_source = source;
-        self.pending_external_source = None;
-        self.dismissed_external_source = None;
+        if let Some(state) = self.editor_state_mut() {
+            state.saved_source = source;
+            state.pending_external_source = None;
+            state.dismissed_external_source = None;
+        }
     }
 
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn record_saved_path(&mut self, path: PathBuf, source: String) {
-        if self.path.as_ref() != Some(&path) {
+    pub(crate) fn record_saved_path<V: 'static>(
+        &mut self,
+        path: PathBuf,
+        source: String,
+        context: &mut Context<V>,
+    ) {
+        let path_changed = self.path.as_ref() != Some(&path);
+        if path_changed {
             if let Some(name) = path.file_name() {
                 self.title = SharedString::from(name.to_string_lossy().into_owned());
             }
             self.path = Some(path);
         }
-        self.save_generation += 1;
+        if let Some(state) = self.editor_state_mut() {
+            state.save_generation += 1;
+        }
         self.record_saved_source(source);
+        if path_changed && let Some(state) = self.editor_state() {
+            let language = source_language_for_file(self.path.as_deref(), self.title.as_ref());
+            state.document_view.update(context, |view, view_context| {
+                view.dispatch_programmatic_command(
+                    RichCommand::extension(SetSourceLanguageCommand(Some(language))),
+                    view_context,
+                );
+                view_context.notify();
+            });
+        }
     }
 
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn save_generation(&self) -> u64 {
-        self.save_generation
+        self.editor_state().map_or(0, |state| state.save_generation)
     }
 
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn can_overwrite(&self, disk_source: &str) -> bool {
-        disk_source == self.saved_source
-            || self.dismissed_external_source.as_deref() == Some(disk_source)
+        self.editor_state().is_some_and(|state| {
+            disk_source == state.saved_source
+                || state.dismissed_external_source.as_deref() == Some(disk_source)
+        })
     }
 
-    /// Underlying editor entity for this tab.
-    pub fn document_view(&self) -> &Entity<RichDocumentView> {
-        &self.document_view
+    /// Underlying editor entity for this tab, or `None` for non-editable tabs such as binary files.
+    pub fn document_view(&self) -> Option<&Entity<RichDocumentView>> {
+        self.editor_state().map(|state| &state.document_view)
     }
 
     /// Returns whether the document has an unresolved external disk modification.
     pub fn has_external_change(&self) -> bool {
-        self.pending_external_source.is_some()
+        self.editor_state()
+            .is_some_and(|state| state.pending_external_source.is_some())
     }
 
     /// Applies an external disk update, auto-reloading clean buffers or flagging a conflict.
@@ -394,7 +351,10 @@ impl DocumentTab {
         disk_source: String,
         context: &mut Context<V>,
     ) -> bool {
-        let current_source = self
+        let Some(state) = self.editor_state() else {
+            return false;
+        };
+        let current_source = state
             .document_view
             .read(context)
             .source_buffer()
@@ -402,11 +362,11 @@ impl DocumentTab {
             .unwrap_or_default();
 
         match decide_external_change(
-            &self.saved_source,
+            &state.saved_source,
             &current_source,
             &disk_source,
-            self.pending_external_source.as_deref(),
-            self.dismissed_external_source.as_deref(),
+            state.pending_external_source.as_deref(),
+            state.dismissed_external_source.as_deref(),
         ) {
             ExternalChangeDecision::NoOp => false,
             ExternalChangeDecision::AutoReload => {
@@ -418,13 +378,17 @@ impl DocumentTab {
                 true
             }
             ExternalChangeDecision::ClearConflict => {
-                self.pending_external_source = None;
-                self.dismissed_external_source = None;
+                if let Some(state) = self.editor_state_mut() {
+                    state.pending_external_source = None;
+                    state.dismissed_external_source = None;
+                }
                 true
             }
             ExternalChangeDecision::ShowConflict => {
-                self.pending_external_source = Some(disk_source);
-                self.dismissed_external_source = None;
+                if let Some(state) = self.editor_state_mut() {
+                    state.pending_external_source = Some(disk_source);
+                    state.dismissed_external_source = None;
+                }
                 true
             }
         }
@@ -434,6 +398,9 @@ impl DocumentTab {
     ///
     /// Returns `true` when a reload was performed.
     pub fn reload_from_disk<V: 'static>(&mut self, context: &mut Context<V>) -> bool {
+        if self.is_binary() {
+            return false;
+        }
         #[cfg(not(target_family = "wasm"))]
         let disk_source = self
             .path
@@ -445,10 +412,15 @@ impl DocumentTab {
                     None
                 }
             })
-            .or_else(|| self.pending_external_source.take());
+            .or_else(|| {
+                self.editor_state_mut()
+                    .and_then(|state| state.pending_external_source.take())
+            });
 
         #[cfg(target_family = "wasm")]
-        let disk_source = self.pending_external_source.take();
+        let disk_source = self
+            .editor_state_mut()
+            .and_then(|state| state.pending_external_source.take());
 
         let Some(source) = disk_source else {
             return false;
@@ -462,17 +434,23 @@ impl DocumentTab {
     ///
     /// Returns `true` if a pending warning was dismissed.
     pub fn dismiss_external_change(&mut self) -> bool {
-        let Some(pending) = self.pending_external_source.take() else {
+        let Some(state) = self.editor_state_mut() else {
             return false;
         };
-        self.dismissed_external_source = Some(pending);
+        let Some(pending) = state.pending_external_source.take() else {
+            return false;
+        };
+        state.dismissed_external_source = Some(pending);
         true
     }
 
     fn replace_source<V: 'static>(&mut self, source: String, context: &mut Context<V>) {
         self.record_saved_source(source.clone());
 
-        self.document_view.update(context, |view, view_context| {
+        let Some(state) = self.editor_state() else {
+            return;
+        };
+        state.document_view.update(context, |view, view_context| {
             let was_revealed = view.source_syntax_revealed().unwrap_or(false);
             let previous_cursor = view.source_selection().map(|range| range.end).unwrap_or(0);
             let clamped_cursor = clamp_to_char_boundary(&source, previous_cursor);
@@ -488,10 +466,13 @@ impl DocumentTab {
 
     /// Returns whether the current buffer differs from the last saved or opened snapshot.
     pub fn is_dirty(&self, context: &App) -> bool {
-        self.document_view
-            .read(context)
-            .source_buffer()
-            .is_some_and(|buffer| buffer.text() != self.saved_source)
+        self.editor_state().is_some_and(|state| {
+            state
+                .document_view
+                .read(context)
+                .source_buffer()
+                .is_some_and(|buffer| buffer.text() != state.saved_source)
+        })
     }
 
     /// Tab label, prefixed with `*` when the document has unsaved edits.
@@ -510,7 +491,10 @@ impl DocumentTab {
 
     /// Computes live cursor and word/character statistics from the current source buffer.
     pub fn stats(&self, context: &App) -> DocumentStats {
-        let view = self.document_view.read(context);
+        let Some(state) = self.editor_state() else {
+            return DocumentStats::default();
+        };
+        let view = state.document_view.read(context);
         let Some(buffer) = view.source_buffer() else {
             return DocumentStats::default();
         };
@@ -520,7 +504,10 @@ impl DocumentTab {
 
     /// Extracts ATX headings from the current source buffer for outline navigation.
     pub fn outline_headings(&self, context: &App) -> Vec<OutlineHeading> {
-        let view = self.document_view.read(context);
+        let Some(state) = self.editor_state() else {
+            return Vec::new();
+        };
+        let view = state.document_view.read(context);
         let Some(buffer) = view.source_buffer() else {
             return Vec::new();
         };
@@ -529,22 +516,29 @@ impl DocumentTab {
 
     /// Returns the active cursor's byte offset inside the source buffer.
     pub fn cursor_byte_offset(&self, context: &App) -> usize {
-        self.document_view
-            .read(context)
-            .source_selection()
+        self.editor_state()
+            .and_then(|state| state.document_view.read(context).source_selection())
             .map(|range| range.end)
             .unwrap_or(0)
     }
 }
 
+mod file_kind;
 mod metadata;
 #[cfg(test)]
 mod tests;
+mod types;
 
+pub use self::file_kind::{
+    decode_text_bytes, is_markdown_extension, should_open_in_source_mode, source_language_for_file,
+};
 use self::metadata::clamp_to_char_boundary;
 pub use self::metadata::{
     compute_document_stats, extract_outline_headings, heading_slug, next_active_index_after_close,
     resolve_heading_anchor_offset,
+};
+pub use self::types::{
+    DocumentStats, ExternalChangeDecision, OutlineHeading, StatusMetric, decide_external_change,
 };
 
 fn log_registration_error(feature: &str, error: &ExtensionRegistrationError) {
@@ -556,6 +550,7 @@ fn log_registration_error(feature: &str, error: &ExtensionRegistrationError) {
 
 pub(crate) fn configure_document_view(
     view: &mut RichDocumentView,
+    source_language: &str,
     view_context: &mut Context<RichDocumentView>,
 ) {
     if let Err(error) = view.install_emoji(view_context) {
@@ -580,7 +575,7 @@ pub(crate) fn configure_document_view(
     if let Err(error) = view.install_extension(RichmarkSlashExtension::new(), view_context) {
         log_registration_error("slash command extension", &error);
     }
-    let syntax = SyntaxHighlightExtension::syntect().with_source_language("markdown");
+    let syntax = SyntaxHighlightExtension::syntect().with_source_language(source_language);
     if let Err(error) = view.install_syntax_highlighting_with(syntax, view_context) {
         log_registration_error("syntax highlighting extension", &error);
     }

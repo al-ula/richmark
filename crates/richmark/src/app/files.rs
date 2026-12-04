@@ -114,6 +114,9 @@ impl RichmarkApp {
         let Some(tab) = self.active_tab() else {
             return CommandOutcome::Unsupported;
         };
+        if tab.is_binary() {
+            return CommandOutcome::Unsupported;
+        }
         match tab.path() {
             Some(path) => self.save_to_path(tab.id(), path.to_path_buf(), true, context),
             None => self.prompt_save_document(context),
@@ -125,6 +128,9 @@ impl RichmarkApp {
         let Some(tab) = self.active_tab() else {
             return CommandOutcome::Unsupported;
         };
+        if tab.is_binary() {
+            return CommandOutcome::Unsupported;
+        }
         let tab_id = tab.id();
         let name = tab.suggested_save_name();
         let directory = tab
@@ -226,7 +232,7 @@ impl RichmarkApp {
         {
             eprintln!("richmark: failed to watch {}: {error}", path.display());
         }
-        tab.record_saved_path(path, source);
+        tab.record_saved_path(path, source, context);
         context.notify();
         CommandOutcome::Executed
     }
@@ -258,6 +264,49 @@ impl RichmarkApp {
             self.tabs.push(tab);
         }
         self.active_tab_index = self.tabs.len() - 1;
+        context.notify();
+    }
+
+    pub(crate) fn open_binary_tab(
+        &mut self,
+        title: impl Into<SharedString>,
+        path: Option<PathBuf>,
+        preview: bool,
+        context: &mut Context<Self>,
+    ) {
+        let id = self.allocate_tab_id();
+        let tab = DocumentTab::new_binary(id, title, path);
+        tab.set_preview(preview);
+
+        if preview
+            && let Some(preview_index) = self
+                .tabs
+                .iter()
+                .position(|existing| existing.is_preview(context))
+        {
+            #[cfg(not(target_family = "wasm"))]
+            if let Some(previous) = self.tabs.get(preview_index)
+                && let Some(watcher) = self.file_watcher.as_mut()
+            {
+                watcher.unwatch_tab(previous.id());
+            }
+            if let Some(slot) = self.tabs.get_mut(preview_index) {
+                *slot = tab;
+            }
+            self.active_tab_index = preview_index;
+            context.notify();
+            return;
+        }
+
+        if let [existing] = self.tabs.as_mut_slice()
+            && existing.is_empty_untitled(context)
+        {
+            *existing = tab;
+            self.active_tab_index = 0;
+        } else {
+            self.tabs.push(tab);
+            self.active_tab_index = self.tabs.len() - 1;
+        }
         context.notify();
     }
 

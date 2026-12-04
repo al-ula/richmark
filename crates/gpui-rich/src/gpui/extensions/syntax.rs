@@ -2,7 +2,7 @@
 //! [`ExtensionPlugin`] and [`ThemedDecorationProvider`], with typed [`SyntaxTheme`] resolution on
 //! [`RichTheme`] and non-blocking background highlighting.
 
-use crate::gpui::extension::{ExtensionPlugin, ExtensionRegistrationError};
+use crate::gpui::extension::{ExtensionPlugin, ExtensionRegistrationError, ReadCommandOutcome};
 use crate::gpui::shaper::hsla_to_rgba;
 use crate::gpui::theme::RichTheme;
 use crate::gpui::view::{RichDocumentView, SourceBlockContext, ThemedDecorationProvider};
@@ -11,8 +11,9 @@ use crate::model::decoration::{DecorationContext, DecorationWriter};
 #[cfg(feature = "syntect")]
 use crate::model::extensions::syntax::SyntectBackend;
 use crate::model::extensions::syntax::{
-    SourceSyntaxCache, SupportedSyntaxLanguagesQuery, SyntaxHighlightBackend, SyntaxHighlightCache,
-    SyntaxHighlightStatus, SyntaxHighlightStatusQuery, SyntaxPalette, emit_syntax_spans,
+    SetSourceLanguageCommand, SourceSyntaxCache, SupportedSyntaxLanguagesQuery,
+    SyntaxHighlightBackend, SyntaxHighlightCache, SyntaxHighlightStatus,
+    SyntaxHighlightStatusQuery, SyntaxPalette, emit_syntax_spans,
 };
 use crate::model::selection::DocumentSelection;
 use crate::model::style::RgbaColor;
@@ -87,6 +88,7 @@ struct AsyncSyntaxState {
     _warmup_task: Option<Task<()>>,
     block_cache: SyntaxHighlightCache,
     source_cache: SourceSyntaxCache,
+    source_language: Option<String>,
     in_flight_blocks: HashMap<BlockId, (u64, String, Task<()>)>,
     in_flight_source: Option<(u64, String, Task<()>)>,
 }
@@ -96,7 +98,6 @@ struct ThemedSyntaxDecorationProvider {
     state: Rc<RefCell<AsyncSyntaxState>>,
     async_app: AsyncApp,
     parent_view: WeakEntity<RichDocumentView>,
-    source_language: Option<String>,
     source_line_numbers: bool,
     source_active_line_highlight: bool,
 }
@@ -242,7 +243,8 @@ impl ThemedDecorationProvider for ThemedSyntaxDecorationProvider {
             {
                 writer.set_block_highlight(active_line);
             }
-            if let Some(language) = self.source_language.as_deref()
+            let source_language = self.state.borrow().source_language.clone();
+            if let Some(language) = source_language.as_deref()
                 && !source.line_byte_range.is_empty()
                 && !language.trim().is_empty()
             {
@@ -379,6 +381,7 @@ impl ExtensionPlugin for SyntaxHighlightExtension {
             _warmup_task: None,
             block_cache: SyntaxHighlightCache::new(self.cache_capacity),
             source_cache: SourceSyntaxCache::new(),
+            source_language: self.source_language,
             in_flight_blocks: HashMap::new(),
             in_flight_source: None,
         }));
@@ -443,12 +446,22 @@ impl ExtensionPlugin for SyntaxHighlightExtension {
             }
         })?;
 
+        let language_state = Rc::clone(&state);
+        view.register_read_command::<SetSourceLanguageCommand>(move |command, _context| {
+            let mut runtime = language_state.borrow_mut();
+            if runtime.source_language == command.0 {
+                return ReadCommandOutcome::NoOp;
+            }
+            runtime.source_language = command.0.clone();
+            runtime.in_flight_source = None;
+            ReadCommandOutcome::Executed
+        })?;
+
         view.add_themed_decoration_provider(ThemedSyntaxDecorationProvider {
             backend: self.backend,
             state,
             async_app,
             parent_view,
-            source_language: self.source_language,
             source_line_numbers: self.source_line_numbers,
             source_active_line_highlight: self.source_active_line_highlight,
         });

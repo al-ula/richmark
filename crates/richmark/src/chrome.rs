@@ -3,7 +3,7 @@
 mod panes;
 mod sidebar;
 
-pub use self::panes::{render_external_change_ribbon, render_footer_bar};
+pub use self::panes::{render_binary_notice, render_external_change_ribbon, render_footer_bar};
 pub use self::sidebar::render_sidebar;
 use crate::RichmarkApp;
 use crate::app::commands::{
@@ -57,7 +57,7 @@ icon_assets!(
 pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> AnyElement {
     let theme = context.theme();
     let sidebar_open = app.query(SidebarOpen, context);
-    let source_revealed = app.query(SourceRevealed, context).unwrap_or(false);
+    let source_revealed = app.query(SourceRevealed, context);
     let soft_breaks_visible = app.query(SoftBreaksVisible, context);
     let hard_break_markers_visible = app.query(HardBreakMarkersVisible, context);
     let footer_visible = app.query(FooterVisible, context);
@@ -389,12 +389,19 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
                                             menu.item(PopupMenuItem::new("Edit").disabled(true))
                                         };
                                         menu.submenu("View", window, context, move |menu, _, _| {
-                                            menu.item(
-                                                command_item("Source Mode", &view_app, move || {
-                                                    AppCommand::SetSourceRevealed(!source_revealed)
-                                                })
-                                                .checked(source_revealed),
-                                            )
+                                            let source_mode_item = match source_revealed {
+                                                Some(revealed) => command_item(
+                                                    "Source Mode",
+                                                    &view_app,
+                                                    move || {
+                                                        AppCommand::SetSourceRevealed(!revealed)
+                                                    },
+                                                )
+                                                .checked(revealed),
+                                                None => PopupMenuItem::new("Source Mode")
+                                                    .disabled(true),
+                                            };
+                                            menu.item(source_mode_item)
                                             .item(
                                                 command_item("Soft Breaks", &view_app, move || {
                                                     AppCommand::SetSoftBreaksVisible(

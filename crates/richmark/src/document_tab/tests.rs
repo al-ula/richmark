@@ -34,7 +34,7 @@ fn slash_commands_commit_to_markdown_in_one_undo_step() {
                                 Some(Box::new(MarkdownSourcePresentation::default())),
                                 context,
                             );
-                            configure_document_view(&mut editor, context);
+                            configure_document_view(&mut editor, "markdown", context);
                             editor
                         })
                     },
@@ -280,4 +280,61 @@ fn heading_anchors_resolve_slugs_duplicates_and_reference_links() {
     assert_eq!(source.get(fn_one..fn_one + 10), Some("First note"));
     let fn_named = resolve_heading_anchor_offset(source, "#fn-note").expect("named footnote");
     assert_eq!(source.get(fn_named..fn_named + 10), Some("Named note"));
+}
+
+#[test]
+fn file_kind_classifies_markdown_plain_text_and_binary() {
+    use crate::document_tab::{
+        decode_text_bytes, should_open_in_source_mode, source_language_for_file,
+    };
+    use std::path::Path;
+
+    assert_eq!(
+        decode_text_bytes(b"# Hello\n".to_vec()),
+        Some("# Hello\n".to_owned())
+    );
+    assert_eq!(decode_text_bytes(b"PNG\x00\x01\x02".to_vec()), None);
+    assert_eq!(decode_text_bytes(vec![0xff, 0xfe, 0x00]), None);
+
+    assert!(!should_open_in_source_mode(
+        Some(Path::new("/tmp/README.md")),
+        "README.md"
+    ));
+    assert!(!should_open_in_source_mode(
+        Some(Path::new("/tmp/notes.MARKDOWN")),
+        "notes.MARKDOWN"
+    ));
+    assert!(should_open_in_source_mode(
+        Some(Path::new("/tmp/main.rs")),
+        "main.rs"
+    ));
+    assert!(should_open_in_source_mode(
+        Some(Path::new("/tmp/Makefile")),
+        "Makefile"
+    ));
+
+    // Virtual / untitled documents without a path default to Markdown unless named like a non-Markdown file.
+    assert!(!should_open_in_source_mode(None, "Untitled"));
+    assert!(!should_open_in_source_mode(None, "Draft.md"));
+    assert!(should_open_in_source_mode(None, "Cargo.toml"));
+    assert!(should_open_in_source_mode(None, ".gitignore"));
+    assert!(should_open_in_source_mode(None, "Makefile"));
+
+    assert_eq!(
+        source_language_for_file(Some(Path::new("README.md")), "README.md"),
+        "markdown"
+    );
+    assert_eq!(
+        source_language_for_file(Some(Path::new("src/main.rs")), "main.rs"),
+        "rs"
+    );
+    assert_eq!(
+        source_language_for_file(Some(Path::new("Makefile")), "Makefile"),
+        "Makefile"
+    );
+    assert_eq!(
+        source_language_for_file(Some(Path::new("LICENSE")), "LICENSE"),
+        "text"
+    );
+    assert_eq!(source_language_for_file(None, "Untitled"), "markdown");
 }
