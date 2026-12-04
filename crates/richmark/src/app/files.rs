@@ -1,4 +1,7 @@
 #[cfg(not(target_family = "wasm"))]
+pub(super) mod io;
+
+#[cfg(not(target_family = "wasm"))]
 use super::commands::AppCommand;
 use crate::RichmarkApp;
 use crate::document_tab::DocumentTab;
@@ -7,9 +10,9 @@ use gpui_kit::{App, Context, SharedString, Window};
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::{AppContext as _, Task};
 use gpui_rich::model::command::CommandOutcome;
-use std::path::PathBuf;
 #[cfg(not(target_family = "wasm"))]
-use std::{io::Write as _, path::Path};
+use std::path::Path;
+use std::path::PathBuf;
 
 impl RichmarkApp {
     /// Opens a native file dialog to load a UTF-8 Markdown document into a new tab.
@@ -185,56 +188,166 @@ impl RichmarkApp {
         check_disk: bool,
         context: &mut Context<Self>,
     ) -> CommandOutcome {
-        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id() == tab_id) else {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id() == tab_id) else {
             return CommandOutcome::NoOp;
         };
-        let Some(source) = tab.source(context) else {
+        let Some(source) = tab.source(context).map(str::to_owned) else {
             return CommandOutcome::Unsupported;
         };
-        let should_write = if check_disk {
-            match std::fs::read_to_string(&path) {
-                Ok(disk_source) if disk_source == source => false,
-                Ok(disk_source) if !tab.can_overwrite(&disk_source) => {
-                    if tab.apply_external_change(disk_source, context) {
+        let Some((saved_source, dismissed_external_source)) = tab.overwrite_baseline() else {
+            return CommandOutcome::Unsupported;
+        };
+
+        context
+            .spawn(async move |weak_app, async_app| {
+                let save_source = source.clone();
+                let save_path = path.clone();
+                let outcome = async_app
+                    .background_executor()
+                    .spawn(async move {
+                        if check_disk {
+                            match std::fs::read_to_string(&save_path) {
+                                Ok(disk_source) if disk_source == save_source => {
+                                    return SaveDiskOutcome::Unchanged;
+                                }
+                                Ok(disk_source)
+                                    if disk_source != saved_source
+                                        && dismissed_external_source.as_deref()
+                                            != Some(disk_source.as_str()) =>
+                                {
+                                    return SaveDiskOutcome::ExternalConflict(disk_source);
+                                }
+                                Ok(_) => {}
+                                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                                Err(error) => return SaveDiskOutcome::ReadError(error),
+                            }
+                        }
+                        match io::write_markdown(&save_path, &save_source) {
+                            Ok(()) => SaveDiskOutcome::Saved,
+                            Err(error) => SaveDiskOutcome::WriteError(error),
+                        }
+                    })
+                    .await;
+
+                if let Err(error) = weak_app.update(async_app, |app, context| match outcome {
+                    SaveDiskOutcome::Saved | SaveDiskOutcome::Unchanged => {
+                        let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id() == tab_id) else {
+                            return;
+                        };
+                        if tab.path() != Some(path.as_path())
+                            && let Some(watcher) = app.file_watcher.as_mut()
+                            && let Err(watch_error) = watcher.watch_tab(tab_id, &path)
+                        {
+                            eprintln!(
+                                "richmark: failed to watch {}: {watch_error}",
+                                path.display()
+                            );
+                        }
+                        tab.record_saved_path(path, source, context);
+                        tab.set_read_only(false, context);
                         context.notify();
                     }
-                    self.report_save_error(
-                        "File changed on disk. Review the changes or use Save As.",
-                        context,
-                    );
-                    return CommandOutcome::Cancelled;
+                    SaveDiskOutcome::ExternalConflict(disk_source) => {
+                        if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id() == tab_id)
+                            && tab.apply_external_change(disk_source, context)
+                        {
+                            context.notify();
+                        }
+                        app.report_save_error(
+                            "File changed on disk. Review the changes or use Save As.",
+                            context,
+                        );
+                    }
+                    SaveDiskOutcome::ReadError(error) => {
+                        app.report_save_error(
+                            format!("Could not read {} before saving: {error}", path.display()),
+                            context,
+                        );
+                    }
+                    SaveDiskOutcome::WriteError(error) => {
+                        app.report_save_error(
+                            format!("Could not save {}: {error}", path.display()),
+                            context,
+                        );
+                    }
+                }) {
+                    eprintln!("richmark: could not apply save result: {error}");
                 }
-                Ok(_) => true,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
-                Err(error) => {
-                    self.report_save_error(
-                        format!("Could not read {} before saving: {error}", path.display()),
-                        context,
-                    );
-                    return CommandOutcome::Cancelled;
-                }
+            })
+            .detach();
+        CommandOutcome::Executed
+    }
+
+    pub(super) fn reload_tab_from_disk(
+        &mut self,
+        tab_id: u64,
+        context: &mut Context<Self>,
+    ) -> CommandOutcome {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(tab) = self.tabs.iter().find(|tab| tab.id() == tab_id) else {
+                return CommandOutcome::NoOp;
+            };
+            if tab.is_binary() {
+                return CommandOutcome::NoOp;
             }
-        } else {
-            true
-        };
-        if should_write && let Err(error) = write_markdown(&path, source) {
-            self.report_save_error(
-                format!("Could not save {}: {error}", path.display()),
-                context,
-            );
-            return CommandOutcome::Cancelled;
+            let Some(path) = tab.path().map(Path::to_path_buf) else {
+                let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id() == tab_id) else {
+                    return CommandOutcome::NoOp;
+                };
+                return if tab.reload_from_disk(context) {
+                    context.notify();
+                    CommandOutcome::Executed
+                } else {
+                    CommandOutcome::NoOp
+                };
+            };
+
+            context
+                .spawn(async move |weak_app, async_app| {
+                    let read_path = path.clone();
+                    let result = async_app
+                        .background_executor()
+                        .spawn(async move {
+                            let source = std::fs::read_to_string(&read_path)?;
+                            let read_only = io::is_path_read_only(&read_path);
+                            Ok::<(String, bool), std::io::Error>((source, read_only))
+                        })
+                        .await;
+
+                    if let Err(error) = weak_app.update(async_app, |app, context| match result {
+                        Ok((source, read_only)) => {
+                            if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id() == tab_id) {
+                                tab.apply_reloaded_source(source, read_only, context);
+                                context.notify();
+                            }
+                        }
+                        Err(error) => {
+                            app.report_error(
+                                format!("Could not reload {}: {error}", path.display()),
+                                context,
+                            );
+                        }
+                    }) {
+                        eprintln!("richmark: could not apply reload result: {error}");
+                    }
+                })
+                .detach();
+            CommandOutcome::Executed
         }
 
-        let source = source.to_owned();
-        if tab.path() != Some(path.as_path())
-            && let Some(watcher) = self.file_watcher.as_mut()
-            && let Err(error) = watcher.watch_tab(tab_id, &path)
+        #[cfg(target_family = "wasm")]
         {
-            eprintln!("richmark: failed to watch {}: {error}", path.display());
+            let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id() == tab_id) else {
+                return CommandOutcome::NoOp;
+            };
+            if tab.reload_from_disk(context) {
+                context.notify();
+                CommandOutcome::Executed
+            } else {
+                CommandOutcome::NoOp
+            }
         }
-        tab.record_saved_path(path, source, context);
-        context.notify();
-        CommandOutcome::Executed
     }
 
     pub(crate) fn open_document(
@@ -254,8 +367,14 @@ impl RichmarkApp {
                 watch_path.display()
             );
         }
-        let tab = DocumentTab::new(id, title, path, source, self.soft_breaks_visible, context);
+        let mut tab = DocumentTab::new(id, title, path, source, self.soft_breaks_visible, context);
         tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(tab_path) = tab.path().map(Path::to_path_buf)
+            && io::is_path_read_only(&tab_path)
+        {
+            tab.set_read_only(true, context);
+        }
         if let [existing] = self.tabs.as_mut_slice()
             && existing.is_empty_untitled(context)
         {
@@ -348,33 +467,12 @@ impl RichmarkApp {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn write_markdown(path: &Path, source: &str) -> std::io::Result<()> {
-    // Replace the target, not a symlink the user opened to reach it.
-    let resolved_path = match path.canonicalize() {
-        Ok(resolved) => Some(resolved),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            match path.symlink_metadata() {
-                Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => None,
-                Ok(_) => return Err(error),
-                Err(error) => return Err(error),
-            }
-        }
-        Err(error) => return Err(error),
-    };
-    let target = resolved_path.as_deref().unwrap_or(path);
-    let directory = target
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    file.write_all(source.as_bytes())?;
-    if resolved_path.is_some() {
-        file.as_file()
-            .set_permissions(target.metadata()?.permissions())?;
-    }
-    file.as_file().sync_all()?;
-    file.persist(target)?;
-    Ok(())
+enum SaveDiskOutcome {
+    Saved,
+    Unchanged,
+    ExternalConflict(String),
+    ReadError(std::io::Error),
+    WriteError(std::io::Error),
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -456,26 +554,4 @@ pub(super) fn spawn_file_watch_task(
             }
         }
     })
-}
-
-#[cfg(all(test, unix, not(target_family = "wasm")))]
-mod tests {
-    use super::write_markdown;
-    use std::{fs, os::unix::fs::symlink};
-
-    #[test]
-    fn save_preserves_a_symlink_and_writes_exact_markdown() -> std::io::Result<()> {
-        let directory = tempfile::tempdir()?;
-        let target = directory.path().join("original.md");
-        let link = directory.path().join("document.md");
-        let source = "\u{feff}# Résumé\r\n\r\nA hard break.  \r\nLast line";
-        fs::write(&target, "longer old contents\n".repeat(8))?;
-        symlink(&target, &link)?;
-
-        write_markdown(&link, source)?;
-
-        assert_eq!(fs::read_link(&link)?, target);
-        assert_eq!(fs::read(&target)?, source.as_bytes());
-        Ok(())
-    }
 }

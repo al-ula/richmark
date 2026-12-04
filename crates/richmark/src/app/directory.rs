@@ -206,31 +206,68 @@ impl RichmarkApp {
             return CommandOutcome::Executed;
         }
 
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                self.report_error(
-                    format!("Could not open {}: {error}", path.display()),
-                    context,
-                );
-                return CommandOutcome::Cancelled;
-            }
-        };
+        let read_path = path.clone();
+        context
+            .spawn(async move |weak_app, async_app| {
+                let result = async_app
+                    .background_executor()
+                    .spawn(async move {
+                        let bytes = std::fs::read(&read_path)?;
+                        let read_only = super::files::io::is_path_read_only(&read_path);
+                        Ok::<(Vec<u8>, bool), std::io::Error>((bytes, read_only))
+                    })
+                    .await;
 
-        let title = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("Untitled")
-            .to_string();
+                if let Err(error) = weak_app.update(async_app, |app, context| {
+                    if let Some(existing_index) = app.tabs.iter().position(|tab| {
+                        tab.path()
+                            .is_some_and(|tab_path| normalize_path(tab_path) == normalized_target)
+                    }) {
+                        if !preview && let Some(tab) = app.tabs.get(existing_index) {
+                            tab.promote_preview();
+                        }
+                        app.active_tab_index = existing_index;
+                        context.notify();
+                        return;
+                    }
 
-        match decode_text_bytes(bytes) {
-            Some(source) => {
-                self.open_document_with_preview(title, Some(path), source, preview, context);
-            }
-            None => {
-                self.open_binary_tab(title, Some(path), preview, context);
-            }
-        }
+                    let (bytes, read_only) = match result {
+                        Ok(loaded) => loaded,
+                        Err(error) => {
+                            app.report_error(
+                                format!("Could not open {}: {error}", path.display()),
+                                context,
+                            );
+                            return;
+                        }
+                    };
+
+                    let title = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("Untitled")
+                        .to_string();
+
+                    match decode_text_bytes(bytes) {
+                        Some(source) => {
+                            app.open_document_with_preview(
+                                title,
+                                Some(path),
+                                source,
+                                preview,
+                                read_only,
+                                context,
+                            );
+                        }
+                        None => {
+                            app.open_binary_tab(title, Some(path), preview, context);
+                        }
+                    }
+                }) {
+                    eprintln!("richmark: could not apply opened file: {error}");
+                }
+            })
+            .detach();
         CommandOutcome::Executed
     }
 
@@ -240,6 +277,7 @@ impl RichmarkApp {
         path: Option<PathBuf>,
         source: String,
         preview: bool,
+        read_only: bool,
         context: &mut Context<Self>,
     ) {
         let id = self.allocate_tab_id();
@@ -251,8 +289,9 @@ impl RichmarkApp {
                 watch_path.display()
             );
         }
-        let tab = DocumentTab::new(id, title, path, source, self.soft_breaks_visible, context);
+        let mut tab = DocumentTab::new(id, title, path, source, self.soft_breaks_visible, context);
         tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
+        tab.set_read_only(read_only, context);
         tab.set_preview(preview);
 
         if preview

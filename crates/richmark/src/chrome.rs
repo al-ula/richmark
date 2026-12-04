@@ -3,12 +3,14 @@
 mod panes;
 mod sidebar;
 
-pub use self::panes::{render_binary_notice, render_external_change_ribbon, render_footer_bar};
+pub use self::panes::{
+    render_binary_notice, render_external_change_ribbon, render_footer_bar, render_tab_bar,
+};
 pub use self::sidebar::render_sidebar;
 use crate::RichmarkApp;
 use crate::app::commands::{
-    ActiveTabIndex, ActiveWindowTitle, AppCommand, FooterVisible, HardBreakMarkersVisible, Save,
-    SidebarOpen, SoftBreaksVisible, SourceRevealed,
+    ActiveTabIsReadOnly, ActiveWindowTitle, AppCommand, FooterVisible, HardBreakMarkersVisible,
+    Save, SidebarOpen, SoftBreaksVisible, SourceRevealed,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::app::commands::{OpenDirectoryPath, SaveAs};
@@ -16,12 +18,11 @@ use gpui_kit::WeakEntity;
 use gpui_kit::assets::{IconName, icon_assets};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Styled as _, div, px,
+    Anchor, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Styled as _, div, px,
 };
 use gpui_rich::gpui::view::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
@@ -38,6 +39,7 @@ icon_assets!(
         FilePlus,
         Folder,
         FolderOpen,
+        Lock,
         Menu,
         PanelLeft,
         PanelLeftClose,
@@ -61,6 +63,7 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
     let soft_breaks_visible = app.query(SoftBreaksVisible, context);
     let hard_break_markers_visible = app.query(HardBreakMarkersVisible, context);
     let footer_visible = app.query(FooterVisible, context);
+    let active_read_only = app.query(ActiveTabIsReadOnly, context);
     let window_title = app.query(ActiveWindowTitle, context);
     let active_tab_id = app.active_tab_id();
     let app_focus = app.focus_handle();
@@ -463,6 +466,7 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
                 .flex()
                 .items_center()
                 .justify_center()
+                .gap_1()
                 .px(px(220.0))
                 .child(
                     div()
@@ -473,7 +477,29 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
                         .text_ellipsis()
                         .whitespace_nowrap()
                         .child(window_title),
-                ),
+                )
+                .when(active_read_only, |bar| {
+                    bar.child(
+                        div()
+                            .on_mouse_down(MouseButton::Left, |_, _, application| {
+                                application.stop_propagation();
+                            })
+                            .child(
+                                Button::new("title-read-only")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Lock)
+                                    .label("Read-only")
+                                    .tooltip("Click to unlock for editing")
+                                    .on_click(context.listener(|this, _, _, context| {
+                                        this.dispatch_command(
+                                            AppCommand::SetReadOnly(false),
+                                            context,
+                                        );
+                                    })),
+                            ),
+                    )
+                }),
         )
         .into_any_element()
 }
@@ -491,90 +517,4 @@ fn command_item(
             });
         }
     })
-}
-
-/// Renders the auto-hiding document tab strip when more than one tab is open.
-pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> Option<AnyElement> {
-    if app.tabs().len() <= 1 {
-        return None;
-    }
-
-    let theme = context.theme();
-    let active_index = app.query(ActiveTabIndex, context);
-
-    let tabs: Vec<Tab> = app
-        .tabs()
-        .iter()
-        .map(|tab| {
-            let tab_id = tab.id();
-            let label = tab.display_title(context);
-            let is_preview = tab.is_preview(context);
-            Tab::new()
-                .label(label)
-                .when(is_preview, |tab_item| tab_item.italic())
-                .when(is_preview, |tab_item| {
-                    tab_item.on_click(context.listener(
-                        move |this, event: &ClickEvent, window, context| {
-                            if event.click_count() >= 2 {
-                                this.dispatch_command_in_window(
-                                    AppCommand::PromotePreviewTab(tab_id),
-                                    window,
-                                    context,
-                                );
-                            }
-                        },
-                    ))
-                })
-                .suffix(
-                    div()
-                        .pl_1()
-                        .on_mouse_down(MouseButton::Left, |_event, _window, application| {
-                            application.stop_propagation();
-                        })
-                        .child(
-                            Button::new(("close-tab", tab_id))
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::X)
-                                .tooltip("Close tab")
-                                .on_click(context.listener(
-                                    move |this, _event, window, context| {
-                                        this.dispatch_command_in_window(
-                                            AppCommand::CloseTab(tab_id),
-                                            window,
-                                            context,
-                                        );
-                                    },
-                                )),
-                        ),
-                )
-        })
-        .collect();
-
-    Some(
-        div()
-            .w_full()
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.background)
-            .px_2()
-            .py_1()
-            .child(
-                TabBar::new("document-tabs")
-                    .segmented()
-                    .small()
-                    .max_width(px(200.0))
-                    .track_scroll(app.tab_scroll_handle())
-                    .selected_index(active_index)
-                    .on_click(context.listener(|this, index: &usize, window, context| {
-                        this.dispatch_command_in_window(
-                            AppCommand::SelectTab(*index),
-                            window,
-                            context,
-                        );
-                    }))
-                    .children(tabs),
-            )
-            .into_any_element(),
-    )
 }

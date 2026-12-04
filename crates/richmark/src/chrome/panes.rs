@@ -1,7 +1,7 @@
 use crate::RichmarkApp;
 use crate::app::commands::{
-    ActiveDocumentStats, ActiveExternalChangePending, ActiveStatusNotice, ActiveTabIsBinary,
-    AppCommand, FooterVisible, SourceRevealed,
+    ActiveDocumentStats, ActiveExternalChangePending, ActiveStatusNotice, ActiveTabIndex,
+    ActiveTabIsBinary, ActiveTabIsReadOnly, AppCommand, FooterVisible, SourceRevealed,
 };
 use crate::document_tab::DocumentTab;
 use gpui_kit::assets::IconName;
@@ -9,10 +9,12 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, FontWeight, IntoElement, ParentElement as _, Styled as _, div, px,
+    AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Styled as _, div, px,
 };
 
 /// Renders the centered notice pane shown when an unsupported binary file tab is active.
@@ -135,6 +137,7 @@ pub fn render_footer_bar(
 
     let theme = context.theme();
     let source_revealed = app.query(SourceRevealed, context).unwrap_or(false);
+    let read_only = app.query(ActiveTabIsReadOnly, context);
     let stats = app.query(ActiveDocumentStats, context);
     let status_notice = app.query(ActiveStatusNotice, context);
     let metric_label = app.status_metric().format(stats);
@@ -184,8 +187,115 @@ pub fn render_footer_bar(
                         this.dispatch_command(AppCommand::CycleStatusMetric, context);
                     })),
             )
+            .when(read_only, |bar| {
+                bar.right(Separator::vertical().h(px(12.0))).right(
+                    Button::new("footer-read-only")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Lock)
+                        .label("Read-only")
+                        .tooltip("Click to unlock for editing")
+                        .on_click(context.listener(|this, _event, _window, context| {
+                            this.dispatch_command(AppCommand::SetReadOnly(false), context);
+                        })),
+                )
+            })
             .right(Separator::vertical().h(px(12.0)))
             .right("UTF-8")
+            .into_any_element(),
+    )
+}
+
+/// Renders the auto-hiding document tab strip when more than one tab is open.
+pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> Option<AnyElement> {
+    if app.tabs().len() <= 1 {
+        return None;
+    }
+
+    let theme = context.theme();
+    let active_index = app.query(ActiveTabIndex, context);
+
+    let tabs: Vec<Tab> = app
+        .tabs()
+        .iter()
+        .map(|tab| {
+            let tab_id = tab.id();
+            let label = tab.display_title(context);
+            let is_preview = tab.is_preview(context);
+            let is_read_only = tab.is_read_only();
+            Tab::new()
+                .label(label)
+                .when(is_read_only, |tab_item| {
+                    tab_item.prefix(
+                        Icon::new(IconName::Lock)
+                            .xsmall()
+                            .text_color(theme.muted_foreground),
+                    )
+                })
+                .when(is_preview, |tab_item| tab_item.italic())
+                .when(is_preview, |tab_item| {
+                    tab_item.on_click(context.listener(
+                        move |this, event: &ClickEvent, window, context| {
+                            if event.click_count() >= 2 {
+                                this.dispatch_command_in_window(
+                                    AppCommand::PromotePreviewTab(tab_id),
+                                    window,
+                                    context,
+                                );
+                            }
+                        },
+                    ))
+                })
+                .suffix(
+                    div()
+                        .pl_1()
+                        .on_mouse_down(MouseButton::Left, |_event, _window, application| {
+                            application.stop_propagation();
+                        })
+                        .child(
+                            Button::new(("close-tab", tab_id))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::X)
+                                .tooltip("Close tab")
+                                .on_click(context.listener(
+                                    move |this, _event, window, context| {
+                                        this.dispatch_command_in_window(
+                                            AppCommand::CloseTab(tab_id),
+                                            window,
+                                            context,
+                                        );
+                                    },
+                                )),
+                        ),
+                )
+        })
+        .collect();
+
+    Some(
+        div()
+            .w_full()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .px_2()
+            .py_1()
+            .child(
+                TabBar::new("document-tabs")
+                    .segmented()
+                    .small()
+                    .max_width(px(200.0))
+                    .track_scroll(app.tab_scroll_handle())
+                    .selected_index(active_index)
+                    .on_click(context.listener(|this, index: &usize, window, context| {
+                        this.dispatch_command_in_window(
+                            AppCommand::SelectTab(*index),
+                            window,
+                            context,
+                        );
+                    }))
+                    .children(tabs),
+            )
             .into_any_element(),
     )
 }

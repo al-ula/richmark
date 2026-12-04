@@ -191,6 +191,20 @@ impl RichmarkApp {
                     CommandOutcome::Executed
                 }
             },
+            AppCommand::SetReadOnly(read_only) => {
+                let Some(tab) = self.tabs.get_mut(self.active_tab_index) else {
+                    return CommandOutcome::Unsupported;
+                };
+                if tab.is_binary() {
+                    return CommandOutcome::Unsupported;
+                }
+                if tab.set_read_only(read_only, context) {
+                    context.notify();
+                    CommandOutcome::Executed
+                } else {
+                    CommandOutcome::NoOp
+                }
+            }
             AppCommand::NewTab => {
                 let title = format!("Untitled {}", self.next_untitled_number);
                 self.next_untitled_number += 1;
@@ -243,17 +257,7 @@ impl RichmarkApp {
                     CommandOutcome::NoOp
                 }
             }
-            AppCommand::ReloadFromDisk(tab_id) => {
-                let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id() == tab_id) else {
-                    return CommandOutcome::NoOp;
-                };
-                if tab.reload_from_disk(context) {
-                    context.notify();
-                    CommandOutcome::Executed
-                } else {
-                    CommandOutcome::NoOp
-                }
-            }
+            AppCommand::ReloadFromDisk(tab_id) => self.reload_tab_from_disk(tab_id, context),
             AppCommand::DismissExternalChange(tab_id) => {
                 let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id() == tab_id) else {
                     return CommandOutcome::NoOp;
@@ -493,6 +497,10 @@ impl RichmarkApp {
 
     pub(crate) fn active_tab_id(&self) -> Option<u64> {
         self.active_tab().map(DocumentTab::id)
+    }
+
+    pub(crate) fn active_tab_is_read_only(&self) -> bool {
+        self.active_tab().is_some_and(DocumentTab::is_read_only)
     }
 
     pub(crate) fn active_window_title(&self, context: &App) -> SharedString {

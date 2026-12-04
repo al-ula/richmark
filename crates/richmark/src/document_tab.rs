@@ -1,20 +1,11 @@
 //! Per-tab document state, editor initialization, and live document statistics.
 
-use crate::flowchart::FlowchartBackend;
 use crate::markdown::source::MarkdownSourcePresentation;
-use crate::pickers::footnote::FootnotePickerExtension;
-use crate::pickers::media::MediaPickerExtension;
-use crate::pickers::table::TablePickerExtension;
-use crate::slash_commands::RichmarkSlashExtension;
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Subscription};
-use gpui_rich::gpui::{
-    extension::ExtensionRegistrationError,
-    extensions::{mermaid::MermaidExtension, syntax::SyntaxHighlightExtension},
-    view::{
-        ConfigChange, LinkActivation, RichDocumentEvent, RichDocumentView, ThemeSource,
-        ViewConfigPatch,
-    },
+use gpui_rich::gpui::view::{
+    ConfigChange, LinkActivation, RichDocumentEvent, RichDocumentView, ThemeSource, ViewConfigPatch,
 };
+use gpui_rich::model::command::InteractionPolicy;
 #[cfg(not(target_family = "wasm"))]
 use gpui_rich::model::command::RichCommand;
 #[cfg(not(target_family = "wasm"))]
@@ -27,6 +18,7 @@ struct EditorTabState {
     saved_source: String,
     #[cfg(not(target_family = "wasm"))]
     save_generation: u64,
+    read_only: bool,
     pending_external_source: Option<String>,
     dismissed_external_source: Option<String>,
     document_view: Entity<RichDocumentView>,
@@ -127,6 +119,7 @@ impl DocumentTab {
                 saved_source,
                 #[cfg(not(target_family = "wasm"))]
                 save_generation: 0,
+                read_only: false,
                 pending_external_source: None,
                 dismissed_external_source: None,
                 document_view,
@@ -324,12 +317,53 @@ impl DocumentTab {
         self.editor_state().map_or(0, |state| state.save_generation)
     }
 
+    /// Returns whether this tab is currently locked in read-only mode.
+    pub fn is_read_only(&self) -> bool {
+        self.editor_state().is_some_and(|state| state.read_only)
+    }
+
+    /// Locks or unlocks editing for this tab via `gpui-rich`'s interaction policy.
+    pub fn set_read_only<V: 'static>(&mut self, read_only: bool, context: &mut Context<V>) -> bool {
+        let Some(state) = self.editor_state_mut() else {
+            return false;
+        };
+        if state.read_only == read_only {
+            return false;
+        }
+        state.read_only = read_only;
+        let policy = if read_only {
+            InteractionPolicy::viewer()
+        } else {
+            InteractionPolicy::editable()
+        };
+        state.document_view.update(context, |view, view_context| {
+            view.configure(
+                ViewConfigPatch::new().with_policy(ConfigChange::Set(policy)),
+                view_context,
+            );
+        });
+        true
+    }
+
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn can_overwrite(&self, disk_source: &str) -> bool {
-        self.editor_state().is_some_and(|state| {
-            disk_source == state.saved_source
-                || state.dismissed_external_source.as_deref() == Some(disk_source)
+    pub(crate) fn overwrite_baseline(&self) -> Option<(String, Option<String>)> {
+        self.editor_state().map(|state| {
+            (
+                state.saved_source.clone(),
+                state.dismissed_external_source.clone(),
+            )
         })
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn apply_reloaded_source<V: 'static>(
+        &mut self,
+        source: String,
+        read_only: bool,
+        context: &mut Context<V>,
+    ) {
+        self.replace_source(source, context);
+        self.set_read_only(read_only, context);
     }
 
     /// Underlying editor entity for this tab, or `None` for non-editable tabs such as binary files.
@@ -394,35 +428,17 @@ impl DocumentTab {
         }
     }
 
-    /// Replaces the tab's buffer with the latest external disk contents, discarding local edits.
+    /// Replaces the tab's buffer with any cached external disk contents, discarding local edits.
     ///
     /// Returns `true` when a reload was performed.
     pub fn reload_from_disk<V: 'static>(&mut self, context: &mut Context<V>) -> bool {
         if self.is_binary() {
             return false;
         }
-        #[cfg(not(target_family = "wasm"))]
-        let disk_source = self
-            .path
-            .as_deref()
-            .and_then(|path| match std::fs::read_to_string(path) {
-                Ok(contents) => Some(contents),
-                Err(error) => {
-                    eprintln!("richmark: failed to reload {}: {error}", path.display());
-                    None
-                }
-            })
-            .or_else(|| {
-                self.editor_state_mut()
-                    .and_then(|state| state.pending_external_source.take())
-            });
-
-        #[cfg(target_family = "wasm")]
-        let disk_source = self
+        let Some(source) = self
             .editor_state_mut()
-            .and_then(|state| state.pending_external_source.take());
-
-        let Some(source) = disk_source else {
+            .and_then(|state| state.pending_external_source.take())
+        else {
             return false;
         };
 
@@ -528,6 +544,7 @@ mod metadata;
 #[cfg(test)]
 mod tests;
 mod types;
+mod view_setup;
 
 pub use self::file_kind::{
     decode_text_bytes, is_markdown_extension, should_open_in_source_mode, source_language_for_file,
@@ -540,47 +557,4 @@ pub use self::metadata::{
 pub use self::types::{
     DocumentStats, ExternalChangeDecision, OutlineHeading, StatusMetric, decide_external_change,
 };
-
-fn log_registration_error(feature: &str, error: &ExtensionRegistrationError) {
-    #[cfg(target_family = "wasm")]
-    log::error!("richmark: failed to register {feature}: {error}");
-    #[cfg(not(target_family = "wasm"))]
-    eprintln!("richmark: failed to register {feature}: {error}");
-}
-
-pub(crate) fn configure_document_view(
-    view: &mut RichDocumentView,
-    source_language: &str,
-    view_context: &mut Context<RichDocumentView>,
-) {
-    if let Err(error) = view.install_emoji(view_context) {
-        log_registration_error("emoji extension", &error);
-    }
-    if let Err(error) = view.install_equation(view_context) {
-        log_registration_error("equation extension", &error);
-    }
-    let mermaid = MermaidExtension::builtin().with_flowchart_backend(FlowchartBackend);
-    if let Err(error) = view.install_mermaid_with(mermaid, view_context) {
-        log_registration_error("mermaid extension", &error);
-    }
-    if let Err(error) = view.install_extension(TablePickerExtension::new(), view_context) {
-        log_registration_error("table picker extension", &error);
-    }
-    if let Err(error) = view.install_extension(FootnotePickerExtension::new(), view_context) {
-        log_registration_error("footnote picker extension", &error);
-    }
-    if let Err(error) = view.install_extension(MediaPickerExtension::new(), view_context) {
-        log_registration_error("media picker extension", &error);
-    }
-    if let Err(error) = view.install_extension(RichmarkSlashExtension::new(), view_context) {
-        log_registration_error("slash command extension", &error);
-    }
-    let syntax = SyntaxHighlightExtension::syntect().with_source_language(source_language);
-    if let Err(error) = view.install_syntax_highlighting_with(syntax, view_context) {
-        log_registration_error("syntax highlighting extension", &error);
-    }
-    view.set_theme_customizer(
-        Some(Rc::new(crate::app::syntax_theme::apply_app_syntax_theme)),
-        view_context,
-    );
-}
+pub(crate) use self::view_setup::configure_document_view;

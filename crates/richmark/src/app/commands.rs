@@ -55,6 +55,8 @@ pub enum SidebarPanel {
 pub enum AppCommand {
     /// Show raw Markdown when true and projected Markdown when false.
     SetSourceRevealed(bool),
+    /// Lock or unlock editing for the active document tab.
+    SetReadOnly(bool),
     /// Display soft breaks as line breaks instead of spaces in Rich mode.
     SetSoftBreaksVisible(bool),
     /// Show a marker at Markdown hard line breaks in Rich mode.
@@ -299,6 +301,17 @@ impl AppQuery for ActiveTabIsBinary {
 
     fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
         app.active_tab_is_binary()
+    }
+}
+
+/// Whether the active tab is currently locked in read-only mode.
+pub struct ActiveTabIsReadOnly;
+
+impl AppQuery for ActiveTabIsReadOnly {
+    type Output = bool;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.active_tab_is_read_only()
     }
 }
 
