@@ -243,7 +243,7 @@ pub(super) fn verify_reversible_input_rules(cx: &mut App) {
                 )))),
                 cx,
             );
-            richmark::markdown_input::register_markdown_input_rules(&mut view);
+            richmark::markdown::input::register_markdown_input_rules(&mut view);
             view.register_input_rule(ArrowRule);
             view
         });
@@ -462,7 +462,7 @@ pub(super) fn verify_range_commits_are_atomic(cx: &mut App) {
 
 pub(super) fn verify_markdown_code_fence_completion(cx: &mut App) {
     use gpui_rich::model::source::SourceBuffer;
-    use richmark::markdown_codec::MarkdownSourcePresentation;
+    use richmark::markdown::codec::MarkdownSourcePresentation;
 
     let editor = cx.new(|cx| {
         let mut view = RichDocumentView::new_source(SourceBuffer::new("``".into()), cx);

@@ -7,8 +7,8 @@ use crate::document_tab::{
 #[test]
 fn slash_commands_commit_to_markdown_in_one_undo_step() {
     use crate::document_tab::configure_document_view;
-    use crate::markdown_source::MarkdownSourcePresentation;
-    use crate::media_picker::{IMAGE_PICKER_OVERLAY_ID, LINK_PICKER_OVERLAY_ID};
+    use crate::markdown::source::MarkdownSourcePresentation;
+    use crate::pickers::media::{IMAGE_PICKER_OVERLAY_ID, LINK_PICKER_OVERLAY_ID};
     use gpui_kit::{App, AppContext as _, WindowOptions};
     use gpui_rich::gpui::overlay::OverlayId;
     use gpui_rich::gpui::view::RichDocumentView;

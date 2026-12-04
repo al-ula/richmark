@@ -1,4 +1,4 @@
-use crate::media_picker::{OpenImagePicker, OpenLinkPicker, fallback_image_alt};
+use crate::pickers::media::{OpenImagePicker, OpenLinkPicker, fallback_image_alt};
 use gpui_rich::gpui::{
     completion::{CompletionAccept, CompletionDetail},
     extension::EditCommandContext,

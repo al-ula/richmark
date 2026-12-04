@@ -1,4 +1,4 @@
-use crate::table_size_picker::{
+use super::widget::{
     TableSizeChangeCallback, TableSizeConfirmCallback, TableSizePickerConfig,
     TableSizePickerPalette, TableSizeSpec,
 };

@@ -7,7 +7,7 @@ fn verify_markdown_typing_and_checklist_scroll(cx: &mut App) {
     use gpui_rich::model::block::block_kinds;
     use gpui_rich::model::source::SourceBuffer;
     use gpui_rich::model::style::StyleId;
-    use richmark::markdown_codec::MarkdownSourcePresentation;
+    use richmark::markdown::codec::MarkdownSourcePresentation;
 
     let (window, editor) =
         gpui_kit::open_window(fixed_window_options(600.0, 360.0), cx, |_, cx| {

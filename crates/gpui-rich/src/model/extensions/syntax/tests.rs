@@ -1,6 +1,7 @@
 use super::*;
 use crate::model::block::Document;
 use crate::model::inline::InlineContent;
+use crate::model::style::RgbaColor;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct CountingBackend(AtomicUsize);

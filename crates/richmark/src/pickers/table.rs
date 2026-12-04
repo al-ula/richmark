@@ -3,9 +3,15 @@
 //! Bridges the reusable [`TableSizePicker`] widget to `gpui-rich`'s Layer A overlay
 //! system and registers the [`OpenTablePicker`] read-only extension command.
 
-use crate::table_size_picker::{
-    TableSizePicker, TableSizePickerConfig, TableSizePickerPalette, TableSizePickerState,
-    TableSizeSpec,
+mod controls;
+#[cfg(test)]
+mod tests;
+mod widget;
+
+pub use self::controls::TableSizePicker;
+pub use self::widget::{
+    TableSizeChangeCallback, TableSizeConfirmCallback, TableSizePickerConfig,
+    TableSizePickerPalette, TableSizePickerState, TableSizeSpec, parse_table_dimensions,
 };
 use gpui_kit::base::Theme as BaseTheme;
 use gpui_kit::{Context, IntoElement as _};

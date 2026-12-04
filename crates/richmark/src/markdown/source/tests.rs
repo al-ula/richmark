@@ -1,5 +1,5 @@
 use super::formatting::plan_pipe_table;
-use crate::markdown_source::MarkdownSourcePresentation;
+use crate::markdown::source::MarkdownSourcePresentation;
 use gpui_rich::model::{
     command::{MarkKind, RichCommand},
     decoration::DecorationWriter,

@@ -1,11 +1,11 @@
 //! Per-tab document state, editor initialization, and live document statistics.
 
 use crate::flowchart::FlowchartBackend;
-use crate::footnote_picker::FootnotePickerExtension;
-use crate::markdown_source::MarkdownSourcePresentation;
-use crate::media_picker::MediaPickerExtension;
+use crate::markdown::source::MarkdownSourcePresentation;
+use crate::pickers::footnote::FootnotePickerExtension;
+use crate::pickers::media::MediaPickerExtension;
+use crate::pickers::table::TablePickerExtension;
 use crate::slash_commands::RichmarkSlashExtension;
-use crate::table_picker::TablePickerExtension;
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Subscription};
 use gpui_rich::gpui::{
     extension::ExtensionRegistrationError,

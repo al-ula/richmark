@@ -3,11 +3,11 @@ use super::super::links::{
     FootnoteTarget, MarkdownLinkContext, is_definition_line, normalize_label,
     parse_footnote_definition, parse_link_reference_definition,
 };
-use super::super::source_edits::{
+use super::super::source::edits::{
     ParsedListItem, is_horizontal_rule, parse_atx_heading, parse_code_fence_open,
     parse_list_item_line,
 };
-use super::super::source_paragraphs::{
+use super::super::source::paragraphs::{
     build_source_paragraph, is_source_paragraph_continuation, is_source_paragraph_line,
 };
 use super::super::{MarkdownCodecConfig, MarkdownSourcePresentation};
@@ -23,7 +23,7 @@ use gpui_rich::model::style::{BlockStyle, StyleId};
 
 /// Strips up to 3 leading ASCII spaces (CommonMark block-starter indentation rule).
 /// Returns `(stripped_slice, spaces_stripped)` or `None` if indented by 4+ spaces or a tab.
-pub(in crate::markdown_codec) fn strip_up_to_three_spaces(line: &str) -> Option<(&str, usize)> {
+pub(in crate::markdown::codec) fn strip_up_to_three_spaces(line: &str) -> Option<(&str, usize)> {
     let spaces = line.bytes().take_while(|&byte| byte == b' ').count();
     if spaces > 3 || line.as_bytes().get(spaces) == Some(&b'\t') {
         return None;
@@ -32,7 +32,7 @@ pub(in crate::markdown_codec) fn strip_up_to_three_spaces(line: &str) -> Option<
 }
 
 /// Strips up to `max_spaces` leading ASCII spaces from a fenced code body line (CommonMark §4.5).
-pub(in crate::markdown_codec) fn strip_fence_body_indent(line: &str, max_spaces: usize) -> &str {
+pub(in crate::markdown::codec) fn strip_fence_body_indent(line: &str, max_spaces: usize) -> &str {
     if max_spaces == 0 {
         return line;
     }
@@ -45,7 +45,7 @@ pub(in crate::markdown_codec) fn strip_fence_body_indent(line: &str, max_spaces:
 }
 
 /// Parses a CommonMark Setext heading underline (`===` -> level 1, `---` -> level 2).
-pub(in crate::markdown_codec) fn parse_setext_underline(line: &str) -> Option<u8> {
+pub(in crate::markdown::codec) fn parse_setext_underline(line: &str) -> Option<u8> {
     let (rest, _) = strip_up_to_three_spaces(line)?;
     let trimmed = rest.trim_end_matches([' ', '\t']);
     if trimmed.is_empty() {
@@ -63,7 +63,7 @@ pub(in crate::markdown_codec) fn parse_setext_underline(line: &str) -> Option<u8
 
 /// Strips a CommonMark indented code block prefix (4 spaces, or 0–3 spaces followed by `\t`).
 /// Returns `(stripped_body, prefix_bytes)`.
-pub(in crate::markdown_codec) fn strip_indented_code_prefix(line: &str) -> Option<(&str, usize)> {
+pub(in crate::markdown::codec) fn strip_indented_code_prefix(line: &str) -> Option<(&str, usize)> {
     if let Some(rest) = line.strip_prefix("    ") {
         return Some((rest, 4));
     }
@@ -80,7 +80,7 @@ pub(in crate::markdown_codec) fn strip_indented_code_prefix(line: &str) -> Optio
 }
 
 /// Decodes a CommonMark indented code block starting at `lines[0]`.
-pub(in crate::markdown_codec) fn parse_indented_code_block(
+pub(in crate::markdown::codec) fn parse_indented_code_block(
     lines: &[&str],
     document: &mut Document,
 ) -> Option<(BlockNode, usize)> {
@@ -117,7 +117,7 @@ pub(in crate::markdown_codec) fn parse_indented_code_block(
 }
 
 /// Projects a CommonMark indented code block in live source mode.
-pub(in crate::markdown_codec) fn project_source_indented_code(
+pub(in crate::markdown::codec) fn project_source_indented_code(
     source: &SourceBuffer,
     lines: &[&str],
     line_index: usize,
@@ -174,7 +174,7 @@ pub(in crate::markdown_codec) fn project_source_indented_code(
 }
 
 /// Projects a CommonMark Setext heading (`text\n===` or `text\n---`) in live source mode.
-pub(in crate::markdown_codec) fn project_source_setext_heading(
+pub(in crate::markdown::codec) fn project_source_setext_heading(
     source: &SourceBuffer,
     lines: &[&str],
     start: usize,
@@ -221,7 +221,7 @@ pub(in crate::markdown_codec) fn project_source_setext_heading(
 }
 
 /// Returns `true` if `line` is an indented continuation line belonging to the preceding list item.
-pub(in crate::markdown_codec) fn is_list_continuation_line(
+pub(in crate::markdown::codec) fn is_list_continuation_line(
     line: &str,
     config: MarkdownCodecConfig,
 ) -> bool {

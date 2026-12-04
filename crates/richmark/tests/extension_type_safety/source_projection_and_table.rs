@@ -6,7 +6,7 @@ pub(super) fn verify_markdown_source_projection(cx: &mut App) {
     use gpui_rich::model::extensions::mermaid::MermaidSpec;
     use gpui_rich::model::source::SourceBuffer;
     use gpui_rich::model::style::FontWeight;
-    use richmark::markdown_codec::MarkdownSourcePresentation;
+    use richmark::markdown::codec::MarkdownSourcePresentation;
 
     let opened = "# Opened **title**\r\n\n```rust\r\nlet x = 1;\r\n```\n\n";
     let pasted =

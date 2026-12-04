@@ -1,17 +1,17 @@
-use super::blocks::{
+use super::super::blocks::{
     parse_source_heading, quote_prefix, strip_fence_body_indent, strip_up_to_three_spaces,
 };
-use super::inline::project_source_inline;
-use super::links::{
+use super::super::inline::project_source_inline;
+use super::super::links::{
     MarkdownLinkContext, is_definition_line, parse_footnote_definition,
     parse_link_reference_definition,
 };
-use super::source_edits::{
+use super::super::{MarkdownCodecConfig, MarkdownSourcePresentation};
+use super::edits::{
     build_markdown_table_row, is_code_fence_close, is_horizontal_rule, looks_like_table_row,
     parse_code_fence_open, parse_list_item_line, parse_table_separator, split_table_row,
 };
-use super::source_tables::source_table_alignments;
-use super::{MarkdownCodecConfig, MarkdownSourcePresentation};
+use super::tables::source_table_alignments;
 use gpui_rich::model::block::{
     BlockId, BlockKind, BlockNode, ColumnSpec, Document, ListId, TableBlock, TableBorderStyle,
 };
@@ -25,7 +25,7 @@ use gpui_rich::model::source::{
 use gpui_rich::model::style::{BlockStyle, StyleId};
 use std::ops::Range;
 
-pub(super) fn project_source_quote(
+pub(in crate::markdown::codec) fn project_source_quote(
     source: &SourceBuffer,
     lines: &[&str],
     start: usize,
@@ -167,13 +167,19 @@ fn build_source_quote(
     )
 }
 
-pub(super) fn is_source_paragraph_line(text: &str, config: MarkdownCodecConfig) -> bool {
+pub(in crate::markdown::codec) fn is_source_paragraph_line(
+    text: &str,
+    config: MarkdownCodecConfig,
+) -> bool {
     !text.starts_with('\t')
         && !text.starts_with("    ")
         && is_source_paragraph_continuation(text, config)
 }
 
-pub(super) fn is_source_paragraph_continuation(text: &str, config: MarkdownCodecConfig) -> bool {
+pub(in crate::markdown::codec) fn is_source_paragraph_continuation(
+    text: &str,
+    config: MarkdownCodecConfig,
+) -> bool {
     let trimmed = text.trim();
     !trimmed.is_empty()
         && parse_source_heading(text).is_none()
@@ -188,7 +194,7 @@ pub(super) fn is_source_paragraph_continuation(text: &str, config: MarkdownCodec
         && !is_definition_line(text)
 }
 
-pub(super) fn source_paragraph_break(text: &str) -> (usize, char) {
+pub(in crate::markdown::codec) fn source_paragraph_break(text: &str) -> (usize, char) {
     if text.ends_with("  ") {
         (text.trim_end_matches([' ', '\t']).len(), '\n')
     } else if !text
@@ -204,7 +210,7 @@ pub(super) fn source_paragraph_break(text: &str) -> (usize, char) {
     }
 }
 
-pub(super) fn project_source_paragraph(
+pub(in crate::markdown::codec) fn project_source_paragraph(
     source: &SourceBuffer,
     lines: &[&str],
     start: usize,
@@ -254,7 +260,7 @@ pub(super) fn project_source_paragraph(
     })
 }
 
-pub(super) fn build_source_paragraph<'a>(
+pub(in crate::markdown::codec) fn build_source_paragraph<'a>(
     source: &SourceBuffer,
     lines: Range<usize>,
     body: impl Fn(usize) -> &'a str,
@@ -310,7 +316,7 @@ pub(super) fn build_source_paragraph<'a>(
     (content, mapping)
 }
 
-pub(super) fn code_fence_language_range(
+pub(in crate::markdown::codec) fn code_fence_language_range(
     line_text: &str,
     line_start: usize,
     fence_len: usize,
@@ -331,7 +337,7 @@ pub(super) fn code_fence_language_range(
     }
 }
 
-pub(super) fn parse_markdown_fence(
+pub(in crate::markdown::codec) fn parse_markdown_fence(
     lines: &[&str],
     config: MarkdownCodecConfig,
     document: &mut Document,
@@ -368,7 +374,7 @@ pub(super) fn parse_markdown_fence(
     ))
 }
 
-pub(super) fn parse_markdown_table(
+pub(in crate::markdown::codec) fn parse_markdown_table(
     lines: &[&str],
     config: MarkdownCodecConfig,
     links: &MarkdownLinkContext,
@@ -422,7 +428,7 @@ pub(super) fn parse_markdown_table(
     Some((block, len))
 }
 
-pub(super) fn parse_source_markdown_fence(
+pub(in crate::markdown::codec) fn parse_source_markdown_fence(
     source: &SourceBuffer,
     all_lines: &[&str],
     line_index: usize,
@@ -531,7 +537,10 @@ pub(super) fn parse_source_markdown_fence(
     }
 }
 
-pub(super) fn split_table_row_ranges(line: &str, line_start: usize) -> Vec<Range<usize>> {
+pub(in crate::markdown::codec) fn split_table_row_ranges(
+    line: &str,
+    line_start: usize,
+) -> Vec<Range<usize>> {
     let trim_start = line.len() - line.trim_start().len();
     let trim_end = line.trim_end().len();
     if trim_start >= trim_end {

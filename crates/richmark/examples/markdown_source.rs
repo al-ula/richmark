@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use gpui_rich::model::source::SourceBuffer;
 use gpui_rich::prelude::*;
-use richmark::markdown_codec::MarkdownSourcePresentation;
+use richmark::markdown::codec::MarkdownSourcePresentation;
 
 const INITIAL_MARKDOWN: &str = "\
 # Source-Backed Markdown\r\n\n\

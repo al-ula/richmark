@@ -1,3 +1,9 @@
+mod overlays;
+
+use self::overlays::{
+    collect_pending_overlays, resolve_column_divider_guide, resolve_cursor_style,
+    resolve_placeholder, resolve_preedit_overlay, resolve_selected_image_overlay,
+};
 use super::decorations::{VisibleDecorations, collect_visible_decorations};
 use super::hosted_elements::{AnchoredOverlays, CanvasFrame, PrepaintedCustomNodes};
 use super::*;
@@ -197,79 +203,8 @@ impl RichDocumentElement {
                 }
             }
 
-            let selected_image_overlay = if policy.can_resize_images() {
-                view.selected_image.and_then(|selected| {
-                    let canvas_rect = view.flow.inline_object_rect_in_visible(
-                        selected.block_id,
-                        selected.object_id,
-                        &visible,
-                    )?;
-                    let (preview_rect, preview_label) = match view.image_resize_drag.as_ref() {
-                        Some(drag)
-                            if drag.block_id == selected.block_id
-                                && drag.object_id == selected.object_id =>
-                        {
-                            let new_w = pt_to_px(drag.current_width_pt, view.zoom);
-                            let new_h = pt_to_px(drag.current_height_pt, view.zoom);
-                            let rect = match drag.corner {
-                                ImageResizeCorner::TopLeft => Rect::new(
-                                    canvas_rect.right() - new_w,
-                                    canvas_rect.bottom() - new_h,
-                                    new_w,
-                                    new_h,
-                                ),
-                                ImageResizeCorner::TopRight => Rect::new(
-                                    canvas_rect.x,
-                                    canvas_rect.bottom() - new_h,
-                                    new_w,
-                                    new_h,
-                                ),
-                                ImageResizeCorner::BottomLeft => Rect::new(
-                                    canvas_rect.right() - new_w,
-                                    canvas_rect.y,
-                                    new_w,
-                                    new_h,
-                                ),
-                                ImageResizeCorner::BottomRight => {
-                                    Rect::new(canvas_rect.x, canvas_rect.y, new_w, new_h)
-                                }
-                            };
-                            let label = format!(
-                                "{} × {} pt",
-                                drag.current_width_pt.round() as i32,
-                                drag.current_height_pt.round() as i32
-                            );
-                            (Some(rect), Some(label))
-                        }
-                        _ => (None, None),
-                    };
-                    Some(SelectedImageOverlay {
-                        canvas_rect,
-                        preview_rect,
-                        preview_label,
-                    })
-                })
-            } else {
-                None
-            };
-
-            let column_divider_guide = if let Some(drag) = view.table_column_drag.as_ref() {
-                Some(ColumnDividerGuide {
-                    canvas_x: drag.current_divider_x,
-                    table_y: drag.table_y,
-                    table_height: drag.table_height,
-                    dragging: true,
-                })
-            } else {
-                view.hovered_column_divider
-                    .as_ref()
-                    .map(|hit| ColumnDividerGuide {
-                        canvas_x: hit.divider_x,
-                        table_y: hit.table_y,
-                        table_height: hit.table_height,
-                        dragging: false,
-                    })
-            };
+            let selected_image_overlay = resolve_selected_image_overlay(view, &visible, &policy);
+            let column_divider_guide = resolve_column_divider_guide(view);
 
             let pending_chip_popover = view.active_chip_popover.as_ref().and_then(|popover| {
                 let anchor_rect = view.flow.inline_object_rect_in_visible(
@@ -280,32 +215,7 @@ impl RichDocumentElement {
                 Some((popover.clone(), anchor_rect))
             });
 
-            let preedit_overlay = view.ime_preedit.as_ref().and_then(|preedit| {
-                let anchor_pos = view
-                    .document
-                    .doc_pos_for_block(preedit.block_id, preedit.replace_range.start)?;
-                let anchor_rect =
-                    view.flow
-                        .caret_rect_in_visible(&anchor_pos, Affinity::Downstream, &visible)?;
-                let block_font_pt = view
-                    .document
-                    .find_block(preedit.block_id)
-                    .map(|block| {
-                        block
-                            .style
-                            .resolved_base_text(
-                                &view.effective_stylesheet(),
-                                &view.document.config.default_style,
-                            )
-                            .font_size_pt
-                    })
-                    .unwrap_or(view.document.config.default_style.font_size_pt);
-                Some(PrepaintPreedit {
-                    preedit: preedit.clone(),
-                    anchor_rect,
-                    font_size_px: pt_to_px(block_font_pt, view.zoom).max(10.0),
-                })
-            });
+            let preedit_overlay = resolve_preedit_overlay(view, &visible);
 
             let caret_anchor_rect = match &view.selection {
                 Some(DocumentSelection::Text {
@@ -335,79 +245,14 @@ impl RichDocumentElement {
                 None
             };
 
-            let mut pending_overlays = Vec::new();
-            let mut offscreen_dismiss_ids = Vec::new();
-            if !view.overlays.is_empty() {
-                let viewport_canvas = Rect::new(
-                    view.scroll_x,
-                    view.scroll_y,
-                    viewport_width,
-                    viewport_height,
-                );
-                for spec in view.overlays.sorted_specs() {
-                    let resolved_anchor = match &spec.anchor {
-                        OverlayAnchor::Caret => caret_anchor_rect,
-                        OverlayAnchor::DocPos { pos, affinity } => {
-                            view.flow.caret_rect_in_visible(pos, *affinity, &visible)
-                        }
-                        OverlayAnchor::TextRange { block_id, range } => view
-                            .flow
-                            .text_range_rect_in_visible(*block_id, range.clone(), &visible),
-                        OverlayAnchor::Selection => selection_anchor_rect,
-                        OverlayAnchor::InlineObject {
-                            block_id,
-                            object_id,
-                        } => view
-                            .flow
-                            .inline_object_rect_in_visible(*block_id, *object_id, &visible),
-                        OverlayAnchor::Block { block_id } => {
-                            view.flow.block_rect_in_visible(*block_id, &visible)
-                        }
-                        OverlayAnchor::CodeBlockLanguage { block_id } => view
-                            .flow
-                            .code_block_language_rect_in_visible(*block_id, &visible),
-                        OverlayAnchor::TableRow { table_id, row } => view
-                            .flow
-                            .table_rect_in_visible(*table_id, &visible)
-                            .and_then(|(table, origin)| table_row_rect(table, origin, *row)),
-                        OverlayAnchor::TableColumn { table_id, col } => view
-                            .flow
-                            .table_rect_in_visible(*table_id, &visible)
-                            .and_then(|(table, origin)| table_column_rect(table, origin, *col)),
-                        OverlayAnchor::TableCell { table_id, row, col } => view
-                            .flow
-                            .table_rect_in_visible(*table_id, &visible)
-                            .and_then(|(table, origin)| table_cell_rect(table, origin, *row, *col)),
-                    };
-                    match resolved_anchor {
-                        Some(anchor_rect)
-                            if is_anchor_visible_in_viewport(anchor_rect, viewport_canvas) =>
-                        {
-                            pending_overlays.push(PendingAnchoredOverlay {
-                                id: spec.id,
-                                z_layer: spec.z_layer,
-                                anchor_rect,
-                                placement: spec.placement,
-                                hover_bridge: spec.dismiss.hover_bridge,
-                                render: spec.render,
-                            });
-                        }
-                        _ => {
-                            if spec.dismiss.hover_bridge
-                                || spec.placement.offscreen == OverlayOffscreenBehavior::Dismiss
-                            {
-                                offscreen_dismiss_ids.push(spec.id);
-                            }
-                        }
-                    }
-                }
-                for dismissed_id in offscreen_dismiss_ids {
-                    if dismissed_id.as_str() == crate::gpui::overlay::HOVER_POPUP_OVERLAY_ID {
-                        view.hover_popup.clear_state();
-                    }
-                    view.overlays.remove(&dismissed_id);
-                }
-            }
+            let pending_overlays = collect_pending_overlays(
+                view,
+                &visible,
+                caret_anchor_rect,
+                selection_anchor_rect,
+                viewport_width,
+                viewport_height,
+            );
 
             let caret_rect = if focused
                 && policy.should_show_caret()
@@ -424,70 +269,9 @@ impl RichDocumentElement {
                 None
             };
 
-            let active_handle = view
-                .image_resize_drag
-                .as_ref()
-                .map(|drag| drag.corner)
-                .or(view.hovered_image_handle);
-            let cursor_style = if let Some(corner) = active_handle {
-                match corner {
-                    ImageResizeCorner::TopLeft | ImageResizeCorner::BottomRight => {
-                        CursorStyle::ResizeUpRightDownLeft
-                    }
-                    ImageResizeCorner::TopRight | ImageResizeCorner::BottomLeft => {
-                        CursorStyle::ResizeUpLeftDownRight
-                    }
-                }
-            } else if view.table_column_drag.is_some() || view.hovered_column_divider.is_some() {
-                CursorStyle::ResizeColumn
-            } else if view.hovered_pointer
-                || (view.hovered_link && view.can_follow_link(window.modifiers()))
-            {
-                CursorStyle::PointingHand
-            } else if policy.can_select() || policy.editing.enabled {
-                CursorStyle::IBeam
-            } else {
-                CursorStyle::Arrow
-            };
-
-            let placeholder = if preedit_overlay.is_none()
-                && let Some(placeholder_text) =
-                    view.placeholder.as_ref().filter(|text| !text.is_empty())
-                && view.document.blocks.len() == 1
-                && let Some(first_block) = view.document.blocks.first()
-                && first_block.kind.is_paragraph()
-                && first_block
-                    .kind
-                    .inline_content()
-                    .is_some_and(|content| content.text.is_empty())
-                && let Some(first_visible) = visible.first()
-                && first_visible.id == first_block.id
-                && !block_decorations.iter().any(|decoration| {
-                    decoration.block_id == first_block.id && decoration.placeholder.is_some()
-                }) {
-                let first_line = first_visible
-                    .layout
-                    .paragraph()
-                    .and_then(|paragraph| paragraph.lines.first());
-                let block_font_pt = first_block
-                    .style
-                    .resolved_base_text(
-                        &view.effective_stylesheet(),
-                        &view.document.config.default_style,
-                    )
-                    .font_size_pt;
-                let (origin_x, origin_y) = first_line
-                    .map(|line| (first_visible.x + line.rect.x, first_visible.y + line.rect.y))
-                    .unwrap_or((first_visible.x, first_visible.y));
-                Some(PrepaintPlaceholder {
-                    text: placeholder_text.clone(),
-                    x: origin_x,
-                    y: origin_y,
-                    font_size_px: pt_to_px(block_font_pt, view.zoom).max(10.0),
-                })
-            } else {
-                None
-            };
+            let cursor_style = resolve_cursor_style(view, &policy, window);
+            let placeholder =
+                resolve_placeholder(view, &visible, &block_decorations, preedit_overlay.as_ref());
 
             let focus_handle = view.focus_handle.clone();
             let smart_chip_popover_renderer: Option<SmartChipPopoverRenderer> =

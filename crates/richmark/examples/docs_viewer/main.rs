@@ -29,7 +29,7 @@ use gpui_rich::gpui::view::ViewState;
 use gpui_rich::layout::block::BlockChromeMetrics;
 use gpui_rich::model::style::{Edges, PaperSpec};
 use gpui_rich::prelude::*;
-use richmark::markdown_codec::MarkdownSourcePresentation;
+use richmark::markdown::codec::MarkdownSourcePresentation;
 use units::DisplayUnit;
 
 pub struct DocsViewerApp {
@@ -69,7 +69,7 @@ impl DocsViewerApp {
             if let Err(error) = view.install_syntax_highlighting_with(syntax, cx) {
                 eprintln!("docs_viewer: failed to install syntax highlighting: {error}");
             }
-            richmark::markdown_input::register_markdown_input_rules(&mut view);
+            richmark::markdown::input::register_markdown_input_rules(&mut view);
             if let Err(error) = view.register_block_renderer(CalloutBlockRenderer, cx) {
                 eprintln!("docs_viewer: failed to register callout renderer: {error}");
             }

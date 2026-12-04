@@ -1,0 +1,206 @@
+use crate::model::style::RgbaColor;
+
+/// Semantic syntax highlighting color palette mapped by highlight name.
+///
+/// Uses the same semantic highlight names as `gpui-kit` (`"keyword"`, `"string"`, `"comment"`,
+/// `"comment.doc"`, `"function"`, `"type"`, `"number"`, etc.) with dot-prefix fallback.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SyntaxPalette {
+    pub attribute: Option<RgbaColor>,
+    pub boolean: Option<RgbaColor>,
+    pub comment: Option<RgbaColor>,
+    pub comment_doc: Option<RgbaColor>,
+    pub constant: Option<RgbaColor>,
+    pub constructor: Option<RgbaColor>,
+    pub embedded: Option<RgbaColor>,
+    pub emphasis: Option<RgbaColor>,
+    pub emphasis_strong: Option<RgbaColor>,
+    pub enum_: Option<RgbaColor>,
+    pub function: Option<RgbaColor>,
+    pub hint: Option<RgbaColor>,
+    pub keyword: Option<RgbaColor>,
+    pub label: Option<RgbaColor>,
+    pub link_text: Option<RgbaColor>,
+    pub link_uri: Option<RgbaColor>,
+    pub number: Option<RgbaColor>,
+    pub operator: Option<RgbaColor>,
+    pub predictive: Option<RgbaColor>,
+    pub preproc: Option<RgbaColor>,
+    pub primary: Option<RgbaColor>,
+    pub property: Option<RgbaColor>,
+    pub punctuation: Option<RgbaColor>,
+    pub punctuation_bracket: Option<RgbaColor>,
+    pub punctuation_delimiter: Option<RgbaColor>,
+    pub punctuation_list_marker: Option<RgbaColor>,
+    pub punctuation_special: Option<RgbaColor>,
+    pub string: Option<RgbaColor>,
+    pub string_escape: Option<RgbaColor>,
+    pub string_regex: Option<RgbaColor>,
+    pub string_special: Option<RgbaColor>,
+    pub string_special_symbol: Option<RgbaColor>,
+    pub tag: Option<RgbaColor>,
+    pub tag_doctype: Option<RgbaColor>,
+    pub text_code_span: Option<RgbaColor>,
+    pub text_literal: Option<RgbaColor>,
+    pub title: Option<RgbaColor>,
+    pub type_: Option<RgbaColor>,
+    pub variable: Option<RgbaColor>,
+    pub variable_special: Option<RgbaColor>,
+    pub variant: Option<RgbaColor>,
+}
+
+impl SyntaxPalette {
+    /// Default light-mode semantic syntax palette.
+    pub const fn light() -> Self {
+        Self {
+            attribute: Some(RgbaColor::rgb(0x05, 0x50, 0xae)),
+            boolean: Some(RgbaColor::rgb(0x05, 0x50, 0xae)),
+            comment: Some(RgbaColor::rgb(0x6e, 0x77, 0x81)),
+            comment_doc: Some(RgbaColor::rgb(0x57, 0x60, 0x6a)),
+            constant: Some(RgbaColor::rgb(0x05, 0x50, 0xae)),
+            constructor: Some(RgbaColor::rgb(0x95, 0x38, 0x00)),
+            embedded: None,
+            emphasis: Some(RgbaColor::rgb(0x24, 0x29, 0x2f)),
+            emphasis_strong: Some(RgbaColor::rgb(0x24, 0x29, 0x2f)),
+            enum_: Some(RgbaColor::rgb(0x95, 0x38, 0x00)),
+            function: Some(RgbaColor::rgb(0x82, 0x50, 0xdf)),
+            hint: Some(RgbaColor::rgb(0x6e, 0x77, 0x81)),
+            keyword: Some(RgbaColor::rgb(0xcf, 0x22, 0x2e)),
+            label: Some(RgbaColor::rgb(0x05, 0x50, 0xae)),
+            link_text: Some(RgbaColor::rgb(0x09, 0x69, 0xda)),
+            link_uri: Some(RgbaColor::rgb(0x0a, 0x30, 0x69)),
+            number: Some(RgbaColor::rgb(0x05, 0x50, 0xae)),
+            operator: Some(RgbaColor::rgb(0xcf, 0x22, 0x2e)),
+            predictive: Some(RgbaColor::rgb(0x6e, 0x77, 0x81)),
+            preproc: Some(RgbaColor::rgb(0xcf, 0x22, 0x2e)),
+            primary: Some(RgbaColor::rgb(0x24, 0x29, 0x2f)),
+            property: Some(RgbaColor::rgb(0x05, 0x50, 0xae)),
+            punctuation: Some(RgbaColor::rgb(0x57, 0x60, 0x6a)),
+            punctuation_bracket: Some(RgbaColor::rgb(0x57, 0x60, 0x6a)),
+            punctuation_delimiter: Some(RgbaColor::rgb(0x57, 0x60, 0x6a)),
+            punctuation_list_marker: Some(RgbaColor::rgb(0x95, 0x38, 0x00)),
+            punctuation_special: Some(RgbaColor::rgb(0xcf, 0x22, 0x2e)),
+            string: Some(RgbaColor::rgb(0x0a, 0x30, 0x69)),
+            string_escape: Some(RgbaColor::rgb(0x11, 0x63, 0x29)),
+            string_regex: Some(RgbaColor::rgb(0x11, 0x63, 0x29)),
+            string_special: Some(RgbaColor::rgb(0x05, 0x50, 0xae)),
+            string_special_symbol: Some(RgbaColor::rgb(0x05, 0x50, 0xae)),
+            tag: Some(RgbaColor::rgb(0x11, 0x63, 0x29)),
+            tag_doctype: Some(RgbaColor::rgb(0x6e, 0x77, 0x81)),
+            text_code_span: Some(RgbaColor::rgb(0x0a, 0x30, 0x69)),
+            text_literal: Some(RgbaColor::rgb(0x0a, 0x30, 0x69)),
+            title: Some(RgbaColor::rgb(0x05, 0x50, 0xae)),
+            type_: Some(RgbaColor::rgb(0x95, 0x38, 0x00)),
+            variable: Some(RgbaColor::rgb(0x24, 0x29, 0x2f)),
+            variable_special: Some(RgbaColor::rgb(0x05, 0x50, 0xae)),
+            variant: Some(RgbaColor::rgb(0x95, 0x38, 0x00)),
+        }
+    }
+
+    /// Default dark-mode semantic syntax palette.
+    pub const fn dark() -> Self {
+        Self {
+            attribute: Some(RgbaColor::rgb(0x79, 0xc0, 0xff)),
+            boolean: Some(RgbaColor::rgb(0x79, 0xc0, 0xff)),
+            comment: Some(RgbaColor::rgb(0x8b, 0x94, 0x9e)),
+            comment_doc: Some(RgbaColor::rgb(0x9e, 0xa7, 0xb3)),
+            constant: Some(RgbaColor::rgb(0x79, 0xc0, 0xff)),
+            constructor: Some(RgbaColor::rgb(0xff, 0xa6, 0x57)),
+            embedded: None,
+            emphasis: Some(RgbaColor::rgb(0xe6, 0xed, 0xf3)),
+            emphasis_strong: Some(RgbaColor::rgb(0xe6, 0xed, 0xf3)),
+            enum_: Some(RgbaColor::rgb(0xff, 0xa6, 0x57)),
+            function: Some(RgbaColor::rgb(0xd2, 0xa8, 0xff)),
+            hint: Some(RgbaColor::rgb(0x8b, 0x94, 0x9e)),
+            keyword: Some(RgbaColor::rgb(0xff, 0x7b, 0x72)),
+            label: Some(RgbaColor::rgb(0x79, 0xc0, 0xff)),
+            link_text: Some(RgbaColor::rgb(0x58, 0xa6, 0xff)),
+            link_uri: Some(RgbaColor::rgb(0xa5, 0xd6, 0xff)),
+            number: Some(RgbaColor::rgb(0x79, 0xc0, 0xff)),
+            operator: Some(RgbaColor::rgb(0xff, 0x7b, 0x72)),
+            predictive: Some(RgbaColor::rgb(0x8b, 0x94, 0x9e)),
+            preproc: Some(RgbaColor::rgb(0xff, 0x7b, 0x72)),
+            primary: Some(RgbaColor::rgb(0xe6, 0xed, 0xf3)),
+            property: Some(RgbaColor::rgb(0x79, 0xc0, 0xff)),
+            punctuation: Some(RgbaColor::rgb(0xb1, 0xba, 0xc4)),
+            punctuation_bracket: Some(RgbaColor::rgb(0xb1, 0xba, 0xc4)),
+            punctuation_delimiter: Some(RgbaColor::rgb(0xb1, 0xba, 0xc4)),
+            punctuation_list_marker: Some(RgbaColor::rgb(0xff, 0xa6, 0x57)),
+            punctuation_special: Some(RgbaColor::rgb(0xff, 0x7b, 0x72)),
+            string: Some(RgbaColor::rgb(0xa5, 0xd6, 0xff)),
+            string_escape: Some(RgbaColor::rgb(0x7e, 0xe7, 0x87)),
+            string_regex: Some(RgbaColor::rgb(0x7e, 0xe7, 0x87)),
+            string_special: Some(RgbaColor::rgb(0x79, 0xc0, 0xff)),
+            string_special_symbol: Some(RgbaColor::rgb(0x79, 0xc0, 0xff)),
+            tag: Some(RgbaColor::rgb(0x7e, 0xe7, 0x87)),
+            tag_doctype: Some(RgbaColor::rgb(0x8b, 0x94, 0x9e)),
+            text_code_span: Some(RgbaColor::rgb(0xa5, 0xd6, 0xff)),
+            text_literal: Some(RgbaColor::rgb(0xa5, 0xd6, 0xff)),
+            title: Some(RgbaColor::rgb(0x79, 0xc0, 0xff)),
+            type_: Some(RgbaColor::rgb(0xff, 0xa6, 0x57)),
+            variable: Some(RgbaColor::rgb(0xe6, 0xed, 0xf3)),
+            variable_special: Some(RgbaColor::rgb(0x79, 0xc0, 0xff)),
+            variant: Some(RgbaColor::rgb(0xff, 0xa6, 0x57)),
+        }
+    }
+
+    /// Resolves the foreground color for a semantic highlight `name`, falling back to its
+    /// dot-separated prefix when a more specific token is unset.
+    pub fn color(&self, name: &str) -> Option<RgbaColor> {
+        if name.is_empty() {
+            return None;
+        }
+        let exact = match name {
+            "attribute" => self.attribute,
+            "boolean" => self.boolean,
+            "comment" => self.comment,
+            "comment.doc" => self.comment_doc,
+            "constant" => self.constant,
+            "constructor" => self.constructor,
+            "embedded" => self.embedded,
+            "emphasis" => self.emphasis,
+            "emphasis.strong" => self.emphasis_strong,
+            "enum" => self.enum_,
+            "function" => self.function,
+            "hint" => self.hint,
+            "keyword" => self.keyword,
+            "label" => self.label,
+            "link_text" => self.link_text,
+            "link_uri" => self.link_uri,
+            "number" => self.number,
+            "operator" => self.operator,
+            "predictive" => self.predictive,
+            "preproc" => self.preproc,
+            "primary" => self.primary,
+            "property" => self.property,
+            "punctuation" => self.punctuation,
+            "punctuation.bracket" => self.punctuation_bracket,
+            "punctuation.delimiter" => self.punctuation_delimiter,
+            "punctuation.list_marker" => self.punctuation_list_marker,
+            "punctuation.special" => self.punctuation_special,
+            "string" => self.string,
+            "string.escape" => self.string_escape,
+            "string.regex" => self.string_regex,
+            "string.special" => self.string_special,
+            "string.special.symbol" => self.string_special_symbol,
+            "tag" => self.tag,
+            "tag.doctype" => self.tag_doctype,
+            "text.code.span" => self.text_code_span,
+            "text.literal" => self.text_literal,
+            "title" => self.title,
+            "type" => self.type_,
+            "variable" => self.variable,
+            "variable.special" => self.variable_special,
+            "variant" => self.variant,
+            _ => None,
+        };
+        if exact.is_some() {
+            exact
+        } else if let Some((prefix, _)) = name.rsplit_once('.') {
+            self.color(prefix)
+        } else {
+            None
+        }
+    }
+}

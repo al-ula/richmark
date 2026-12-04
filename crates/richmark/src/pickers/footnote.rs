@@ -6,7 +6,7 @@
 mod view;
 
 use self::view::FootnotePickerView;
-use crate::markdown_codec::parse_footnote_definition;
+use crate::markdown::codec::parse_footnote_definition;
 use gpui_kit::{AppContext as _, Context, Entity, IntoElement as _};
 use gpui_rich::gpui::{
     extension::{ExtensionPlugin, ExtensionRegistrationError, ReadCommandOutcome},
@@ -146,16 +146,15 @@ pub fn plan_footnote_insertion(
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let reference = format!("[^{id}]");
     let def_prefix = format!("[^{id}]: ");
-    let separator = if text.is_empty() && selection.is_empty() {
-        ""
-    } else if text.ends_with(&format!("{eol}{eol}")) {
-        ""
-    } else if text.ends_with(eol) {
-        eol
-    } else {
-        // Double line break separates the new footnote definition from the preceding block.
-        if eol == "\r\n" { "\r\n\r\n" } else { "\n\n" }
-    };
+    let separator =
+        if (text.is_empty() && selection.is_empty()) || text.ends_with(&format!("{eol}{eol}")) {
+            ""
+        } else if text.ends_with(eol) {
+            eol
+        } else {
+            // Double line break separates the new footnote definition from the preceding block.
+            if eol == "\r\n" { "\r\n\r\n" } else { "\n\n" }
+        };
 
     let eof = text.len();
     if selection.end == eof {

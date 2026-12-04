@@ -3,17 +3,16 @@
 mod blocks;
 mod inline;
 mod links;
-mod source_edits;
-mod source_paragraphs;
-mod source_tables;
+mod source;
 #[cfg(test)]
 mod tests;
 mod writer;
 
 use self::blocks::{parse_markdown_blocks, project_markdown_source};
 pub(crate) use self::links::parse_footnote_definition;
-use self::source_edits::{complete_markdown_source_fence, plan_markdown_source_edit};
-use self::source_tables::serialize_markdown_source_block;
+use self::source::{
+    complete_markdown_source_fence, plan_markdown_source_edit, serialize_markdown_source_block,
+};
 use self::writer::encode_markdown_document;
 use gpui_rich::model::block::{BlockId, BlockNode, Document};
 use gpui_rich::model::codec::{CodecError, DocumentCodec, EncodedDocument};

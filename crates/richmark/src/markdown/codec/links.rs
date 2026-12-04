@@ -3,7 +3,7 @@ mod autolinks;
 pub(super) use self::autolinks::{parse_angle_autolink, parse_bare_autolink};
 use super::MarkdownCodecConfig;
 use super::inline::decode_entities_in_string;
-use super::source_edits::{is_code_fence_close, parse_code_fence_open};
+use super::source::edits::{is_code_fence_close, parse_code_fence_open};
 use gpui_rich::model::anchors::AnchorId;
 use gpui_rich::model::style::LinkTarget;
 use std::collections::HashMap;

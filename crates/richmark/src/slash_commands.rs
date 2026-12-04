@@ -9,9 +9,10 @@ mod media;
 pub use self::media::{InsertImage, InsertLink};
 use self::media::{image_command, link_command, plan_insert_image, plan_insert_link};
 use crate::flowchart;
-use crate::footnote_picker::OpenFootnotePicker;
-use crate::table_picker::OpenTablePicker;
-use crate::table_size_picker::{TableSizePickerConfig, TableSizeSpec, parse_table_dimensions};
+use crate::pickers::footnote::OpenFootnotePicker;
+use crate::pickers::table::{
+    OpenTablePicker, TableSizePickerConfig, TableSizeSpec, parse_table_dimensions,
+};
 use gpui_kit::Context;
 use gpui_rich::gpui::{
     completion::{

@@ -1,14 +1,14 @@
-use super::inline::project_source_inline;
-use super::links::MarkdownLinkContext;
-use super::source_edits::{
+use super::super::inline::project_source_inline;
+use super::super::links::MarkdownLinkContext;
+use super::super::{MarkdownCodecConfig, MarkdownSourcePresentation};
+use super::edits::{
     is_code_fence_close, looks_like_table_row, parse_atx_heading, parse_code_fence_open,
     parse_table_separator,
 };
-use super::source_paragraphs::{
+use super::paragraphs::{
     code_fence_language_range, is_source_paragraph_continuation, is_source_paragraph_line,
     source_paragraph_break, split_table_row_ranges,
 };
-use super::{MarkdownCodecConfig, MarkdownSourcePresentation};
 use gpui_rich::model::block::{
     BlockKind, BlockNode, ColumnSpec, Document, TableBlock, TableBorderStyle, TableCell, TableRow,
 };
@@ -97,6 +97,7 @@ fn project_source_table_cell(
     (content, mapping)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_source_table_row(
     source: &SourceBuffer,
     line_index: usize,
@@ -158,7 +159,7 @@ fn source_table_columns(row: &str) -> Option<usize> {
     Some(pipes + 1 - usize::from(leading) - usize::from(trailing))
 }
 
-pub(super) fn source_table_alignments(
+pub(in crate::markdown::codec) fn source_table_alignments(
     header: &str,
     separator: Option<&str>,
     first_body_row: Option<&str>,
@@ -171,7 +172,7 @@ pub(super) fn source_table_alignments(
     (alignments.len() == columns).then_some(alignments)
 }
 
-pub(super) fn repair_pasted_markdown_table(text: &str) -> Option<String> {
+pub(in crate::markdown::codec) fn repair_pasted_markdown_table(text: &str) -> Option<String> {
     if !text.contains('|') || !text.contains(['\n', '\r']) {
         return None;
     }
@@ -229,7 +230,7 @@ pub(super) fn repair_pasted_markdown_table(text: &str) -> Option<String> {
     Some(repaired)
 }
 
-pub(super) fn parse_source_markdown_table(
+pub(in crate::markdown::codec) fn parse_source_markdown_table(
     source: &SourceBuffer,
     all_lines: &[&str],
     line_index: usize,
@@ -428,7 +429,7 @@ pub(crate) fn serialize_markdown_source_block(
     None
 }
 
-pub(super) fn find_markdown_table_containing(
+pub(in crate::markdown::codec) fn find_markdown_table_containing(
     source: &SourceBuffer,
     target_line: usize,
 ) -> Option<(usize, usize, usize)> {
@@ -475,7 +476,7 @@ pub(super) fn find_markdown_table_containing(
     None
 }
 
-pub(super) fn table_column_at_offset(
+pub(in crate::markdown::codec) fn table_column_at_offset(
     source: &SourceBuffer,
     line_index: usize,
     offset: usize,
@@ -495,7 +496,10 @@ pub(super) fn table_column_at_offset(
     ranges.len().saturating_sub(1)
 }
 
-pub(super) fn table_pipe_positions(line: &str, line_start: usize) -> Vec<usize> {
+pub(in crate::markdown::codec) fn table_pipe_positions(
+    line: &str,
+    line_start: usize,
+) -> Vec<usize> {
     let mut positions = Vec::new();
     let mut escaped = false;
     for (offset, ch) in line.char_indices() {
@@ -510,7 +514,7 @@ pub(super) fn table_pipe_positions(line: &str, line_start: usize) -> Vec<usize> 
     positions
 }
 
-pub(super) fn split_at_source_line_break(
+pub(in crate::markdown::codec) fn split_at_source_line_break(
     source: &SourceBuffer,
     line: usize,
     offset: usize,

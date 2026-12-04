@@ -1,15 +1,15 @@
-use super::blocks::quote_prefix;
-use super::inline::{parse_markdown_inline_into, parse_markdown_inline_math};
-use super::links::MarkdownLinkContext;
-use super::source_paragraphs::{
+use super::super::blocks::quote_prefix;
+use super::super::inline::{parse_markdown_inline_into, parse_markdown_inline_math};
+use super::super::links::MarkdownLinkContext;
+use super::super::{MarkdownCodecConfig, MarkdownSourcePresentation};
+use super::paragraphs::{
     code_fence_language_range, is_source_paragraph_line, source_paragraph_break,
     split_table_row_ranges,
 };
-use super::source_tables::{
+use super::tables::{
     find_markdown_table_containing, repair_pasted_markdown_table, split_at_source_line_break,
     table_column_at_offset, table_pipe_positions,
 };
-use super::{MarkdownCodecConfig, MarkdownSourcePresentation};
 use gpui_rich::model::block::{
     BlockKind, BlockNode, Document, ListKind, NumberStyle, TableCell, TableRow,
 };
@@ -315,7 +315,9 @@ fn code_fence_marker(trimmed: &str) -> Option<(char, usize)> {
     (fence_len >= 3).then_some((first, fence_len))
 }
 
-pub(super) fn parse_code_fence_open(trimmed: &str) -> Option<(char, usize, Option<String>)> {
+pub(in crate::markdown::codec) fn parse_code_fence_open(
+    trimmed: &str,
+) -> Option<(char, usize, Option<String>)> {
     let (first, fence_len) = code_fence_marker(trimmed)?;
     let rest = trimmed[fence_len..].trim();
     if first == '`' && rest.contains('`') {
@@ -329,12 +331,16 @@ pub(super) fn parse_code_fence_open(trimmed: &str) -> Option<(char, usize, Optio
     Some((first, fence_len, language))
 }
 
-pub(super) fn is_code_fence_close(trimmed: &str, fence_char: char, min_len: usize) -> bool {
+pub(in crate::markdown::codec) fn is_code_fence_close(
+    trimmed: &str,
+    fence_char: char,
+    min_len: usize,
+) -> bool {
     let count = trimmed.chars().take_while(|&ch| ch == fence_char).count();
     count >= min_len && trimmed[count..].trim().is_empty()
 }
 
-pub(super) fn is_horizontal_rule(trimmed: &str) -> bool {
+pub(in crate::markdown::codec) fn is_horizontal_rule(trimmed: &str) -> bool {
     let mut marker: Option<char> = None;
     let mut count = 0usize;
     for ch in trimmed.chars() {
@@ -357,7 +363,7 @@ pub(super) fn is_horizontal_rule(trimmed: &str) -> bool {
     count >= 3
 }
 
-pub(super) fn parse_atx_heading(trimmed: &str) -> Option<(u8, &str)> {
+pub(in crate::markdown::codec) fn parse_atx_heading(trimmed: &str) -> Option<(u8, &str)> {
     let hashes = trimmed.bytes().take_while(|&byte| byte == b'#').count();
     if hashes == 0 || hashes > 6 {
         return None;
@@ -377,13 +383,13 @@ pub(super) fn parse_atx_heading(trimmed: &str) -> Option<(u8, &str)> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ParsedListItem<'a> {
-    pub(super) kind: ListKind,
-    pub(super) marker_char: u8,
-    pub(super) indent_level: u8,
-    pub(super) checked: Option<bool>,
-    pub(super) start: Option<u32>,
-    pub(super) body: &'a str,
+pub(in crate::markdown::codec) struct ParsedListItem<'a> {
+    pub(in crate::markdown::codec) kind: ListKind,
+    pub(in crate::markdown::codec) marker_char: u8,
+    pub(in crate::markdown::codec) indent_level: u8,
+    pub(in crate::markdown::codec) checked: Option<bool>,
+    pub(in crate::markdown::codec) start: Option<u32>,
+    pub(in crate::markdown::codec) body: &'a str,
 }
 
 fn parse_task_prefix(body: &str) -> Option<(bool, &str)> {
@@ -402,7 +408,7 @@ fn parse_task_prefix(body: &str) -> Option<(bool, &str)> {
     None
 }
 
-pub(super) fn parse_list_item_line(line: &str) -> Option<ParsedListItem<'_>> {
+pub(in crate::markdown::codec) fn parse_list_item_line(line: &str) -> Option<ParsedListItem<'_>> {
     let leading_spaces: usize = line
         .chars()
         .take_while(|&ch| ch == ' ' || ch == '\t')
@@ -470,11 +476,11 @@ pub(super) fn parse_list_item_line(line: &str) -> Option<ParsedListItem<'_>> {
     None
 }
 
-pub(super) fn looks_like_table_row(trimmed: &str) -> bool {
+pub(in crate::markdown::codec) fn looks_like_table_row(trimmed: &str) -> bool {
     trimmed.contains('|')
 }
 
-pub(super) fn split_table_row(trimmed: &str) -> Vec<String> {
+pub(in crate::markdown::codec) fn split_table_row(trimmed: &str) -> Vec<String> {
     let inner = trimmed
         .strip_prefix('|')
         .unwrap_or(trimmed)
@@ -503,7 +509,7 @@ pub(super) fn split_table_row(trimmed: &str) -> Vec<String> {
     cells
 }
 
-pub(super) fn parse_table_separator(trimmed: &str) -> Option<Vec<TextAlign>> {
+pub(in crate::markdown::codec) fn parse_table_separator(trimmed: &str) -> Option<Vec<TextAlign>> {
     if !trimmed.contains('-') || !trimmed.contains('|') {
         return None;
     }
@@ -533,7 +539,7 @@ pub(super) fn parse_table_separator(trimmed: &str) -> Option<Vec<TextAlign>> {
     Some(alignments)
 }
 
-pub(super) fn build_markdown_table_row(
+pub(in crate::markdown::codec) fn build_markdown_table_row(
     raw_cells: &[String],
     alignments: &[TextAlign],
     col_count: usize,
@@ -562,7 +568,7 @@ pub(super) fn build_markdown_table_row(
     TableRow { is_header, cells }
 }
 
-pub(super) fn parse_markdown_inline(
+pub(in crate::markdown::codec) fn parse_markdown_inline(
     input: &str,
     config: MarkdownCodecConfig,
     links: &MarkdownLinkContext,

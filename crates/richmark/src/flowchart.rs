@@ -1,6 +1,6 @@
 //! Flowchart.js fence projection and rendering.
 
-use crate::markdown_codec::MarkdownFenceCodec;
+use crate::markdown::codec::MarkdownFenceCodec;
 use gpui_rich::model::{
     block::{BlockKind, BlockNode, BlockSpec},
     extensions::mermaid::{

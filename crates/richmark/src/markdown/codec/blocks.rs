@@ -11,16 +11,16 @@ use super::links::{
     FootnoteTarget, MarkdownLinkContext, collect_document_definitions, collect_source_link_context,
     is_definition_line, parse_footnote_definition, parse_link_reference_definition,
 };
-use super::source_edits::{
+use super::source::edits::{
     is_horizontal_rule, parse_atx_heading, parse_code_fence_open, parse_list_item_line,
     parse_markdown_inline,
 };
-use super::source_paragraphs::{
+use super::source::paragraphs::{
     is_source_paragraph_line, parse_markdown_fence, parse_markdown_table,
     parse_source_markdown_fence, project_source_paragraph, project_source_quote,
     source_paragraph_break,
 };
-use super::source_tables::parse_source_markdown_table;
+use super::source::tables::parse_source_markdown_table;
 use super::{MarkdownCodecConfig, MarkdownSourcePresentation};
 use gpui_rich::model::anchors::footnote_body_kind;
 use gpui_rich::model::block::{BlockId, BlockKind, BlockNode, Document, ListId, ListKind};

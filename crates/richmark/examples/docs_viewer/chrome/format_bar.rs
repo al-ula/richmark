@@ -1,5 +1,5 @@
 use super::*;
-use richmark::markdown_codec::MarkdownCodec;
+use richmark::markdown::codec::MarkdownCodec;
 
 pub fn render_format_bar(
     app: &DocsViewerApp,

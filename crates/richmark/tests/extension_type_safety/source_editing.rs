@@ -127,7 +127,7 @@ pub(super) fn verify_markdown_paragraph_editing(cx: &mut App) {
     use gpui_rich::model::command::{MoveDirection, MoveUnit};
     use gpui_rich::model::source::SourceBuffer;
     use gpui_rich::model::style::FontWeight;
-    use richmark::markdown_codec::MarkdownSourcePresentation;
+    use richmark::markdown::codec::MarkdownSourcePresentation;
 
     let original = "**first\r\n  second**  \r\nthird\\\nfourth\r\n\r\nnext";
     let (window, view) = gpui_kit::open_window(fixed_window_options(720.0, 720.0), cx, |_, cx| {

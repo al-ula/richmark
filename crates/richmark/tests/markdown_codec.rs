@@ -4,7 +4,7 @@ use gpui_rich::model::extensions::equation::*;
 use gpui_rich::model::extensions::mermaid::*;
 use gpui_rich::model::inline::*;
 use gpui_rich::model::style::*;
-use richmark::markdown_codec::*;
+use richmark::markdown::codec::*;
 
 #[test]
 fn document_codec_markdown_and_html_roundtrip() {

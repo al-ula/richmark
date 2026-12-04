@@ -1,4 +1,4 @@
-use crate::markdown_codec::MarkdownCodecConfig;
+use crate::markdown::codec::MarkdownCodecConfig;
 use gpui_rich::model::anchors::{AnchorId, FOOTNOTE_BODY_KIND, footnote_reference_id_from_payload};
 use gpui_rich::model::block::{
     BlockId, BlockKind, BlockNode, Document, ListId, ListKind, TableBlock, block_kinds,

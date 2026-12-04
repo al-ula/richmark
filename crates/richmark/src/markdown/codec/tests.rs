@@ -1,4 +1,4 @@
-use crate::markdown_codec::{MarkdownFenceCodec, MarkdownSourcePresentation};
+use crate::markdown::codec::{MarkdownFenceCodec, MarkdownSourcePresentation};
 use gpui_rich::model::block::{BlockId, BlockKind, BlockNode, block_kinds};
 use gpui_rich::model::command::RichCommand;
 use gpui_rich::model::extensions::equation::{

@@ -1,7 +1,7 @@
 //! Richmark's source-edit commands and Markdown presentation configuration.
 
 use crate::flowchart::fence_codec;
-use crate::markdown_codec::MarkdownSourcePresentation as RichMarkdownPresentation;
+use crate::markdown::codec::MarkdownSourcePresentation as RichMarkdownPresentation;
 use gpui_rich::model::{
     block::BlockNode,
     command::RichCommand,

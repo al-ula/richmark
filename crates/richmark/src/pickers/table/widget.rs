@@ -427,10 +427,3 @@ impl TableSizePickerPalette {
         }
     }
 }
-
-mod controls;
-#[cfg(test)]
-mod tests;
-
-/// Reusable hybrid table size picker GPUI component.
-pub use self::controls::TableSizePicker;

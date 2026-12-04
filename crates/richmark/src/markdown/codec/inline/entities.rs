@@ -1,6 +1,6 @@
 /// Parses a CommonMark HTML character reference (`&amp;`, `&#123;`, `&#x1F600;`) at the start
 /// of `input`. Returns `(decoded_string, bytes_consumed)`.
-pub(in crate::markdown_codec) fn parse_html_entity(input: &str) -> Option<(String, usize)> {
+pub(in crate::markdown::codec) fn parse_html_entity(input: &str) -> Option<(String, usize)> {
     let rest = input.strip_prefix('&')?;
     let semi = rest.find(';')?;
     if semi == 0 || semi > 32 {
@@ -121,7 +121,7 @@ fn lookup_named_entity(name: &str) -> Option<&'static str> {
 
 /// Decodes CommonMark HTML entities within an already-unescaped string (such as a link destination
 /// or title).
-pub(in crate::markdown_codec) fn decode_entities_in_string(input: &str) -> String {
+pub(in crate::markdown::codec) fn decode_entities_in_string(input: &str) -> String {
     if !input.contains('&') {
         return input.to_owned();
     }
