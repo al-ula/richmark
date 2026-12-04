@@ -1,9 +1,7 @@
-use super::super::inline::{
-    SourceMarkdownInline, parse_markdown_inline_into, project_source_inline,
-};
+use super::super::inline::project_source_inline;
 use super::super::links::{
-    MarkdownLinkContext, is_definition_line, parse_footnote_definition,
-    parse_link_reference_definition,
+    FootnoteTarget, MarkdownLinkContext, is_definition_line, normalize_label,
+    parse_footnote_definition, parse_link_reference_definition,
 };
 use super::super::source_edits::{
     ParsedListItem, is_horizontal_rule, parse_atx_heading, parse_code_fence_open,
@@ -13,15 +11,15 @@ use super::super::source_paragraphs::{
     build_source_paragraph, is_source_paragraph_continuation, is_source_paragraph_line,
 };
 use super::super::{MarkdownCodecConfig, MarkdownSourcePresentation};
+use gpui_rich::model::anchors::{FootnoteBodyData, footnote_body_kind_with_data};
 use gpui_rich::model::block::{BlockId, BlockKind, BlockNode, Document, ListId};
 use gpui_rich::model::extensions::equation::{EquationBlockData, EquationBlockSpec};
 use gpui_rich::model::inline::InlineContent;
 use gpui_rich::model::source::{
     SourceBlockInteraction, SourceBlockMapping, SourceBlockPresentation, SourceBuffer,
-    SourceChange, SourceInlinePresentation, SourceLinePresentation, SourceRichPresentation,
-    SourceTextMap,
+    SourceChange, SourceRichPresentation, SourceTextMap,
 };
-use gpui_rich::model::style::{BlockStyle, InlineStyle, StyleId};
+use gpui_rich::model::style::{BlockStyle, StyleId};
 
 /// Strips up to 3 leading ASCII spaces (CommonMark block-starter indentation rule).
 /// Returns `(stripped_slice, spaces_stripped)` or `None` if indented by 4+ spaces or a tab.
@@ -393,62 +391,80 @@ pub(super) fn project_source_atx_heading(
 
 /// Consumes a single- or multi-line link reference definition or footnote definition in live
 /// source projection so indented continuation lines are not misclassified as indented code blocks
-/// or merged into paragraphs. Returns the next line index when a definition was handled.
+/// or merged into paragraphs. Returns `(next_line, is_footnote_definition)` when handled.
 pub(super) fn project_source_definition_lines(
+    source: &SourceBuffer,
     lines: &[&str],
     line: usize,
     config: MarkdownCodecConfig,
     links: &MarkdownLinkContext,
+    previous_was_footnote: bool,
     projection: &mut SourceRichPresentation,
-) -> Option<usize> {
+) -> Option<(usize, bool)> {
     if let Some((_, _, consumed)) = parse_link_reference_definition(&lines[line..]) {
-        return Some(line + consumed);
+        projection
+            .protected_hidden_lines
+            .push(line..line + consumed);
+        return Some((line + consumed, false));
     }
-    if let Some((_, _, consumed)) = parse_footnote_definition(&lines[line..]) {
-        for (offset_in_def, &current_text) in lines[line..line + consumed].iter().enumerate() {
+    if let Some((raw_label, _, consumed)) = parse_footnote_definition(&lines[line..]) {
+        let normalized = normalize_label(&raw_label);
+        let display_label = match links.footnotes.get(&normalized) {
+            Some(FootnoteTarget::Index(number)) => format!("{number}."),
+            _ => format!("{raw_label}."),
+        };
+        let mut children = Vec::with_capacity(consumed);
+        let mut maps = Vec::with_capacity(consumed);
+        for offset_in_def in 0..consumed {
             let current_line = line + offset_in_def;
-            let body_offset = if offset_in_def == 0 {
-                footnote_definition_body_offset(current_text)
-            } else if current_text.trim().is_empty() {
-                None
+            let Some(line_range) = source.lines().get(current_line).cloned() else {
+                break;
+            };
+            let line_text = &source.text()[line_range.clone()];
+            let body_start = if offset_in_def == 0 {
+                footnote_definition_body_offset(line_text).unwrap_or(line_text.len())
             } else {
-                Some(current_text.len() - current_text.trim_start_matches([' ', '\t']).len())
+                line_text.len() - line_text.trim_start_matches([' ', '\t']).len()
             };
-            let Some(start) = body_offset else {
-                continue;
+            let mut map = SourceTextMap {
+                source: line_range,
+                substitutions: Vec::new(),
+                hidden: Vec::new(),
             };
-            let Some(body) = current_text.get(start..) else {
-                continue;
-            };
-            let mut entry = SourceLinePresentation {
-                line: current_line,
-                ..Default::default()
-            };
-            let mut inline = SourceInlinePresentation {
-                line: current_line,
-                spans: Vec::new(),
-            };
-            let mut styled = SourceMarkdownInline {
-                hidden: &mut entry.hidden,
-                spans: &mut inline.spans,
-                has_objects: false,
-            };
-            parse_markdown_inline_into(
-                body,
-                start,
-                &InlineStyle::default(),
+            let content = project_source_inline(
+                line_text,
+                body_start..line_text.len(),
                 config,
                 links,
-                &mut styled,
+                &mut map,
             );
-            if !entry.hidden.is_empty() {
-                projection.lines.push(entry);
-            }
-            if !inline.spans.is_empty() {
-                projection.inline_styles.push(inline);
-            }
+            maps.push(map);
+            children.push(BlockNode::new(
+                BlockId(0),
+                BlockKind::paragraph(content),
+                BlockStyle::default().with_spacing(None, Some(2.0)),
+            ));
         }
-        return Some(line + consumed);
+        if !children.is_empty() && children.len() == consumed {
+            let block = BlockNode::new(
+                BlockId(0),
+                footnote_body_kind_with_data(
+                    children,
+                    FootnoteBodyData {
+                        label: display_label,
+                        show_divider: !previous_was_footnote,
+                    },
+                ),
+                BlockStyle::default(),
+            );
+            projection.blocks.push(SourceBlockPresentation {
+                lines: line..line + consumed,
+                block,
+                interaction: SourceBlockInteraction::Interactive,
+                mapping: SourceBlockMapping::TextLeaves(maps),
+            });
+        }
+        return Some((line + consumed, true));
     }
     None
 }

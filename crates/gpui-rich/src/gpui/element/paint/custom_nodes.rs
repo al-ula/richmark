@@ -137,7 +137,8 @@ pub(in super::super) fn collect_pending_custom_nodes(
                 out_images,
             );
         }
-        BlockLayoutKind::Blockquote { children, .. } => {
+        BlockLayoutKind::Blockquote { children, .. }
+        | BlockLayoutKind::FootnoteBody { children, .. } => {
             for child in children {
                 collect_pending_custom_nodes(
                     &child.layout,

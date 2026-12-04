@@ -302,7 +302,7 @@ pub(super) fn parse_link_reference_definition(
 /// Parses a GFM footnote definition starting at `lines[0]`:
 /// `[^label]: body` with optional indented continuation lines.
 /// Returns `(normalized_label, body_lines, lines_consumed)`.
-pub(super) fn parse_footnote_definition(lines: &[&str]) -> Option<(String, Vec<String>, usize)> {
+pub(crate) fn parse_footnote_definition(lines: &[&str]) -> Option<(String, Vec<String>, usize)> {
     let first = lines.first()?;
     let trimmed_start = trim_up_to_three_spaces(first)?;
     let after_open = trimmed_start.strip_prefix("[^")?;

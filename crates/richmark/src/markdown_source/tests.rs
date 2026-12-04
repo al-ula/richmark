@@ -263,3 +263,32 @@ fn soft_break_policy_and_separator_hiding_between_paragraphs() {
     let projected = visible_soft.project_rich(&typed, None);
     assert_eq!(projected.hidden_lines, vec![1..2, 3..4]);
 }
+
+#[test]
+fn link_reference_definitions_are_protected_hidden_while_footnotes_stay_visible() {
+    use gpui_rich::model::anchors::{FOOTNOTE_BODY_KIND, FootnoteBodyData};
+    use gpui_rich::model::block::BlockKind;
+
+    let mut presentation = MarkdownSourcePresentation::default();
+    let buffer = SourceBuffer::new(
+        "See [docs][d] and note[^1].\n\n[d]: https://example.com\n  \"Docs\"\n[^1]: Footnote *body*."
+            .into(),
+    );
+    let projected = presentation.project_rich(&buffer, None);
+    assert_eq!(projected.hidden_lines, vec![1..2]);
+    assert_eq!(projected.protected_hidden_lines, vec![2..4]);
+    let footnote_block = projected
+        .blocks
+        .iter()
+        .find(|entry| entry.lines == (4..5))
+        .expect("footnote definition projected as FOOTNOTE_BODY_KIND");
+    let BlockKind::Container { kind, data, .. } = footnote_block.block.kind() else {
+        panic!("expected footnote body container");
+    };
+    assert_eq!(kind.as_ref(), FOOTNOTE_BODY_KIND);
+    let meta = data
+        .as_typed::<FootnoteBodyData>()
+        .expect("footnote metadata");
+    assert_eq!(meta.label, "1.");
+    assert!(meta.show_divider);
+}

@@ -33,7 +33,23 @@ impl RichDocumentView {
                         (_, false) => next_grapheme_boundary(text, current.focus),
                     }),
             ),
-            MoveUnit::DocumentBoundary => Some(if backward { 0 } else { text.len() }),
+            MoveUnit::DocumentBoundary => self
+                .source
+                .as_ref()
+                .and_then(|source| {
+                    let line_count = buffer.lines().len();
+                    let target_line = if backward {
+                        source.next_visible_line(0, false)
+                    } else {
+                        line_count
+                            .checked_sub(1)
+                            .and_then(|last| source.next_visible_line(last, true))
+                    };
+                    target_line
+                        .and_then(|line| buffer.lines().get(line))
+                        .map(|range| if backward { range.start } else { range.end })
+                })
+                .or(Some(if backward { 0 } else { text.len() })),
             MoveUnit::Paragraph => buffer.line_position(current.focus).and_then(|(line, _)| {
                 let source = self.source.as_ref()?;
                 if let Some(preview) = source
@@ -64,9 +80,7 @@ impl RichDocumentView {
                 } else {
                     current.map_or(line + 1, |preview| preview.lines.end)
                 };
-                let adjacent = source.omitted_lines(adjacent).map_or(adjacent, |range| {
-                    if backward { range.start - 1 } else { range.end }
-                });
+                let adjacent = source.next_visible_line(adjacent, backward)?;
                 if backward
                     && let Some(preview) = paragraph(adjacent)
                     && let SourceBlockMapping::TextLeaves(maps) = &preview.mapping
@@ -106,15 +120,8 @@ impl RichDocumentView {
                     } else {
                         Some(line + 1)
                     };
-                    let adjacent = adjacent.map(|line| {
-                        self.source
-                            .as_ref()
-                            .and_then(|source| source.omitted_lines(line))
-                            .map_or(
-                                line,
-                                |range| if backward { range.start - 1 } else { range.end },
-                            )
-                    });
+                    let adjacent = adjacent
+                        .and_then(|line| self.source.as_ref()?.next_visible_line(line, backward));
                     let cached = self.source_doc_pos(current.focus).and_then(|pos| {
                         self.flow.cached_vertical_move(
                             &pos,
@@ -156,8 +163,7 @@ impl RichDocumentView {
             let offset = self
                 .source
                 .as_ref()?
-                .skip_omitted_lines(offset, backward)
-                .unwrap_or(offset);
+                .resolve_visible_offset(offset, backward)?;
             self.source_doc_pos(offset)
         }) else {
             return CommandOutcome::NoOp;

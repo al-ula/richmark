@@ -40,6 +40,7 @@ pub(in super::super) fn paint_block_inline_backgrounds(
             );
         }
         BlockLayoutKind::Blockquote { children, .. }
+        | BlockLayoutKind::FootnoteBody { children, .. }
         | BlockLayoutKind::CustomContainer { children, .. } => {
             for child in children {
                 paint_block_inline_backgrounds(
@@ -257,6 +258,7 @@ pub(in super::super) fn paint_block_foreground(
             );
         }
         BlockLayoutKind::Blockquote { children, .. }
+        | BlockLayoutKind::FootnoteBody { children, .. }
         | BlockLayoutKind::CustomContainer { children, .. } => {
             for child in children {
                 paint_block_foreground(

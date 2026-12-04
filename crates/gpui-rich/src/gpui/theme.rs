@@ -244,6 +244,7 @@ impl RichTheme {
         resolved.blocks.table_cell_background = colors.surface;
         resolved.blocks.table_border = colors.border;
         resolved.blocks.rule_color = colors.border;
+        resolved.blocks.footnote_label = colors.ring;
         resolved.blocks.image_placeholder_background = colors.muted;
         resolved.blocks.image_placeholder_border = colors.border;
         resolved.blocks.image_radius = f32::from(radius.sm);

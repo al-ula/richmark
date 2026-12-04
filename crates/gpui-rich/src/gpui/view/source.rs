@@ -96,6 +96,8 @@ pub(super) struct SourceView {
     presentation: Vec<SourceLinePresentation>,
     inline_styles: Vec<SourceInlinePresentation>,
     hidden_lines: Vec<Range<usize>>,
+    protected_hidden_lines: Vec<Range<usize>>,
+    active_protected_hidden_lines: Vec<Range<usize>>,
     previews: Vec<SourcePreview>,
     preview_selection: Option<(BlockId, BlockId)>,
     previews_dirty: bool,
@@ -112,6 +114,7 @@ impl SourceView {
             mut inline_styles,
             mut blocks,
             mut hidden_lines,
+            mut protected_hidden_lines,
         } = self
             .provider
             .as_mut()
@@ -235,26 +238,44 @@ impl SourceView {
             true
         });
         self.hidden_lines = hidden_lines;
-    }
-
-    fn omitted_lines(&self, line: usize) -> Option<&Range<usize>> {
-        if self.reveal_all {
-            return None;
+        protected_hidden_lines.sort_unstable_by_key(|range| range.start);
+        let mut protected_end = 0;
+        let line_count = self.buffer.lines().len();
+        protected_hidden_lines.retain(|range| {
+            if range.is_empty()
+                || range.start < protected_end
+                || range.end > line_count
+                || self
+                    .previews
+                    .get(
+                        self.previews
+                            .partition_point(|preview| preview.lines.end <= range.start),
+                    )
+                    .is_some_and(|preview| preview.lines.start < range.end)
+                || self
+                    .hidden_lines
+                    .get(
+                        self.hidden_lines
+                            .partition_point(|hidden| hidden.end <= range.start),
+                    )
+                    .is_some_and(|hidden| hidden.start < range.end)
+            {
+                return false;
+            }
+            protected_end = range.end;
+            true
+        });
+        let hidden_total: usize = self
+            .hidden_lines
+            .iter()
+            .chain(&protected_hidden_lines)
+            .map(Range::len)
+            .sum();
+        if hidden_total >= line_count {
+            protected_hidden_lines.clear();
         }
-        let index = self.hidden_lines.partition_point(|range| range.end <= line);
-        self.hidden_lines
-            .get(index)
-            .filter(|range| range.contains(&line))
-    }
-
-    fn skip_omitted_lines(&self, offset: usize, backward: bool) -> Option<usize> {
-        let (line, _) = self.buffer.line_position(offset)?;
-        let range = self.omitted_lines(line)?;
-        if backward {
-            Some(self.buffer.lines().get(range.start.checked_sub(1)?)?.end)
-        } else {
-            Some(self.buffer.lines().get(range.end)?.start)
-        }
+        self.protected_hidden_lines = protected_hidden_lines;
+        self.active_protected_hidden_lines.clear();
     }
 
     fn preview_at_line(&self, line: usize) -> Option<&SourcePreview> {
@@ -394,6 +415,8 @@ impl RichDocumentView {
             revealed_by_focus: None,
             inline_styles: Vec::new(),
             hidden_lines: Vec::new(),
+            protected_hidden_lines: Vec::new(),
+            active_protected_hidden_lines: Vec::new(),
             previews: Vec::new(),
             preview_selection: None,
             previews_dirty: false,

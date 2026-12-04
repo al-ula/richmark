@@ -6,6 +6,7 @@ pub mod document_tab;
 #[cfg(not(target_family = "wasm"))]
 pub mod file_watcher;
 mod flowchart;
+pub mod footnote_picker;
 pub mod markdown_codec;
 pub mod markdown_input;
 pub mod markdown_source;

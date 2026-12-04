@@ -1,5 +1,121 @@
 use super::*;
 
+impl SourceView {
+    fn find_range(ranges: &[Range<usize>], line: usize) -> Option<&Range<usize>> {
+        let index = ranges.partition_point(|range| range.end <= line);
+        ranges.get(index).filter(|range| range.contains(&line))
+    }
+
+    pub(super) fn omitted_line_range(&self, line: usize) -> Option<&Range<usize>> {
+        if self.reveal_all {
+            return None;
+        }
+        Self::find_range(&self.hidden_lines, line)
+            .or_else(|| Self::find_range(&self.active_protected_hidden_lines, line))
+    }
+
+    pub(super) fn is_active_protected_line(&self, line: usize) -> bool {
+        !self.reveal_all && Self::find_range(&self.active_protected_hidden_lines, line).is_some()
+    }
+
+    pub(super) fn next_visible_line(&self, mut line: usize, backward: bool) -> Option<usize> {
+        let line_count = self.buffer.lines().len();
+        while line < line_count {
+            let Some(range) = self.omitted_line_range(line) else {
+                return Some(line);
+            };
+            if backward {
+                line = range.start.checked_sub(1)?;
+            } else {
+                line = range.end;
+            }
+        }
+        None
+    }
+
+    pub(super) fn resolve_visible_offset(&self, offset: usize, backward: bool) -> Option<usize> {
+        let (line, _) = self.buffer.line_position(offset)?;
+        if self.omitted_line_range(line).is_none() {
+            return Some(offset);
+        }
+        let target = self.next_visible_line(line, backward)?;
+        let range = self.buffer.lines().get(target)?;
+        Some(if backward { range.end } else { range.start })
+    }
+
+    pub(super) fn skip_separator_lines(&self, offset: usize) -> usize {
+        if self.reveal_all {
+            return offset;
+        }
+        let Some((mut line, _)) = self.buffer.line_position(offset) else {
+            return offset;
+        };
+        if Self::find_range(&self.hidden_lines, line).is_none() {
+            return offset;
+        }
+        let line_count = self.buffer.lines().len();
+        while line < line_count {
+            let Some(range) = Self::find_range(&self.hidden_lines, line) else {
+                return self
+                    .buffer
+                    .lines()
+                    .get(line)
+                    .map_or(offset, |range| range.start);
+            };
+            line = range.end;
+        }
+        offset
+    }
+
+    pub(super) fn resolve_delete_boundary(&self, boundary: usize, backward: bool) -> Option<usize> {
+        if self.reveal_all {
+            return Some(boundary);
+        }
+        let (mut line, _) = self.buffer.line_position(boundary)?;
+        if self.is_active_protected_line(line) {
+            return None;
+        }
+        if Self::find_range(&self.hidden_lines, line).is_none() {
+            return Some(boundary);
+        }
+        let line_count = self.buffer.lines().len();
+        while line < line_count {
+            if self.is_active_protected_line(line) {
+                return None;
+            }
+            let Some(range) = Self::find_range(&self.hidden_lines, line) else {
+                let target = self.buffer.lines().get(line)?;
+                return Some(if backward { target.end } else { target.start });
+            };
+            if backward {
+                line = range.start.checked_sub(1)?;
+            } else {
+                line = range.end;
+            }
+        }
+        None
+    }
+
+    pub(super) fn range_intersects_active_protected(&self, range: Range<usize>) -> bool {
+        if self.reveal_all || self.active_protected_hidden_lines.is_empty() || range.is_empty() {
+            return false;
+        }
+        let Some((start_line, _)) = self.buffer.line_position(range.start) else {
+            return false;
+        };
+        let end_probe = range.end.saturating_sub(1).max(range.start);
+        let Some((end_line, _)) = self.buffer.line_position(end_probe) else {
+            return false;
+        };
+        let index = self
+            .active_protected_hidden_lines
+            .partition_point(|hidden| hidden.end <= start_line);
+        self.active_protected_hidden_lines
+            .get(index)
+            .is_some_and(|hidden| hidden.start <= end_line)
+    }
+}
+
 impl RichDocumentView {
     /// Switches between projected and raw presentation without creating an undo entry.
     pub fn reveal_source(&mut self, reveal: bool, cx: &mut Context<Self>) {
@@ -176,7 +292,7 @@ impl RichDocumentView {
         if !buffer.text().is_char_boundary(offset) {
             return None;
         }
-        let offset = source.skip_omitted_lines(offset, false).unwrap_or(offset);
+        let offset = source.skip_separator_lines(offset);
         let (index, local) = buffer.line_position(offset)?;
         if let Some(preview) = source
             .preview_at_line(index)

@@ -247,6 +247,52 @@ pub(super) fn paint_block_chrome(
                 );
             }
         }
+        BlockLayoutKind::FootnoteBody {
+            label,
+            show_divider,
+            divider_y,
+            children,
+        } => {
+            if *show_divider {
+                let thickness = theme.blocks.rule_thickness.max(1.0);
+                let rule_width = pt_to_px(84.0, zoom).min(layout.width);
+                let line_origin = to_window(block_x, block_y + *divider_y);
+                window.paint_quad(fill(
+                    Bounds::new(line_origin, size(px(rule_width), px(thickness))),
+                    theme.blocks.rule_color,
+                ));
+            }
+            if !label.is_empty() {
+                let first_y = children.first().map_or(0.0, |child| child.y);
+                let origin = to_window(block_x, block_y + first_y + pt_to_px(1.5, zoom));
+                paint_small_label(
+                    label,
+                    origin,
+                    pt_to_px(9.5, zoom),
+                    theme.blocks.footnote_label,
+                    &theme.ui.font_family,
+                    window,
+                    cx,
+                );
+            }
+            let nested_controls = controls.nested();
+            for child in children {
+                paint_block_chrome(
+                    &child.layout,
+                    block_x + child.x,
+                    block_y + child.y,
+                    zoom,
+                    &nested_controls,
+                    viewport_bounds,
+                    chrome_custom_nodes,
+                    table_paint_cells,
+                    theme,
+                    to_window,
+                    window,
+                    cx,
+                );
+            }
+        }
         BlockLayoutKind::CodeBlock {
             language,
             frame_rect,

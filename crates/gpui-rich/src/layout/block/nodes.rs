@@ -359,6 +359,85 @@ pub fn layout_block<S: TextShaper>(
                         children: placed,
                     },
                 }
+            } else if kind.as_ref() == crate::model::anchors::FOOTNOTE_BODY_KIND {
+                let typed = data.as_typed::<crate::model::anchors::FootnoteBodyData>();
+                let cached_meta = cache.footnote_body_meta.get(&block.id);
+                let label = typed
+                    .as_ref()
+                    .filter(|meta| !meta.label.is_empty())
+                    .map(|meta| SharedStr::from(meta.label.as_str()))
+                    .or_else(|| cached_meta.map(|(label, _)| label.clone()))
+                    .unwrap_or_default();
+                let show_divider = typed
+                    .as_ref()
+                    .map(|meta| meta.show_divider)
+                    .or_else(|| cached_meta.map(|(_, show)| *show))
+                    .unwrap_or(false);
+                let top_pad = if show_divider {
+                    pt_to_px(10.0, zoom)
+                } else {
+                    0.0
+                };
+                let divider_y = pt_to_px(2.0, zoom);
+                let gutter_px = pt_to_px(22.0, zoom);
+                let child_max_w = (max_width - gutter_px).max(40.0);
+                let mut footnote_config = config.clone();
+                footnote_config.default_style.font_size_pt =
+                    (footnote_config.default_style.font_size_pt * 0.88).max(8.5);
+                footnote_config.default_style.color = crate::model::style::RgbaColor::MUTED;
+                let mut footnote_sheet = sheet.clone();
+                if let Some(normal) = footnote_sheet
+                    .styles
+                    .get_mut(&crate::model::style::StyleId::NORMAL)
+                {
+                    if let Some(size) = normal.text.font_size_pt {
+                        normal.text.font_size_pt = Some((size * 0.88).max(8.5));
+                    }
+                    normal
+                        .text
+                        .color
+                        .get_or_insert(crate::model::style::RgbaColor::MUTED);
+                }
+                let mut placed = Vec::with_capacity(children.len());
+                let (mut y, mut prev_after) = (top_pad, 0.0f32);
+                for (i, child) in children.iter().enumerate() {
+                    let child_layout = cache.get_or_layout(
+                        child,
+                        None,
+                        &footnote_sheet,
+                        &footnote_config,
+                        child_max_w,
+                        zoom,
+                        shaper,
+                    );
+                    if i > 0 {
+                        y += prev_after.max(child_layout.space_before_px);
+                    }
+                    let ch = child_layout.height;
+                    prev_after = child_layout.space_after_px;
+                    placed.push(PlacedChildBlock {
+                        x: gutter_px,
+                        y,
+                        layout: child_layout,
+                    });
+                    y += ch;
+                }
+                let total_h = y.max(top_pad + pt_to_px(14.0, zoom));
+                let space_before_px = pt_to_px(if show_divider { 12.0 } else { 2.0 }, zoom);
+                BlockLayout {
+                    id: block.id,
+                    version: block.version,
+                    width: max_width,
+                    height: total_h,
+                    space_before_px,
+                    space_after_px: pt_to_px(3.0, zoom),
+                    kind: BlockLayoutKind::FootnoteBody {
+                        label,
+                        show_divider,
+                        divider_y,
+                        children: placed,
+                    },
+                }
             } else {
                 let raw_chrome = shaper.measure_custom_chrome(
                     BlockShapeKind::Container,

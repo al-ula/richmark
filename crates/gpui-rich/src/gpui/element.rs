@@ -139,7 +139,8 @@ fn block_paint_fits_cell(
         | BlockLayoutKind::Heading { paragraph, .. }
         | BlockLayoutKind::ListItem { paragraph, .. }
         | BlockLayoutKind::CodeBlock { paragraph, .. } => paragraph,
-        BlockLayoutKind::Blockquote { children, .. } => {
+        BlockLayoutKind::Blockquote { children, .. }
+        | BlockLayoutKind::FootnoteBody { children, .. } => {
             return children
                 .iter()
                 .all(|child| block_paint_fits_cell(&child.layout, top + child.y, cell_height));

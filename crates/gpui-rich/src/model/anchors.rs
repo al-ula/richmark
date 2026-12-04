@@ -79,6 +79,18 @@ pub fn footnote_reference(id: AnchorId) -> crate::model::inline::InlineObject {
     )
 }
 
+/// Optional presentation metadata carried on a [`FOOTNOTE_BODY_KIND`] container block.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FootnoteBodyData {
+    /// Display label painted in the hanging gutter (for example `"1."`).
+    /// When empty, layout falls back to the resolved anchor number.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// Whether to paint the short top divider rule above this footnote body.
+    #[serde(default)]
+    pub show_divider: bool,
+}
+
 /// Constructs a footnote body container [`crate::model::block::BlockKind`] wrapping `children`.
 pub fn footnote_body_kind(
     children: Vec<crate::model::block::BlockNode>,
@@ -86,6 +98,18 @@ pub fn footnote_body_kind(
     crate::model::block::BlockKind::raw_container(
         FOOTNOTE_BODY_KIND,
         crate::model::payload::CustomPayload::empty(),
+        children,
+    )
+}
+
+/// Constructs a footnote body container with explicit gutter label and divider metadata.
+pub fn footnote_body_kind_with_data(
+    children: Vec<crate::model::block::BlockNode>,
+    data: FootnoteBodyData,
+) -> crate::model::block::BlockKind {
+    crate::model::block::BlockKind::raw_container(
+        FOOTNOTE_BODY_KIND,
+        crate::model::payload::CustomPayload::typed(data),
         children,
     )
 }

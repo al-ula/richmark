@@ -416,15 +416,28 @@ pub(crate) fn project_markdown_source(
     let mut projection = SourceRichPresentation::default();
     let mut document = Document::new();
     let mut active_list: Option<(u8, ListId)> = None;
+    let mut previous_was_footnote = false;
     let mut line = 0;
     while let Some(&text) = lines.get(line) {
         let trimmed = text.trim();
-        if let Some(next_line) =
-            project_source_definition_lines(&lines, line, config, &links, &mut projection)
-        {
+        if let Some((next_line, is_footnote)) = project_source_definition_lines(
+            source,
+            &lines,
+            line,
+            config,
+            &links,
+            previous_was_footnote,
+            &mut projection,
+        ) {
             active_list = None;
+            if is_footnote {
+                previous_was_footnote = true;
+            }
             line = next_line;
             continue;
+        }
+        if !trimmed.is_empty() {
+            previous_was_footnote = false;
         }
         if active_list.is_none()
             && let Some(indented_code) =

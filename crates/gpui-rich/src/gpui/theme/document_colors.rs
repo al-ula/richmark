@@ -239,6 +239,8 @@ pub struct BlockTheme {
     pub rule_color: Hsla,
     /// Horizontal rule stroke thickness in pixels.
     pub rule_thickness: f32,
+    /// Hanging gutter label color for footnote body blocks.
+    pub footnote_label: Hsla,
     /// Inline image placeholder background fill.
     pub image_placeholder_background: Hsla,
     /// Inline image placeholder border color.
@@ -275,6 +277,7 @@ impl BlockTheme {
             table_border: rgba_to_hsla(TableBorderStyle::default().color),
             rule_color: rgba_to_hsla(RgbaColor::rgb(0xd8, 0xde, 0xe4)),
             rule_thickness: 1.0,
+            footnote_label: rgba_to_hsla(RgbaColor::LINK),
             image_placeholder_background: rgba_to_hsla(RgbaColor::rgb(0xee, 0xf2, 0xf6)),
             image_placeholder_border: rgba_to_hsla(RgbaColor::rgb(0xbd, 0xc8, 0xd4)),
             image_radius: 4.0,
@@ -302,6 +305,7 @@ impl BlockTheme {
             table_border: rgba_to_hsla(RgbaColor::rgb(0x30, 0x36, 0x3d)),
             rule_color: rgba_to_hsla(RgbaColor::rgb(0x30, 0x36, 0x3d)),
             rule_thickness: 1.0,
+            footnote_label: rgba_to_hsla(RgbaColor::rgb(0x58, 0xa6, 0xff)),
             image_placeholder_background: rgba_to_hsla(RgbaColor::rgb(0x1f, 0x26, 0x30)),
             image_placeholder_border: rgba_to_hsla(RgbaColor::rgb(0x3b, 0x43, 0x4b)),
             image_radius: 4.0,

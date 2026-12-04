@@ -26,7 +26,7 @@ fn build_source_document(source: &str, single_line: bool, mono_font_family: &str
     let mut document = Document::new();
     document.config.horizontal_layout = HorizontalLayout::Fill;
     document.config.fill_margins_pt = if single_line {
-        Edges::new(4.0, 8.0, 4.0, 8.0)
+        Edges::new(6.0, 8.0, 6.0, 8.0)
     } else {
         Edges::new(6.0, 10.0, 8.0, 10.0)
     };

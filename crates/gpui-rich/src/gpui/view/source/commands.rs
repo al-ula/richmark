@@ -258,10 +258,12 @@ impl RichDocumentView {
                         (_, true) => previous_grapheme_boundary(text, offset),
                         (_, false) => next_grapheme_boundary(text, offset),
                     };
-                    if let Some(source) = &self.source
-                        && let Some(offset) = source.skip_omitted_lines(boundary, backward)
-                    {
-                        boundary = offset;
+                    if let Some(source) = &self.source {
+                        let Some(resolved) = source.resolve_delete_boundary(boundary, backward)
+                        else {
+                            return Some(CommandOutcome::NoOp);
+                        };
+                        boundary = resolved;
                     }
                     if let Some((_, _, _, cell_bounds)) = &in_table_cell {
                         boundary = boundary.clamp(cell_bounds.start, cell_bounds.end);
@@ -269,6 +271,11 @@ impl RichDocumentView {
                         boundary = boundary.clamp(code_bounds.start, code_bounds.end);
                     }
                     range = boundary.min(offset)..boundary.max(offset);
+                    if self.source.as_ref().is_some_and(|source| {
+                        source.range_intersects_active_protected(range.clone())
+                    }) {
+                        return Some(CommandOutcome::NoOp);
+                    }
                 }
                 self.source_replace(revision, range, String::new(), cx)
             }

@@ -5,6 +5,7 @@
 //! built-in extension commands (`/mermaid`, `/math`, `/emoji`).
 
 use crate::flowchart;
+use crate::footnote_picker::OpenFootnotePicker;
 use crate::table_picker::OpenTablePicker;
 use crate::table_size_picker::{TableSizePickerConfig, TableSizeSpec, parse_table_dimensions};
 use gpui_kit::Context;
@@ -146,6 +147,7 @@ fn core_slash_commands() -> Vec<SlashCommandSpec> {
         code_command(),
         horizontal_rule_command(),
         table_command(),
+        footnote_command(),
         flowchart_command(),
     ]
 }
@@ -477,6 +479,29 @@ fn table_command() -> SlashCommandSpec {
         }
         Vec::new()
     }))
+}
+
+fn footnote_command() -> SlashCommandSpec {
+    SlashCommandSpec::with_handler(
+        "footnote",
+        "Footnote",
+        "Insert a footnote reference or create a new footnote",
+        Rc::new(|invocation| {
+            let command = match invocation.args.first().map(String::as_str) {
+                Some(id) if !id.trim().is_empty() => OpenFootnotePicker::direct(id.trim()),
+                _ => OpenFootnotePicker::default(),
+            };
+            Some(CompletionAccept::command(RichCommand::extension(command)))
+        }),
+    )
+    .with_aliases(["fn", "note"])
+    .with_keywords(["footnote", "note", "reference", "citation", "footer"])
+    .with_badge("[^]")
+    .with_category("Insert")
+    .with_placement(SlashPlacement::Inline)
+    .with_args(vec![SlashArgSpec::optional_token("id").with_description(
+        "Optional footnote identifier (for example 1 or arch)",
+    )])
 }
 
 fn parse_table_invocation_args(args: &[String]) -> Option<(usize, usize, bool)> {

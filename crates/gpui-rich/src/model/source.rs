@@ -31,6 +31,10 @@ pub struct SourceRichPresentation {
     /// Ordered, non-overlapping ranges of interior physical lines omitted in formatted mode.
     /// These must not intersect projected blocks. Adjacent blocks supply their own spacing.
     pub hidden_lines: Vec<Range<usize>>,
+    /// Ordered, non-overlapping ranges of non-rendering metadata lines omitted in formatted mode.
+    /// These may appear at BOF or EOF, stay visible while intersected by the selection, and are
+    /// protected from accidental deletion across adjacent block boundaries.
+    pub protected_hidden_lines: Vec<Range<usize>>,
 }
 
 /// Inline [`StyleSpan`] overrides projected onto a single physical source line.

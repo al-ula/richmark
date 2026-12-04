@@ -74,6 +74,12 @@ pub enum BlockLayoutKind<B: GlyphBackend> {
         bar_rect: Rect,
         children: Vec<PlacedChildBlock<B>>,
     },
+    FootnoteBody {
+        label: SharedStr,
+        show_divider: bool,
+        divider_y: f32,
+        children: Vec<PlacedChildBlock<B>>,
+    },
     CodeBlock {
         language: Option<String>,
         frame_rect: Rect,
@@ -141,6 +147,7 @@ impl<B: GlyphBackend> BlockLayout<B> {
             | BlockLayoutKind::CodeBlock { paragraph: p, .. }
             | BlockLayoutKind::CustomText { paragraph: p, .. } => Some(p),
             BlockLayoutKind::Blockquote { .. }
+            | BlockLayoutKind::FootnoteBody { .. }
             | BlockLayoutKind::CustomContainer { .. }
             | BlockLayoutKind::Table(_)
             | BlockLayoutKind::CustomGrid { .. }
@@ -152,6 +159,7 @@ impl<B: GlyphBackend> BlockLayout<B> {
     pub fn children(&self) -> Option<&[PlacedChildBlock<B>]> {
         match &self.kind {
             BlockLayoutKind::Blockquote { children, .. }
+            | BlockLayoutKind::FootnoteBody { children, .. }
             | BlockLayoutKind::CustomContainer { children, .. } => Some(children),
             _ => None,
         }
@@ -248,6 +256,7 @@ pub struct LayoutCache<B: GlyphBackend> {
     source_hidden_ranges: HashMap<BlockId, Vec<Range<usize>>>,
     ordered_markers: HashMap<BlockId, Arc<str>>,
     footnote_numbers: Arc<HashMap<crate::model::anchors::AnchorId, u32>>,
+    footnote_body_meta: HashMap<BlockId, (SharedStr, bool)>,
     chrome_metrics: BlockChromeMetrics,
 }
 
@@ -259,6 +268,7 @@ impl<B: GlyphBackend> Default for LayoutCache<B> {
             source_hidden_ranges: HashMap::new(),
             ordered_markers: HashMap::new(),
             footnote_numbers: Arc::default(),
+            footnote_body_meta: HashMap::new(),
             chrome_metrics: BlockChromeMetrics::default(),
         }
     }
@@ -299,6 +309,7 @@ impl<B: GlyphBackend> LayoutCache<B> {
         self.latest_by_id.clear();
         self.ordered_markers.clear();
         self.footnote_numbers = Arc::default();
+        self.footnote_body_meta.clear();
     }
 
     #[cfg(feature = "gpui")]
@@ -331,14 +342,45 @@ impl<B: GlyphBackend> LayoutCache<B> {
             HashMap::new()
         };
         let changed_notes = (next_notes != *self.footnote_numbers).then_some(&next_notes);
+        let mut next_body_meta: HashMap<BlockId, (SharedStr, bool)> = HashMap::new();
+        let mut previous_was_footnote = false;
+        let mut fallback_index = 1u32;
+        for block in &document.blocks {
+            if crate::model::anchors::is_footnote_body(block) {
+                let number = document
+                    .anchors
+                    .footnotes()
+                    .find(|entry| entry.block_id == block.id)
+                    .and_then(|entry| next_notes.get(&entry.id).copied())
+                    .unwrap_or_else(|| {
+                        let current = fallback_index;
+                        fallback_index += 1;
+                        current
+                    });
+                next_body_meta.insert(
+                    block.id,
+                    (
+                        SharedStr::from(format!("{number}.")),
+                        !previous_was_footnote,
+                    ),
+                );
+                previous_was_footnote = true;
+            } else {
+                previous_was_footnote = false;
+            }
+        }
         fn invalidate_changed<B: GlyphBackend>(
             cache: &mut LayoutCache<B>,
             next: &HashMap<BlockId, String>,
             changed_notes: Option<&HashMap<crate::model::anchors::AnchorId, u32>>,
+            next_body_meta: &HashMap<BlockId, (SharedStr, bool)>,
             block: &BlockNode,
         ) -> bool {
             let mut changed = cache.ordered_markers.get(&block.id).map(AsRef::as_ref)
                 != next.get(&block.id).map(String::as_str);
+            if cache.footnote_body_meta.get(&block.id) != next_body_meta.get(&block.id) {
+                changed = true;
+            }
             if let Some(numbers) = changed_notes
                 && let Some(inline) = block.kind.inline_content()
             {
@@ -350,7 +392,8 @@ impl<B: GlyphBackend> LayoutCache<B> {
             match &block.kind {
                 BlockKind::Container { children, .. } => {
                     for child in children {
-                        changed |= invalidate_changed(cache, next, changed_notes, child);
+                        changed |=
+                            invalidate_changed(cache, next, changed_notes, next_body_meta, child);
                     }
                 }
                 BlockKind::Grid { table, .. } => {
@@ -360,7 +403,8 @@ impl<B: GlyphBackend> LayoutCache<B> {
                         .flat_map(|row| &row.cells)
                         .flat_map(|cell| &cell.blocks)
                     {
-                        changed |= invalidate_changed(cache, next, changed_notes, child);
+                        changed |=
+                            invalidate_changed(cache, next, changed_notes, next_body_meta, child);
                     }
                 }
                 _ => {}
@@ -371,11 +415,12 @@ impl<B: GlyphBackend> LayoutCache<B> {
             changed
         }
         for block in &document.blocks {
-            invalidate_changed(self, &next, changed_notes, block);
+            invalidate_changed(self, &next, changed_notes, &next_body_meta, block);
         }
         if changed_notes.is_some() {
             self.footnote_numbers = Arc::new(next_notes);
         }
+        self.footnote_body_meta = next_body_meta;
         self.ordered_markers = next
             .into_iter()
             .map(|(id, marker)| {

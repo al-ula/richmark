@@ -244,12 +244,29 @@ impl RichDocumentView {
             Some(anchor.min(focus)..anchor.max(focus) + 1)
         });
         source.previews_dirty = false;
+        let next_active_protected: Vec<Range<usize>> = if source.reveal_all {
+            Vec::new()
+        } else {
+            source
+                .protected_hidden_lines
+                .iter()
+                .filter(|range| {
+                    !selected_lines.as_ref().is_some_and(|selection| {
+                        selection.start < range.end && range.start < selection.end
+                    })
+                })
+                .cloned()
+                .collect()
+        };
+        let mut changed = source.active_protected_hidden_lines != next_active_protected;
+        source.active_protected_hidden_lines = next_active_protected;
         let mut covered = if source.reveal_all {
             Vec::new()
         } else {
-            source.hidden_lines.clone()
+            let mut hidden = source.hidden_lines.clone();
+            hidden.extend(source.active_protected_hidden_lines.iter().cloned());
+            hidden
         };
-        let mut changed = false;
         for preview in &mut source.previews {
             let project = !source.reveal_all
                 && match preview.interaction {

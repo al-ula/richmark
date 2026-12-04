@@ -159,6 +159,7 @@ impl InlineEquationPopoverEditor {
                 );
             });
         }
+        cx.notify();
     }
 
     pub(super) fn commit_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -197,16 +198,52 @@ impl InlineEquationPopoverEditor {
     }
 }
 
+fn estimate_inline_input_height(source: &str, inner_width_px: f32, zoom: f32) -> f32 {
+    let text_width_px = (inner_width_px - pt_to_px(16.0, zoom)).max(60.0);
+    let chars_per_line = (text_width_px / pt_to_px(6.4, zoom)).floor().max(12.0) as usize;
+    let mut lines = 1usize;
+    let mut column = 0usize;
+    for token in source.split_inclusive(char::is_whitespace) {
+        let token_length = token.chars().count();
+        if column > 0 && column + token_length > chars_per_line {
+            lines += 1;
+            column = 0;
+        }
+        if token_length > chars_per_line {
+            let extra_lines = (token_length - 1) / chars_per_line;
+            lines += extra_lines;
+            column = token_length - extra_lines * chars_per_line;
+        } else {
+            column += token_length;
+        }
+    }
+    let clamped_lines = lines.clamp(1, 6) as f32;
+    pt_to_px(12.0 + clamped_lines * 15.0, zoom) + 2.0
+}
+
 impl Render for InlineEquationPopoverEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = &self.theme;
-        let width_px = pt_to_px(256.0, self.zoom).clamp(240.0, 420.0);
-        let input_h = pt_to_px(26.0, self.zoom).max(26.0);
-        let cancel_hover_bg = theme.ui.control_hover_background;
-        let primary_hover_bg = theme.ui.primary_hover_background;
         let pad_xs = theme.ui.spacing_xs;
         let pad_sm = theme.ui.spacing_sm;
         let text_xs = theme.ui.text_xs;
+        let width_px = pt_to_px(256.0, self.zoom).clamp(240.0, 420.0);
+        let inner_width_px = (width_px - 2.0 * pad_sm - 2.0).max(120.0);
+        let min_input_height_px = pt_to_px(44.0, self.zoom).max(48.0);
+        let max_input_height_px = pt_to_px(140.0, self.zoom).max(140.0);
+        let estimated_height_px =
+            estimate_inline_input_height(&self.last_synced_source, inner_width_px, self.zoom);
+        let laid_out_height_px = self.editor_view.read(cx).flow.total_height();
+        let measured_height_px = if laid_out_height_px > 1.0 {
+            laid_out_height_px + 2.0
+        } else {
+            0.0
+        };
+        let input_h = estimated_height_px
+            .max(measured_height_px)
+            .clamp(min_input_height_px, max_input_height_px);
+        let cancel_hover_bg = theme.ui.control_hover_background;
+        let primary_hover_bg = theme.ui.primary_hover_background;
 
         let mut container = div()
             .id(("inline-equation-popover", self.object_id.0))
