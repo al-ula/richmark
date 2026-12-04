@@ -139,7 +139,6 @@ fn build_table_picker_overlay_spec(state: Rc<RefCell<TableSizePickerState>>) -> 
 
             TableSizePicker::new("richmark-table-picker", selection, palette)
                 .with_config(config)
-                .with_shortcut_hint("↑↓←→ · Tab hdr · Enter")
                 .on_change(move |next_selection, _window, application| {
                     if change_state.borrow_mut().set_selection(next_selection) {
                         change_view.update(application, |_, view_context| view_context.notify());

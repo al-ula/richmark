@@ -219,7 +219,7 @@ pub(super) fn build_diagram_body(
             .justify_center()
             .text_size(px(pt_to_px(9.5, zoom)))
             .text_color(theme.canvas.muted_text)
-            .child("Rendering Mermaid diagram...")
+            .child("Rendering…")
             .into_any_element(),
         DiagramVisual::Error(error) => {
             let snippet = source.lines().take(4).collect::<Vec<_>>().join("\n");
@@ -268,7 +268,7 @@ pub(super) fn build_diagram_body(
                                         });
                                     }
                                 })
-                                .child("Open Split Editor"),
+                                .child("Split"),
                             )
                         }),
                 )
@@ -280,6 +280,7 @@ pub(super) fn build_diagram_body(
                         .border_1()
                         .border_color(theme.ui.danger_border)
                         .bg(theme.ui.danger_background)
+                        .font_family(theme.ui.mono_font_family.clone())
                         .text_size(px(pt_to_px(8.5, zoom)))
                         .text_color(theme.ui.danger_foreground)
                         .child(snippet),

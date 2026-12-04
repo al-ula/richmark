@@ -1,12 +1,12 @@
-use super::{IMAGE_PICKER_OVERLAY_ID, commit_image, fallback_image_alt};
+use super::{IMAGE_PICKER_OVERLAY_ID, commit_image};
 use gpui_kit::base::Theme as BaseTheme;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render, Styled as _, Subscription,
-    Window, div, px,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
+    Styled as _, Subscription, Window, div, px,
 };
 use gpui_rich::gpui::{overlay::OverlayId, theme::RichTheme, view::RichDocumentView};
 
@@ -24,9 +24,8 @@ impl ImagePickerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let source_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("https://example.com/image.png or path")
-        });
+        let source_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Image URL or path"));
         let alt_input = cx.new(|cx| InputState::new(window, cx).placeholder("Alt text (optional)"));
 
         let source_focus = source_input.read(cx).focus_handle(cx);
@@ -104,22 +103,19 @@ impl Render for ImagePickerView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = RichTheme::from_gpui_theme(&BaseTheme::global(cx));
         let ui = &theme.ui;
-        let muted = ui.control_foreground.opacity(0.68);
         let source_value = self.source_input.read(cx).value();
-        let source_trimmed = source_value.trim();
-        let alt_value = self.alt_input.read(cx).value();
-        let alt_trimmed = alt_value.trim();
-        let can_submit = !source_trimmed.is_empty();
+        let can_submit = !source_value.trim().is_empty();
 
-        let mut body = div()
+        let body = div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .p(px(8.0))
+            .gap(px(ui.spacing_xs))
+            .p(px(ui.spacing_sm))
             .child(
                 div()
-                    .text_size(px(11.5))
-                    .text_color(muted)
+                    .text_size(px(ui.text_sm))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ui.control_foreground)
                     .child("Insert Image"),
             )
             .child(
@@ -133,50 +129,16 @@ impl Render for ImagePickerView {
                     .child(Input::new(&self.alt_input).small()),
             );
 
-        if can_submit {
-            let preview_alt = if alt_trimmed.is_empty() {
-                fallback_image_alt(source_trimmed)
-            } else {
-                alt_trimmed.to_owned()
-            };
-            body = body.child(
-                div()
-                    .px(px(6.0))
-                    .py(px(4.0))
-                    .rounded(px(ui.control_radius))
-                    .bg(ui.control_background)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(11.0))
-                    .font_family(ui.mono_font_family.clone())
-                    .text_color(muted)
-                    .child(format!("![{preview_alt}]({source_trimmed})")),
-            );
-        }
-
-        let footer = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .pt(px(2.0))
-            .child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(muted)
-                    .child("Tab switch · Enter insert"),
-            )
-            .child(
-                Button::new("richmark-image-insert")
-                    .primary()
-                    .xsmall()
-                    .disabled(!can_submit)
-                    .label("Insert")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.confirm(window, cx);
-                    })),
-            );
+        let footer = div().flex().items_center().justify_end().pt(px(2.0)).child(
+            Button::new("richmark-image-insert")
+                .primary()
+                .xsmall()
+                .disabled(!can_submit)
+                .label("Insert")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.confirm(window, cx);
+                })),
+        );
 
         div()
             .id("richmark-image-picker")

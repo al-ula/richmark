@@ -10,7 +10,7 @@ use crate::model::extensions::syntax::{SupportedSyntaxLanguagesQuery, SyntaxLang
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, ScrollDelta,
-    ScrollEvent, Styled, Subscription, WeakEntity, Window, div, px,
+    ScrollEvent, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, px,
 };
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -112,7 +112,7 @@ fn filter_language_options(languages: &[SyntaxLanguageInfo], query: &str) -> Vec
         options.push(PickerOption {
             value: None,
             label: "Plain text".to_owned(),
-            badge: "plain".to_owned(),
+            badge: String::new(),
             is_custom: false,
         });
         for language in languages {
@@ -141,7 +141,7 @@ fn filter_language_options(languages: &[SyntaxLanguageInfo], query: &str) -> Vec
             PickerOption {
                 value: None,
                 label: "Plain text".to_owned(),
-                badge: "plain".to_owned(),
+                badge: String::new(),
                 is_custom: false,
             },
         ));
@@ -462,7 +462,7 @@ impl Focusable for CodeBlockLanguagePickerView {
 }
 
 impl Render for CodeBlockLanguagePickerView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let options = self.filtered_options();
         if self.selected_index >= options.len() {
             self.selected_index = 0;
@@ -470,7 +470,10 @@ impl Render for CodeBlockLanguagePickerView {
         self.ensure_selected_visible(options.len());
         let theme = &self.theme;
 
-        let width_px = pt_to_px(210.0, self.zoom).clamp(200.0, 320.0);
+        let viewport_width = f32::from(window.viewport_size().width);
+        let max_width = (viewport_width - 16.0).clamp(1.0, 320.0);
+        let min_width = 200.0_f32.min(max_width);
+        let width_px = pt_to_px(210.0, self.zoom).clamp(min_width, max_width);
         let pad_xs = theme.ui.spacing_xs;
         let pad_sm = theme.ui.spacing_sm;
         let text_xs = theme.ui.text_xs;
@@ -518,6 +521,12 @@ impl Render for CodeBlockLanguagePickerView {
                 .text_color(row_fg)
                 .cursor_pointer()
                 .hover(move |style| style.bg(if is_selected { selected_bg } else { hover_bg }))
+                .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                    if *hovered && this.selected_index != index {
+                        this.selected_index = index;
+                        cx.notify();
+                    }
+                }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
@@ -528,12 +537,14 @@ impl Render for CodeBlockLanguagePickerView {
                 .child(
                     div()
                         .flex()
+                        .flex_1()
                         .items_center()
                         .gap(px(pad_xs))
                         .min_w_0()
                         .child(
                             div()
                                 .w(px(12.0))
+                                .flex_shrink_0()
                                 .text_size(px(text_xs))
                                 .text_color(if is_active {
                                     row_fg
@@ -544,6 +555,11 @@ impl Render for CodeBlockLanguagePickerView {
                         )
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
                                 .font_weight(if is_active {
                                     FontWeight::SEMIBOLD
                                 } else {
@@ -585,7 +601,7 @@ impl Render for CodeBlockLanguagePickerView {
                     .min_w_0()
                     .text_color(if query_is_empty { muted } else { control_fg })
                     .child(if query_is_empty {
-                        "Search languages...".to_owned()
+                        "Search languages…".to_owned()
                     } else {
                         format!("{}|", self.query)
                     }),

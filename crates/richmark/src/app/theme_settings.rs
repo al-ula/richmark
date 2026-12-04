@@ -342,17 +342,18 @@ pub(crate) fn open_settings_dialog(
             ThemeSelection::Light => 1,
             ThemeSelection::Dark => 2,
         };
-        let mode_description: SharedString = match selected_mode {
-            ThemeSelection::Auto => format!(
-                "Following system ({}).",
-                match snapshot.system_mode {
-                    ThemeMode::Light => "Light",
-                    ThemeMode::Dark => "Dark",
-                }
-            )
-            .into(),
-            ThemeSelection::Light => "Always use the light theme.".into(),
-            ThemeSelection::Dark => "Always use the dark theme.".into(),
+        let mode_description: Option<SharedString> = match selected_mode {
+            ThemeSelection::Auto => Some(
+                format!(
+                    "System: {}",
+                    match snapshot.system_mode {
+                        ThemeMode::Light => "Light",
+                        ThemeMode::Dark => "Dark",
+                    }
+                )
+                .into(),
+            ),
+            ThemeSelection::Light | ThemeSelection::Dark => None,
         };
 
         let light_options =
@@ -420,14 +421,14 @@ pub(crate) fn open_settings_dialog(
                     .child(Separator::horizontal())
                     .child(render_setting_row(
                         "Light theme",
-                        "Theme used when light mode is active.",
+                        None,
                         muted_foreground,
                         light_picker,
                     ))
                     .child(Separator::horizontal())
                     .child(render_setting_row(
                         "Dark theme",
-                        "Theme used when dark mode is active.",
+                        None,
                         muted_foreground,
                         dark_picker,
                     )),
@@ -549,34 +550,36 @@ fn render_theme_picker(
 
 fn render_setting_row(
     title: impl Into<SharedString>,
-    description: impl Into<SharedString>,
+    description: Option<SharedString>,
     muted_foreground: gpui_kit::Hsla,
     control: impl IntoElement,
 ) -> AnyElement {
+    let mut label_column = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            Label::new(title.into())
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM),
+        );
+    if let Some(description) = description {
+        label_column = label_column.child(
+            Label::new(description)
+                .text_xs()
+                .text_color(muted_foreground),
+        );
+    }
+
     div()
         .w_full()
         .flex()
         .items_center()
         .justify_between()
         .gap_4()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    Label::new(title.into())
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM),
-                )
-                .child(
-                    Label::new(description.into())
-                        .text_xs()
-                        .text_color(muted_foreground),
-                ),
-        )
+        .child(label_column)
         .child(div().flex_shrink_0().child(control))
         .into_any_element()
 }

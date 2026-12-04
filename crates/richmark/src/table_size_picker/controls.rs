@@ -2,6 +2,9 @@ use crate::table_size_picker::{
     TableSizeChangeCallback, TableSizeConfirmCallback, TableSizePickerConfig,
     TableSizePickerPalette, TableSizeSpec,
 };
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::{
     App, Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div,
@@ -146,14 +149,7 @@ impl TableSizePicker {
             grid = grid.child(row);
         }
 
-        let exceeds_grid = selection.rows > grid_rows || selection.columns > grid_columns;
-        let mut container = div().flex().flex_col().gap(palette.spacing.xs).child(grid);
-        if exceeds_grid {
-            container = container.child(div().text_color(palette.muted_text).child(format!(
-                "Custom size exceeds {grid_rows}×{grid_columns} preview grid"
-            )));
-        }
-        container
+        div().flex().flex_col().gap(palette.spacing.xs).child(grid)
     }
 
     fn render_stepper(
@@ -166,89 +162,32 @@ impl TableSizePicker {
         increment_spec: TableSizeSpec,
     ) -> impl IntoElement {
         let palette = &self.palette;
-        let hover_background = palette.control_hover_background;
         let can_decrement = value > 1;
         let can_increment = value < maximum;
 
         let decrement_id = SharedString::from(format!("{}-{}-dec", self.id_prefix, id_suffix));
         let increment_id = SharedString::from(format!("{}-{}-inc", self.id_prefix, id_suffix));
 
-        let mut decrement_button = div()
-            .id(decrement_id)
-            .size(palette.spacing.xl)
-            .rounded(palette.control_radius)
-            .border_1()
-            .border_color(palette.control_border)
-            .bg(palette.control_background)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(palette.label.size)
-            .line_height(palette.label.line_height)
-            .font_weight(palette.label.weight)
-            .text_color(if can_decrement {
-                palette.text
-            } else {
-                palette.muted_text
-            })
-            .child("-");
-        if can_decrement {
-            decrement_button = decrement_button
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover_background));
-            if let Some(on_change) = self.on_change.clone() {
-                decrement_button = decrement_button.on_mouse_down(
-                    MouseButton::Left,
-                    move |_, window, application| {
-                        application.stop_propagation();
-                        on_change(decrement_spec, window, application);
-                    },
-                );
-            }
-        } else {
-            decrement_button =
-                decrement_button.on_mouse_down(MouseButton::Left, |_, _, application| {
-                    application.stop_propagation();
-                });
+        let mut decrement_button = Button::new(decrement_id)
+            .outline()
+            .xsmall()
+            .label("-")
+            .disabled(!can_decrement);
+        if can_decrement && let Some(on_change) = self.on_change.clone() {
+            decrement_button = decrement_button.on_click(move |_, window, application| {
+                on_change(decrement_spec, window, application);
+            });
         }
 
-        let mut increment_button = div()
-            .id(increment_id)
-            .size(palette.spacing.xl)
-            .rounded(palette.control_radius)
-            .border_1()
-            .border_color(palette.control_border)
-            .bg(palette.control_background)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(palette.label.size)
-            .line_height(palette.label.line_height)
-            .font_weight(palette.label.weight)
-            .text_color(if can_increment {
-                palette.text
-            } else {
-                palette.muted_text
-            })
-            .child("+");
-        if can_increment {
-            increment_button = increment_button
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover_background));
-            if let Some(on_change) = self.on_change.clone() {
-                increment_button = increment_button.on_mouse_down(
-                    MouseButton::Left,
-                    move |_, window, application| {
-                        application.stop_propagation();
-                        on_change(increment_spec, window, application);
-                    },
-                );
-            }
-        } else {
-            increment_button =
-                increment_button.on_mouse_down(MouseButton::Left, |_, _, application| {
-                    application.stop_propagation();
-                });
+        let mut increment_button = Button::new(increment_id)
+            .outline()
+            .xsmall()
+            .label("+")
+            .disabled(!can_increment);
+        if can_increment && let Some(on_change) = self.on_change.clone() {
+            increment_button = increment_button.on_click(move |_, window, application| {
+                on_change(increment_spec, window, application);
+            });
         }
 
         div()
@@ -278,8 +217,6 @@ impl TableSizePicker {
     }
 
     fn render_header_toggle(&self) -> impl IntoElement {
-        let palette = &self.palette;
-        let hover_background = palette.control_hover_background;
         let checked = self.selection.with_header;
         let toggled_spec = TableSizeSpec {
             with_header: !checked,
@@ -287,45 +224,17 @@ impl TableSizePicker {
         };
         let toggle_id = SharedString::from(format!("{}-header-toggle", self.id_prefix));
 
-        let checkbox = div()
-            .size(palette.spacing.lg)
-            .rounded(palette.cell_radius)
-            .border_1()
-            .border_color(if checked {
-                palette.accent
-            } else {
-                palette.control_border
-            })
-            .bg(if checked {
-                palette.accent
-            } else {
-                palette.control_background
-            })
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(palette.accent_foreground)
-            .child(if checked { "✓" } else { "" });
-
-        let mut row = div()
-            .id(toggle_id)
-            .flex()
-            .items_center()
-            .gap(palette.spacing.sm)
-            .py(palette.spacing.xxs)
-            .rounded(palette.control_radius)
-            .hover(move |style| style.bg(hover_background))
-            .cursor_pointer()
-            .child(checkbox)
-            .child(div().text_color(palette.text).child("Header row"));
+        let mut checkbox = Checkbox::new(toggle_id)
+            .small()
+            .checked(checked)
+            .label("Header row");
 
         if let Some(on_change) = self.on_change.clone() {
-            row = row.on_mouse_down(MouseButton::Left, move |_, window, application| {
-                application.stop_propagation();
+            checkbox = checkbox.on_click(move |_, window, application| {
                 on_change(toggled_spec, window, application);
             });
         }
-        row
+        checkbox
     }
 
     fn build_element(self) -> Div {
@@ -333,7 +242,6 @@ impl TableSizePicker {
         let selection = self.selection;
         let max_rows = self.config.effective_max_rows();
         let max_columns = self.config.effective_max_columns();
-        let primary_hover_background = palette.primary_hover_background;
 
         let size_badge = div()
             .px(palette.spacing.sm)
@@ -341,7 +249,7 @@ impl TableSizePicker {
             .rounded(palette.control_radius)
             .bg(palette.cell_selected_background)
             .text_color(palette.cell_selected_foreground)
-            .child(format!("{} × {}", selection.rows, selection.columns));
+            .child(format!("{}×{}", selection.rows, selection.columns));
 
         let header = div()
             .flex()
@@ -436,36 +344,29 @@ impl TableSizePicker {
         }
 
         let confirm_id = SharedString::from(format!("{}-confirm", self.id_prefix));
-        let mut insert_button = div()
-            .id(confirm_id)
-            .px(palette.spacing.sm)
-            .py(palette.spacing.xs)
-            .rounded(palette.control_radius)
-            .bg(palette.accent)
-            .cursor_pointer()
-            .hover(move |style| style.bg(primary_hover_background))
-            .text_color(palette.accent_foreground)
-            .child(format!("Insert {}×{}", selection.rows, selection.columns));
+        let mut insert_button = Button::new(confirm_id).primary().xsmall().label("Insert");
 
         if let Some(on_confirm) = self.on_confirm.clone() {
-            insert_button =
-                insert_button.on_mouse_down(MouseButton::Left, move |_, window, application| {
-                    application.stop_propagation();
-                    on_confirm(selection, window, application);
-                });
+            insert_button = insert_button.on_click(move |_, window, application| {
+                on_confirm(selection, window, application);
+            });
         }
 
-        let footer_hint = self.shortcut_hint.clone().unwrap_or_default();
-        let footer = div()
+        let mut footer = div()
             .pt(palette.spacing.sm)
             .border_t_1()
             .border_color(palette.divider)
             .flex()
             .items_center()
-            .justify_between()
-            .gap(palette.spacing.sm)
-            .child(div().text_color(palette.muted_text).child(footer_hint))
-            .child(insert_button);
+            .gap(palette.spacing.sm);
+        if let Some(footer_hint) = self.shortcut_hint.clone() {
+            footer = footer
+                .justify_between()
+                .child(div().text_color(palette.muted_text).child(footer_hint))
+                .child(insert_button);
+        } else {
+            footer = footer.justify_end().child(insert_button);
+        }
 
         card.child(footer).shadow(self.palette.shadow)
     }

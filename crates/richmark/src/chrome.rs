@@ -272,20 +272,16 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
                                                 .checked(source_revealed),
                                             )
                                             .item(
-                                                command_item(
-                                                    "Show Soft Breaks in Rich Mode",
-                                                    &view_app,
-                                                    move || {
-                                                        AppCommand::SetSoftBreaksVisible(
-                                                            !soft_breaks_visible,
-                                                        )
-                                                    },
-                                                )
+                                                command_item("Soft Breaks", &view_app, move || {
+                                                    AppCommand::SetSoftBreaksVisible(
+                                                        !soft_breaks_visible,
+                                                    )
+                                                })
                                                 .checked(soft_breaks_visible),
                                             )
                                             .item(
                                                 command_item(
-                                                    "Show Hard Break Markers in Rich Mode",
+                                                    "Hard Break Markers",
                                                     &view_app,
                                                     move || {
                                                         AppCommand::SetHardBreakMarkersVisible(
@@ -392,6 +388,7 @@ pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
                             .ghost()
                             .xsmall()
                             .icon(IconName::X)
+                            .tooltip("Close tab")
                             .on_click(context.listener(move |this, _event, window, context| {
                                 this.dispatch_command_in_window(
                                     AppCommand::CloseTab(tab_id),

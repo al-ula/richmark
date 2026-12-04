@@ -183,12 +183,12 @@ fn heading_command() -> SlashCommandSpec {
         &'static str,
         &'static str,
     ); 6] = [
-        (1, "1", "h1", "Heading 1", "Top-level document title", "#"),
-        (2, "2", "h2", "Heading 2", "Major section heading", "##"),
+        (1, "1", "h1", "Heading 1", "Document title", "#"),
+        (2, "2", "h2", "Heading 2", "Section heading", "##"),
         (3, "3", "h3", "Heading 3", "Subsection heading", "###"),
-        (4, "4", "h4", "Heading 4", "Minor heading level 4", "####"),
-        (5, "5", "h5", "Heading 5", "Minor heading level 5", "#####"),
-        (6, "6", "h6", "Heading 6", "Minor heading level 6", "######"),
+        (4, "4", "h4", "Heading 4", "Level 4 heading", "####"),
+        (5, "5", "h5", "Heading 5", "Level 5 heading", "#####"),
+        (6, "6", "h6", "Heading 6", "Level 6 heading", "######"),
     ];
 
     let subcommands = levels
@@ -211,7 +211,7 @@ fn heading_command() -> SlashCommandSpec {
     SlashCommandSpec::with_handler(
         "heading",
         "Heading",
-        "Convert block to a heading (levels 1–6)",
+        "Heading (levels 1–6)",
         Rc::new(|invocation| {
             let level = invocation
                 .args
@@ -236,7 +236,7 @@ fn list_command() -> SlashCommandSpec {
     SlashCommandSpec::command(
         "list",
         "List",
-        "Start a bullet, numbered, or checklist",
+        "Bullet, numbered, or checklist",
         RichCommand::ToggleList(ListKind::Bullet),
     )
     .with_keywords([
@@ -256,18 +256,18 @@ fn list_command() -> SlashCommandSpec {
         SlashSubcommandSpec::command(
             "bullet",
             "Bullet List",
-            "Unordered list with bullet markers",
+            "Unordered bullet list",
             RichCommand::ToggleList(ListKind::Bullet),
         )
         .with_aliases(["ul", "unordered", "bullets", "-"])
         .with_keywords(["bullet", "unordered", "ul", "list"])
-        .with_badge("list")
+        .with_badge("•")
         .with_placement(SlashPlacement::BlockTransform)
         .promoted(true),
         SlashSubcommandSpec::command(
             "numbered",
             "Numbered List",
-            "Ordered list with decimal numbering",
+            "Ordered numbered list",
             RichCommand::ToggleList(ListKind::Ordered(NumberStyle::Decimal)),
         )
         .with_aliases(["ol", "ordered", "numbers", "1."])
@@ -278,12 +278,12 @@ fn list_command() -> SlashCommandSpec {
         SlashSubcommandSpec::command(
             "checklist",
             "Checklist",
-            "Interactive task list with checkboxes",
+            "Task checklist",
             RichCommand::ToggleList(ListKind::Checklist),
         )
         .with_aliases(["todo", "task", "checkbox", "[]"])
         .with_keywords(["checklist", "todo", "task", "checkbox", "list"])
-        .with_badge("todo")
+        .with_badge("[ ]")
         .with_placement(SlashPlacement::BlockTransform)
         .promoted(true),
     ])
@@ -298,7 +298,7 @@ fn quote_command() -> SlashCommandSpec {
     )
     .with_aliases(["blockquote", ">"])
     .with_keywords(["quote", "blockquote", "callout", "citation"])
-    .with_badge("quote")
+    .with_badge(">")
     .with_category("Text")
     .with_placement(SlashPlacement::BlockTransform)
 }
@@ -329,15 +329,11 @@ fn code_command() -> SlashCommandSpec {
     .with_category("Text")
     .with_placement(SlashPlacement::BlockTransform)
     .with_args(vec![
-        SlashArgSpec::optional_token("language")
-            .with_description("Syntax language (for example rust, python, json)"),
+        SlashArgSpec::optional_token("language").with_description("Syntax language"),
     ])
     .with_detail(
-        CompletionDetail::new(
-            "Code Block",
-            "Creates a monospace code block. Type /code <language> to set syntax highlighting.",
-        )
-        .with_preview("fn main() {\n    println!(\"hello\");\n}"),
+        CompletionDetail::new("Code Block", "/code <language>")
+            .with_preview("fn main() {\n    println!(\"hello\");\n}"),
     )
     .with_arg_completer(Rc::new(complete_code_language))
 }
@@ -364,7 +360,6 @@ fn complete_code_language(invocation: &SlashInvocation<'_>) -> Vec<CompletionIte
                 language_id.to_owned(),
             )))),
         )
-        .with_subtitle(format!("Insert a {display_name} code block"))
         .with_command_hint(format!("/code {language_id}"))
         .with_badge(language_id)
         .with_match(400 + score, indices);
@@ -383,7 +378,6 @@ fn complete_code_language(invocation: &SlashInvocation<'_>) -> Vec<CompletionIte
                     prefix.to_owned(),
                 )))),
             )
-            .with_subtitle(format!("Insert a code block tagged \"{prefix}\""))
             .with_command_hint(format!("/code {prefix}"))
             .with_badge("custom")
             .with_match(380, Vec::new()),
@@ -397,7 +391,7 @@ fn horizontal_rule_command() -> SlashCommandSpec {
     SlashCommandSpec::command(
         "hr",
         "Horizontal Rule",
-        "Insert a horizontal section divider",
+        "Section divider",
         RichCommand::InsertHorizontalRule,
     )
     .with_aliases(["divider", "horizontal-rule", "---"])
@@ -411,22 +405,19 @@ fn flowchart_command() -> SlashCommandSpec {
     SlashCommandSpec::command(
         "flowchart",
         "Flowchart.js",
-        "Insert an editable Flowchart.js diagram",
+        "Flowchart diagram",
         RichCommand::extension(InsertFlowchartDiagram {
             source: flowchart::DEFAULT_SOURCE.into(),
         }),
     )
     .with_aliases(["flowchartjs", "flowchart.js"])
     .with_keywords(["diagram", "chart", "flow", "nodes", "graph", "flowchart"])
-    .with_badge("diagram")
+    .with_badge("flow")
     .with_category("Media")
     .with_placement(SlashPlacement::BlockInsert)
     .with_detail(
-        CompletionDetail::new(
-            "Flowchart.js",
-            "Inserts an editable Flowchart.js node-and-edge diagram block.",
-        )
-        .with_preview(flowchart::DEFAULT_SOURCE),
+        CompletionDetail::new("Flowchart.js", "Node-and-edge diagram")
+            .with_preview(flowchart::DEFAULT_SOURCE),
     )
 }
 
@@ -434,7 +425,7 @@ fn table_command() -> SlashCommandSpec {
     SlashCommandSpec::with_handler(
         "table",
         "Table",
-        "Choose rows, columns, and header row",
+        "Rows, columns, and header",
         Rc::new(|invocation| {
             if let Some((rows, columns, with_header)) =
                 parse_table_invocation_args(&invocation.args)
@@ -457,29 +448,23 @@ fn table_command() -> SlashCommandSpec {
     )
     .with_aliases(["grid"])
     .with_keywords(["table", "grid", "rows", "columns", "spreadsheet", "matrix"])
-    .with_badge("table")
+    .with_badge("⊞")
     .with_category("Insert")
     .with_placement(SlashPlacement::BlockInsert)
     .with_args(vec![
-        SlashArgSpec::optional_token("rows×cols").with_description("Dimensions such as 4x5 or 4 5"),
+        SlashArgSpec::optional_token("rows×cols").with_description("e.g. 4x5"),
         SlashArgSpec::optional_enum("style", ["header", "plain"])
-            .with_description("Include or omit the header row"),
+            .with_description("Header row toggle"),
     ])
-    .with_detail(
-        CompletionDetail::new(
-            "Structured Table",
-            "Opens the table size picker, or type /table 4x5, /table 4 5, or /table 4x5 plain.",
-        )
-        .with_preview("Grid + steppers · ↑↓←→ resize · Tab header · Enter insert"),
-    )
+    .with_detail(CompletionDetail::new("Table", "/table [4x5] [plain]"))
     .with_subcommands(vec![
         SlashSubcommandSpec::command(
             "picker",
             "Table Size Picker",
-            "Open the interactive table dimension picker",
+            "Interactive size picker",
             RichCommand::extension(OpenTablePicker::default()),
         )
-        .with_badge("picker"),
+        .with_badge("⊞"),
     ])
     .with_arg_completer(Rc::new(|invocation| {
         if let Some((rows, columns, with_header)) = parse_table_invocation_args(&invocation.args) {
@@ -493,7 +478,7 @@ fn footnote_command() -> SlashCommandSpec {
     SlashCommandSpec::with_handler(
         "footnote",
         "Footnote",
-        "Insert a footnote reference or create a new footnote",
+        "Footnote reference",
         Rc::new(|invocation| {
             let command = match invocation.args.first().map(String::as_str) {
                 Some(id) if !id.trim().is_empty() => OpenFootnotePicker::direct(id.trim()),
@@ -507,9 +492,9 @@ fn footnote_command() -> SlashCommandSpec {
     .with_badge("[^]")
     .with_category("Insert")
     .with_placement(SlashPlacement::Inline)
-    .with_args(vec![SlashArgSpec::optional_token("id").with_description(
-        "Optional footnote identifier (for example 1 or arch)",
-    )])
+    .with_args(vec![
+        SlashArgSpec::optional_token("id").with_description("Footnote ID"),
+    ])
 }
 
 fn parse_table_invocation_args(args: &[String]) -> Option<(usize, usize, bool)> {
@@ -525,16 +510,13 @@ fn parse_table_invocation_args(args: &[String]) -> Option<(usize, usize, bool)> 
             .filter(|value| *value > 0)?;
         (rows, columns, 2usize)
     };
-    let with_header = match args.get(flag_index).map(String::as_str) {
+    let with_header = !matches!(
+        args.get(flag_index).map(String::as_str),
         Some(flag)
             if flag.eq_ignore_ascii_case("plain")
                 || flag.eq_ignore_ascii_case("no-header")
-                || flag.eq_ignore_ascii_case("noheader") =>
-        {
-            false
-        }
-        _ => true,
-    };
+                || flag.eq_ignore_ascii_case("noheader")
+    );
     Some((rows, columns, with_header))
 }
 
@@ -546,9 +528,9 @@ fn build_table_dimension_items(
     let spec =
         TableSizePickerConfig::default().clamp(TableSizeSpec::new(rows, columns, with_header));
     let header_note = if spec.with_header {
-        "with a header row"
+        "With header"
     } else {
-        "without a header row"
+        "Plain"
     };
     let syntax = if spec.with_header {
         format!("/table {}x{}", spec.rows, spec.columns)
@@ -565,21 +547,18 @@ fn build_table_dimension_items(
                 with_header: spec.with_header,
             }),
         )
-        .with_subtitle(format!(
-            "Insert a {}×{} table {header_note}",
-            spec.rows, spec.columns
-        ))
+        .with_subtitle(header_note)
         .with_command_hint(syntax)
-        .with_badge("table")
+        .with_badge("⊞")
         .with_match(620, Vec::new()),
         CompletionItem::new(
             "table-customize",
             format!("Customize Table ({}×{})", spec.rows, spec.columns),
             CompletionAccept::command(RichCommand::extension(OpenTablePicker::with_initial(spec))),
         )
-        .with_subtitle("Open the table size picker with these dimensions")
+        .with_subtitle("Size picker")
         .with_command_hint("/table picker")
-        .with_badge("picker")
+        .with_badge("⊞")
         .with_match(560, Vec::new()),
     ]
 }

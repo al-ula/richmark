@@ -335,7 +335,7 @@ impl RichDocumentView {
 fn build_default_hover_popup(context: &HoverPopupContext<'_>) -> AnyElement {
     let theme = context.theme;
     let viewport_width = f32::from(context.viewport_bounds.size.width);
-    let max_width = (viewport_width - 16.0).clamp(80.0, DEFAULT_HOVER_POPUP_MAX_WIDTH_PX);
+    let max_width = (viewport_width - 16.0).clamp(1.0, DEFAULT_HOVER_POPUP_MAX_WIDTH_PX);
     let pad_x = (theme.ui.spacing_sm * 1.1).max(6.0);
     let pad_y = (theme.ui.spacing_xs * 1.25).max(4.0);
 
@@ -360,7 +360,7 @@ fn build_default_hover_popup(context: &HoverPopupContext<'_>) -> AnyElement {
                 .shadow(theme.ui.popover_shadow.clone())
                 .flex()
                 .flex_col()
-                .gap(px(2.0));
+                .gap(px((theme.ui.spacing_xs * 0.5).max(2.0)));
 
             if let Some(title) = title {
                 container
@@ -382,7 +382,7 @@ fn build_default_hover_popup(context: &HoverPopupContext<'_>) -> AnyElement {
                             .text_ellipsis()
                             .whitespace_nowrap()
                             .text_size(px(theme.ui.text_xs))
-                            .text_color(theme.ui.control_foreground)
+                            .text_color(theme.canvas.muted_text)
                             .child(target.href.clone()),
                     )
                     .into_any_element()

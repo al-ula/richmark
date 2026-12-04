@@ -222,12 +222,16 @@ fn estimate_inline_input_height(source: &str, inner_width_px: f32, zoom: f32) ->
 }
 
 impl Render for InlineEquationPopoverEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = &self.theme;
         let pad_xs = theme.ui.spacing_xs;
         let pad_sm = theme.ui.spacing_sm;
         let text_xs = theme.ui.text_xs;
-        let width_px = pt_to_px(256.0, self.zoom).clamp(240.0, 420.0);
+        let viewport_width = f32::from(window.viewport_size().width);
+        let max_width = (viewport_width - 16.0).clamp(1.0, 420.0);
+        let min_width = 240.0_f32.min(max_width);
+        let width_px = pt_to_px(256.0, self.zoom).clamp(min_width, max_width);
+        let editor_focused = self.editor_view.read(cx).focus_handle.is_focused(window);
         let inner_width_px = (width_px - 2.0 * pad_sm - 2.0).max(120.0);
         let min_input_height_px = pt_to_px(44.0, self.zoom).max(48.0);
         let max_input_height_px = pt_to_px(140.0, self.zoom).max(140.0);
@@ -280,7 +284,7 @@ impl Render for InlineEquationPopoverEditor {
                             .text_size(px(text_xs))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.canvas.muted_text)
-                            .child("LaTeX Equation"),
+                            .child("Equation"),
                     )
                     .child(
                         div()
@@ -326,7 +330,11 @@ impl Render for InlineEquationPopoverEditor {
                     .h(px(input_h))
                     .rounded(px(theme.ui.control_radius))
                     .border_1()
-                    .border_color(theme.ui.input_focus_border)
+                    .border_color(if editor_focused {
+                        theme.ui.input_focus_border
+                    } else {
+                        theme.ui.input_border
+                    })
                     .bg(theme.ui.input_background)
                     .overflow_hidden()
                     .child(self.editor_view.clone()),

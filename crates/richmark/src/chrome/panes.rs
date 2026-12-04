@@ -35,14 +35,14 @@ pub fn render_external_change_ribbon(
                     .small()
                     .text_color(theme.warning),
             )
-            .left("File changed on disk while you have unsaved edits.")
+            .left("File changed on disk.")
             .right(
                 Button::new("external-change-reload")
                     .warning()
                     .xsmall()
                     .icon(IconName::RefreshCw)
                     .label("Reload")
-                    .tooltip("Discard local edits and reload from disk")
+                    .tooltip("Discard edits and reload")
                     .on_click(context.listener(move |this, _event, window, context| {
                         this.dispatch_command_in_window(
                             AppCommand::ReloadFromDisk(tab_id),
@@ -55,8 +55,8 @@ pub fn render_external_change_ribbon(
                 Button::new("external-change-keep")
                     .ghost()
                     .xsmall()
-                    .label("Keep changes")
-                    .tooltip("Dismiss warning and keep local edits")
+                    .label("Keep")
+                    .tooltip("Keep local edits")
                     .on_click(context.listener(move |this, _event, _window, context| {
                         this.dispatch_command(AppCommand::DismissExternalChange(tab_id), context);
                     })),
@@ -89,6 +89,7 @@ pub fn render_footer_bar(
                     .xsmall()
                     .icon(IconName::Code)
                     .label(if source_revealed { "Source" } else { "Rich" })
+                    .tooltip("Toggle source mode")
                     .when(source_revealed, |button| {
                         button
                             .bg(theme.secondary)
@@ -119,7 +120,7 @@ pub fn render_footer_bar(
                     .ghost()
                     .xsmall()
                     .label(metric_label)
-                    .tooltip("Click to switch metric")
+                    .tooltip("Switch metric")
                     .on_click(context.listener(|this, _event, _window, context| {
                         this.dispatch_command(AppCommand::CycleStatusMetric, context);
                     })),

@@ -311,7 +311,43 @@ fn build_emoji_picker_element(
     let start_index = scroll_row * PICKER_COLUMNS;
     let end_index =
         (start_index + PICKER_COLUMNS * PICKER_VISIBLE_ROWS).min(filtered_entries.len());
-    let mut grid = div().flex().flex_col().gap(px((pad_xs * 0.5).max(2.0)));
+    let total_rows = filtered_entries.len().div_ceil(PICKER_COLUMNS);
+    let max_scroll_row = total_rows.saturating_sub(PICKER_VISIBLE_ROWS);
+    let state_for_wheel = Rc::clone(state);
+    let view_for_wheel = view.clone();
+    let mut grid = div()
+        .id("rich-emoji-grid")
+        .flex()
+        .flex_col()
+        .gap(px((pad_xs * 0.5).max(2.0)))
+        .on_scroll(move |event, _window, cx| {
+            let delta_y = f32::from(event.delta.pixel_delta(px(24.0)).y);
+            let step: isize = if delta_y < -0.5 {
+                1
+            } else if delta_y > 0.5 {
+                -1
+            } else {
+                0
+            };
+            if step == 0 {
+                return;
+            }
+            let changed = {
+                let mut runtime = state_for_wheel.borrow_mut();
+                let next_row = (runtime.picker.scroll_row as isize + step)
+                    .clamp(0, max_scroll_row as isize) as usize;
+                if next_row != runtime.picker.scroll_row {
+                    runtime.picker.scroll_row = next_row;
+                    true
+                } else {
+                    false
+                }
+            };
+            if changed {
+                view_for_wheel.update(cx, |_, cx| cx.notify());
+            }
+            cx.stop_propagation();
+        });
     for row_start in (start_index..end_index).step_by(PICKER_COLUMNS) {
         let row_end = (row_start + PICKER_COLUMNS).min(end_index);
         let mut row = div().flex().items_center().gap(px((pad_xs * 0.5).max(2.0)));
@@ -393,6 +429,11 @@ fn build_emoji_picker_element(
             ))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
                     .text_size(px(text_xs))
                     .text_color(theme.canvas.muted_text)
                     .child(format!(":{}:  {}", entry.shortcode, entry.name)),
@@ -418,24 +459,6 @@ fn build_emoji_picker_element(
         .flex()
         .flex_col()
         .gap(px((pad_xs * 1.5).max(4.0)))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .px(px(2.0))
-                .text_size(px(text_xs))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.canvas.text)
-                .child(format!("Insert Emoji ({})", filtered_entries.len()))
-                .child(
-                    div()
-                        .text_size(px((text_xs - 0.5).max(9.0)))
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(theme.canvas.muted_text)
-                        .child("↑↓←→ · Tab/Enter · Esc"),
-                ),
-        )
         .child(tabs)
         .child(
             div()

@@ -2,11 +2,13 @@ use super::{HeadingAnchorCandidate, LINK_PICKER_OVERLAY_ID, commit_link};
 use gpui_kit::base::Theme as BaseTheme;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::separator::Separator;
 use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render, Styled as _, Subscription,
-    Window, div, px,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
+    Styled as _, Subscription, Window, div, px,
 };
 use gpui_rich::gpui::{overlay::OverlayId, theme::RichTheme, view::RichDocumentView};
 
@@ -30,8 +32,7 @@ impl LinkPickerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let url_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com or #heading"));
+        let url_input = cx.new(|cx| InputState::new(window, cx).placeholder("URL or #heading"));
         let label_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Link text (optional)"));
 
@@ -165,9 +166,10 @@ impl Focusable for LinkPickerView {
 
 impl Render for LinkPickerView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = RichTheme::from_gpui_theme(&BaseTheme::global(cx));
+        let base_theme = BaseTheme::global(cx);
+        let theme = RichTheme::from_gpui_theme(&base_theme);
         let ui = &theme.ui;
-        let muted = ui.control_foreground.opacity(0.68);
+        let muted = base_theme.tokens.colors.muted_foreground;
         let filtered = self.filtered_headings(cx);
         let selected = self.selected_index.min(filtered.len());
         let can_submit = selected > 0 || !self.url_input.read(cx).value().trim().is_empty();
@@ -175,12 +177,13 @@ impl Render for LinkPickerView {
         let mut body = div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .p(px(8.0))
+            .gap(px(ui.spacing_xs))
+            .p(px(ui.spacing_sm))
             .child(
                 div()
-                    .text_size(px(11.5))
-                    .text_color(muted)
+                    .text_size(px(ui.text_sm))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ui.control_foreground)
                     .child("Insert Link"),
             )
             .child(
@@ -199,7 +202,7 @@ impl Render for LinkPickerView {
                 div()
                     .px(px(4.0))
                     .pt(px(2.0))
-                    .text_size(px(10.5))
+                    .text_size(px(ui.text_xs))
                     .text_color(muted)
                     .child("Headings"),
             );
@@ -212,8 +215,8 @@ impl Render for LinkPickerView {
                         .id(("richmark-link-heading", row_index))
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
-                        .px(px(6.0))
+                        .gap(px(ui.spacing_sm))
+                        .px(px(ui.spacing_xs))
                         .py(px(5.0))
                         .rounded(px(ui.control_radius))
                         .cursor_pointer()
@@ -222,7 +225,9 @@ impl Render for LinkPickerView {
                         } else {
                             gpui_kit::transparent_black()
                         })
-                        .hover(|style| style.bg(ui.item_hover_background))
+                        .when(!is_selected, |row| {
+                            row.hover(|style| style.bg(ui.item_hover_background))
+                        })
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, window, cx| {
@@ -238,10 +243,10 @@ impl Render for LinkPickerView {
                                 .min_w(px(22.0))
                                 .h(px(18.0))
                                 .px(px(4.0))
-                                .rounded(px(4.0))
+                                .rounded(px(ui.control_radius))
                                 .bg(ui.control_background)
                                 .text_color(muted)
-                                .text_size(px(10.5))
+                                .text_size(px(ui.text_xs))
                                 .child(format!("H{}", heading.level)),
                         )
                         .child(
@@ -251,7 +256,7 @@ impl Render for LinkPickerView {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
-                                .text_size(px(12.0))
+                                .text_size(px(ui.text_sm))
                                 .text_color(if is_selected {
                                     ui.item_selected_foreground
                                 } else {
@@ -261,33 +266,19 @@ impl Render for LinkPickerView {
                         ),
                 );
             }
-            body = body
-                .child(div().h(px(1.0)).bg(ui.separator))
-                .child(heading_list);
+            body = body.child(Separator::horizontal()).child(heading_list);
         }
 
-        let footer = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .pt(px(2.0))
-            .child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(muted)
-                    .child("Tab switch · Enter insert"),
-            )
-            .child(
-                Button::new("richmark-link-insert")
-                    .primary()
-                    .xsmall()
-                    .disabled(!can_submit)
-                    .label("Insert")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.confirm_selected(window, cx);
-                    })),
-            );
+        let footer = div().flex().items_center().justify_end().pt(px(2.0)).child(
+            Button::new("richmark-link-insert")
+                .primary()
+                .xsmall()
+                .disabled(!can_submit)
+                .label("Insert")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.confirm_selected(window, cx);
+                })),
+        );
 
         div()
             .id("richmark-link-picker")

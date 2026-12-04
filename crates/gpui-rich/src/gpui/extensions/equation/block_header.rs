@@ -55,7 +55,7 @@ pub(super) fn build_block_edit_header(
             theme.ui.control_hover_background,
             theme.ui.control_border,
             theme.ui.control_foreground,
-            "Copy LaTeX",
+            "Copy",
         )
     };
     let copy_button = style_header_pill(
@@ -68,6 +68,7 @@ pub(super) fn build_block_edit_header(
         copy_fg,
         copied,
     )
+    .min_w(px(pt_to_px(42.0, zoom)))
     .on_click(move |_event, _window, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(copy_source.clone()));
         let state_weak = Rc::downgrade(&copy_state);
@@ -145,7 +146,7 @@ pub(super) fn build_block_edit_header(
                 .text_size(px(pt_to_px(8.5, zoom)))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.canvas.muted_text)
-                .child("LaTeX Equation"),
+                .child("Equation"),
         )
         .child(
             div()

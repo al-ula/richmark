@@ -70,10 +70,11 @@ pub(crate) fn build_completion_overlay_spec(
 }
 
 fn build_highlighted_label(label: &str, match_indices: &[usize], theme: &RichTheme) -> AnyElement {
+    let text_size = px(theme.ui.text_sm);
     if match_indices.is_empty() {
         return div()
             .whitespace_nowrap()
-            .text_size(px(12.5))
+            .text_size(text_size)
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.canvas.text)
             .child(label.to_owned())
@@ -84,7 +85,7 @@ fn build_highlighted_label(label: &str, match_indices: &[usize], theme: &RichThe
         .flex()
         .items_center()
         .whitespace_nowrap()
-        .text_size(px(12.5));
+        .text_size(text_size);
     let mut current_text = String::new();
     let mut current_matched = false;
 
@@ -312,7 +313,7 @@ fn build_default_completion_menu(
                 .pb(px((pad_xs * 1.25).max(4.0)))
                 .mb(px((pad_xs * 0.75).max(2.0)))
                 .border_b_1()
-                .border_color(theme.ui.popover_border)
+                .border_color(theme.ui.separator)
                 .text_size(px(text_xs))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.canvas.muted_text)

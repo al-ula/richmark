@@ -134,7 +134,7 @@ pub(super) fn image_command() -> SlashCommandSpec {
     SlashCommandSpec::with_handler(
         "image",
         "Image",
-        "Insert a Markdown image from a URL or path",
+        "Image from URL or path",
         Rc::new(|invocation| {
             let Some(url) = invocation
                 .args
@@ -166,15 +166,12 @@ pub(super) fn image_command() -> SlashCommandSpec {
     .with_category("Media")
     .with_placement(SlashPlacement::Inline)
     .with_args(vec![
-        SlashArgSpec::optional_token("url").with_description("Image URL or relative path"),
-        SlashArgSpec::optional_rest("alt").with_description("Optional alternative text"),
+        SlashArgSpec::optional_token("url").with_description("Image URL or path"),
+        SlashArgSpec::optional_rest("alt").with_description("Alt text"),
     ])
     .with_detail(
-        CompletionDetail::new(
-            "Image",
-            "Opens the image picker, or type /image <url> [alt] to insert directly.",
-        )
-        .with_preview("![Diagram](https://example.com/diagram.png)"),
+        CompletionDetail::new("Image", "/image <url> [alt]")
+            .with_preview("![Diagram](https://example.com/diagram.png)"),
     )
 }
 
@@ -182,7 +179,7 @@ pub(super) fn link_command() -> SlashCommandSpec {
     SlashCommandSpec::with_handler(
         "link",
         "Link",
-        "Insert a hyperlink or document heading anchor",
+        "URL or heading anchor",
         Rc::new(|invocation| {
             let Some(url) = invocation
                 .args
@@ -220,15 +217,11 @@ pub(super) fn link_command() -> SlashCommandSpec {
     .with_category("Insert")
     .with_placement(SlashPlacement::Inline)
     .with_args(vec![
-        SlashArgSpec::optional_token("url")
-            .with_description("Destination URL or #heading anchor"),
-        SlashArgSpec::optional_rest("text").with_description("Optional link text"),
+        SlashArgSpec::optional_token("url").with_description("URL or #heading"),
+        SlashArgSpec::optional_rest("text").with_description("Link text"),
     ])
     .with_detail(
-        CompletionDetail::new(
-            "Link",
-            "Opens the link picker with heading anchors, or type /link <url> [text] to insert directly.",
-        )
-        .with_preview("[Rust](https://www.rust-lang.org)"),
+        CompletionDetail::new("Link", "/link <url> [text]")
+            .with_preview("[Rust](https://www.rust-lang.org)"),
     )
 }

@@ -1,7 +1,11 @@
 use super::{ExistingFootnote, FOOTNOTE_PICKER_OVERLAY_ID, commit_footnote, next_footnote_id};
+use gpui_kit::assets::IconName;
 use gpui_kit::base::Theme as BaseTheme;
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::separator::Separator;
+use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render, Styled as _, Subscription,
@@ -30,8 +34,8 @@ impl FootnotePickerView {
     ) -> Self {
         let next_id = next_footnote_id(&existing);
         let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search footnotes..."));
-        let placeholder_id = next_id.clone();
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search footnotes…"));
+        let placeholder_id = format!("ID ({next_id})");
         let id_input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder_id));
 
         let search_focus = search_input.read(cx).focus_handle(cx);
@@ -145,8 +149,10 @@ impl Focusable for FootnotePickerView {
 
 impl Render for FootnotePickerView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = RichTheme::from_gpui_theme(&BaseTheme::global(cx));
+        let base_theme = BaseTheme::global(cx);
+        let theme = RichTheme::from_gpui_theme(&base_theme);
         let ui = &theme.ui;
+        let muted = base_theme.tokens.colors.muted_foreground;
         let filtered = self.filtered_footnotes(cx);
         let selected = self.selected_index.min(filtered.len());
 
@@ -154,8 +160,8 @@ impl Render for FootnotePickerView {
             .id("richmark-footnote-new-row")
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .px(px(8.0))
+            .gap(px(ui.spacing_sm))
+            .px(px(ui.spacing_sm))
             .py(px(5.0))
             .rounded(px(ui.control_radius))
             .bg(if selected == 0 {
@@ -163,14 +169,16 @@ impl Render for FootnotePickerView {
             } else {
                 gpui_kit::transparent_black()
             })
-            .hover(|style| style.bg(ui.item_hover_background))
+            .when(selected != 0, |row| {
+                row.hover(|style| style.bg(ui.item_hover_background))
+            })
             .child(
                 div()
                     .id("richmark-footnote-new-button")
                     .flex_1()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(ui.spacing_sm))
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -186,15 +194,14 @@ impl Render for FootnotePickerView {
                             .justify_center()
                             .w(px(18.0))
                             .h(px(18.0))
-                            .rounded(px(4.0))
+                            .rounded(px(ui.control_radius))
                             .bg(ui.primary_background)
                             .text_color(ui.primary_foreground)
-                            .text_size(px(11.0))
-                            .child("+"),
+                            .child(Icon::new(IconName::Plus).xsmall()),
                     )
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(ui.text_sm))
                             .text_color(if selected == 0 {
                                 ui.item_selected_foreground
                             } else {
@@ -205,7 +212,7 @@ impl Render for FootnotePickerView {
             )
             .child(
                 div()
-                    .w(px(62.0))
+                    .w(px(68.0))
                     .flex_shrink_0()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(Input::new(&self.id_input).xsmall()),
@@ -219,7 +226,7 @@ impl Render for FootnotePickerView {
             .child(new_row);
 
         if !filtered.is_empty() {
-            list = list.child(div().h(px(1.0)).mx(px(6.0)).my(px(2.0)).bg(ui.separator));
+            let mut existing_rows = div().flex().flex_col().gap(px(2.0));
             for (index, item) in filtered.into_iter().enumerate() {
                 let row_index = index + 1;
                 let is_selected = selected == row_index;
@@ -229,13 +236,13 @@ impl Render for FootnotePickerView {
                 } else {
                     item.preview
                 };
-                list = list.child(
+                existing_rows = existing_rows.child(
                     div()
                         .id(("richmark-footnote-item", row_index))
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
-                        .px(px(8.0))
+                        .gap(px(ui.spacing_sm))
+                        .px(px(ui.spacing_sm))
                         .py(px(6.0))
                         .rounded(px(ui.control_radius))
                         .cursor_pointer()
@@ -244,7 +251,9 @@ impl Render for FootnotePickerView {
                         } else {
                             gpui_kit::transparent_black()
                         })
-                        .hover(|style| style.bg(ui.item_hover_background))
+                        .when(!is_selected, |row| {
+                            row.hover(|style| style.bg(ui.item_hover_background))
+                        })
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, window, cx| {
@@ -260,10 +269,10 @@ impl Render for FootnotePickerView {
                                 .min_w(px(18.0))
                                 .h(px(18.0))
                                 .px(px(4.0))
-                                .rounded(px(4.0))
+                                .rounded(px(ui.control_radius))
                                 .bg(ui.control_background)
-                                .text_color(theme.blocks.footnote_label)
-                                .text_size(px(11.0))
+                                .text_color(muted)
+                                .text_size(px(ui.text_xs))
                                 .child(item.number.to_string()),
                         )
                         .child(
@@ -273,7 +282,7 @@ impl Render for FootnotePickerView {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
-                                .text_size(px(12.5))
+                                .text_size(px(ui.text_sm))
                                 .text_color(if is_selected {
                                     ui.item_selected_foreground
                                 } else {
@@ -283,6 +292,13 @@ impl Render for FootnotePickerView {
                         ),
                 );
             }
+            list = list.child(Separator::horizontal()).child(
+                div()
+                    .id("richmark-footnote-scroll-list")
+                    .max_h(px(240.0))
+                    .overflow_y_scrollbar()
+                    .child(existing_rows),
+            );
         }
 
         div()
