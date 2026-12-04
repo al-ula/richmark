@@ -1,26 +1,27 @@
 //! Application chrome rendering: title bar, auto-hiding tab strip, sidebar, and footer status bar.
 
 mod panes;
+mod sidebar;
 
 pub use self::panes::{render_external_change_ribbon, render_footer_bar};
+pub use self::sidebar::render_sidebar;
 use crate::RichmarkApp;
-#[cfg(not(target_family = "wasm"))]
-use crate::app::commands::SaveAs;
 use crate::app::commands::{
-    ActiveOutlineHeadings, ActiveTabIndex, ActiveWindowTitle, AppCommand, FooterVisible,
-    HardBreakMarkersVisible, Save, SidebarOpen, SoftBreaksVisible, SourceRevealed,
+    ActiveTabIndex, ActiveWindowTitle, AppCommand, FooterVisible, HardBreakMarkersVisible, Save,
+    SidebarOpen, SoftBreaksVisible, SourceRevealed,
 };
+#[cfg(not(target_family = "wasm"))]
+use crate::app::commands::{OpenDirectoryPath, SaveAs};
 use gpui_kit::WeakEntity;
 use gpui_kit::assets::{IconName, icon_assets};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px,
+    Anchor, AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Styled as _, div, px,
 };
 use gpui_rich::gpui::view::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
@@ -33,7 +34,9 @@ icon_assets!(
         ChevronRight,
         Close,
         Code,
+        File,
         FilePlus,
+        Folder,
         FolderOpen,
         Menu,
         PanelLeft,
@@ -66,6 +69,10 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
         .map(|editor| editor.focus_handle.clone());
     let app_entity = context.entity().downgrade();
     let file_app = app_entity.clone();
+    #[cfg(not(target_family = "wasm"))]
+    let open_options_app = app_entity.clone();
+    #[cfg(not(target_family = "wasm"))]
+    let has_open_directory = app.query(OpenDirectoryPath, context).is_some();
 
     let sidebar_icon = if sidebar_open {
         IconName::PanelLeftClose
@@ -115,21 +122,102 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
                         )
                         .child({
                             #[cfg(target_family = "wasm")]
-                            let (open_icon, open_label, open_tooltip) =
-                                (IconName::Upload, "Upload", "Upload document");
+                            {
+                                Button::new("open-document")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::Upload)
+                                    .label("Upload")
+                                    .tooltip("Upload document")
+                                    .on_click(context.listener(|this, _event, window, context| {
+                                        this.prompt_open_document(window, context);
+                                    }))
+                                    .into_any_element()
+                            }
                             #[cfg(not(target_family = "wasm"))]
-                            let (open_icon, open_label, open_tooltip) =
-                                (IconName::FolderOpen, "Open", "Open document");
-
-                            Button::new("open-document")
-                                .ghost()
-                                .small()
-                                .icon(open_icon)
-                                .label(open_label)
-                                .tooltip(open_tooltip)
-                                .on_click(context.listener(|this, _event, window, context| {
-                                    this.prompt_open_document(window, context);
-                                }))
+                            {
+                                let open_options_app = open_options_app.clone();
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        Button::new("open-document")
+                                            .ghost()
+                                            .small()
+                                            .icon(IconName::FolderOpen)
+                                            .label("Open")
+                                            .tooltip("Open file or folder")
+                                            .on_click(context.listener(
+                                                |this, _event, window, context| {
+                                                    this.prompt_open_path(window, context);
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        Button::new("open-options")
+                                            .ghost()
+                                            .small()
+                                            .icon(IconName::ChevronDown)
+                                            .tooltip("Open options")
+                                            .dropdown_menu_with_anchor(
+                                                Anchor::TopLeft,
+                                                move |menu, _window, _context| {
+                                                    let file_target = open_options_app.clone();
+                                                    let folder_target = open_options_app.clone();
+                                                    let close_item = if has_open_directory {
+                                                        command_item(
+                                                            "Close Folder",
+                                                            &open_options_app,
+                                                            || AppCommand::CloseDirectory,
+                                                        )
+                                                    } else {
+                                                        PopupMenuItem::new("Close Folder")
+                                                            .disabled(true)
+                                                    };
+                                                    menu.item(
+                                                        PopupMenuItem::new("Open File…").on_click(
+                                                            move |_, window, application| {
+                                                                if let Some(entity) =
+                                                                    file_target.upgrade()
+                                                                {
+                                                                    entity.update(
+                                                                        application,
+                                                                        |app, context| {
+                                                                            app.prompt_open_document(
+                                                                                window, context,
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                }
+                                                            },
+                                                        ),
+                                                    )
+                                                    .item(
+                                                        PopupMenuItem::new("Open Folder…")
+                                                            .on_click(
+                                                                move |_, window, application| {
+                                                                    if let Some(entity) =
+                                                                        folder_target.upgrade()
+                                                                    {
+                                                                        entity.update(
+                                                                            application,
+                                                                            |app, context| {
+                                                                                app.prompt_open_directory(
+                                                                                    window, context,
+                                                                                );
+                                                                            },
+                                                                        );
+                                                                    }
+                                                                },
+                                                            ),
+                                                    )
+                                                    .separator()
+                                                    .item(close_item)
+                                                },
+                                            ),
+                                    )
+                                    .into_any_element()
+                            }
                         })
                         .child(
                             Button::new("new-document")
@@ -180,7 +268,8 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
                                                 let (open_label, save_label) =
                                                     ("Upload…", "Download");
                                                 #[cfg(not(target_family = "wasm"))]
-                                                let (open_label, save_label) = ("Open…", "Save");
+                                                let (open_label, save_label) =
+                                                    ("Open File…", "Save");
 
                                                 let open_app = file_app.clone();
                                                 let menu = menu
@@ -204,7 +293,42 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
                                                                 );
                                                             }
                                                         },
-                                                    ))
+                                                    ));
+                                                #[cfg(not(target_family = "wasm"))]
+                                                let menu = {
+                                                    let open_folder_app = file_app.clone();
+                                                    let close_folder_item = if has_open_directory {
+                                                        command_item(
+                                                            "Close Folder",
+                                                            &file_app,
+                                                            || AppCommand::CloseDirectory,
+                                                        )
+                                                    } else {
+                                                        PopupMenuItem::new("Close Folder")
+                                                            .disabled(true)
+                                                    };
+                                                    menu.item(
+                                                        PopupMenuItem::new("Open Folder…")
+                                                            .on_click(
+                                                                move |_, window, application| {
+                                                                    if let Some(entity) =
+                                                                        open_folder_app.upgrade()
+                                                                    {
+                                                                        entity.update(
+                                                                            application,
+                                                                            |app, context| {
+                                                                                app.prompt_open_directory(
+                                                                                    window, context,
+                                                                                );
+                                                                            },
+                                                                        );
+                                                                    }
+                                                                },
+                                                            ),
+                                                    )
+                                                    .item(close_folder_item)
+                                                };
+                                                let menu = menu
                                                     .separator()
                                                     .item(
                                                         PopupMenuItem::new(save_label)
@@ -377,27 +501,46 @@ pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
         .map(|tab| {
             let tab_id = tab.id();
             let label = tab.display_title(context);
-            Tab::new().label(label).suffix(
-                div()
-                    .pl_1()
-                    .on_mouse_down(MouseButton::Left, |_event, _window, application| {
-                        application.stop_propagation();
-                    })
-                    .child(
-                        Button::new(("close-tab", tab_id))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::X)
-                            .tooltip("Close tab")
-                            .on_click(context.listener(move |this, _event, window, context| {
+            let is_preview = tab.is_preview(context);
+            Tab::new()
+                .label(label)
+                .when(is_preview, |tab_item| tab_item.italic())
+                .when(is_preview, |tab_item| {
+                    tab_item.on_click(context.listener(
+                        move |this, event: &ClickEvent, window, context| {
+                            if event.click_count() >= 2 {
                                 this.dispatch_command_in_window(
-                                    AppCommand::CloseTab(tab_id),
+                                    AppCommand::PromotePreviewTab(tab_id),
                                     window,
                                     context,
                                 );
-                            })),
-                    ),
-            )
+                            }
+                        },
+                    ))
+                })
+                .suffix(
+                    div()
+                        .pl_1()
+                        .on_mouse_down(MouseButton::Left, |_event, _window, application| {
+                            application.stop_propagation();
+                        })
+                        .child(
+                            Button::new(("close-tab", tab_id))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::X)
+                                .tooltip("Close tab")
+                                .on_click(context.listener(
+                                    move |this, _event, window, context| {
+                                        this.dispatch_command_in_window(
+                                            AppCommand::CloseTab(tab_id),
+                                            window,
+                                            context,
+                                        );
+                                    },
+                                )),
+                        ),
+                )
         })
         .collect();
 
@@ -424,115 +567,6 @@ pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
                         );
                     }))
                     .children(tabs),
-            )
-            .into_any_element(),
-    )
-}
-
-/// Renders the collapsible document outline sidebar when open.
-pub fn render_sidebar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> Option<AnyElement> {
-    if !app.query(SidebarOpen, context) {
-        return None;
-    }
-
-    let theme = context.theme();
-    let headings = app.query(ActiveOutlineHeadings, context);
-    let cursor_offset = app.active_cursor_byte_offset(context);
-    let active_heading_index = headings
-        .iter()
-        .rposition(|heading| heading.line_offset <= cursor_offset);
-
-    let items: Vec<AnyElement> = if headings.is_empty() {
-        vec![
-            div()
-                .flex_shrink_0()
-                .px_2()
-                .py_1()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child("No headings yet")
-                .into_any_element(),
-        ]
-    } else {
-        headings
-            .into_iter()
-            .enumerate()
-            .map(|(index, heading)| {
-                let is_active = active_heading_index == Some(index);
-                let indent = px(8.0 + f32::from(heading.level.saturating_sub(1)) * 12.0);
-                let target_offset = heading.content_offset;
-
-                div()
-                    .id(("outline-heading", index))
-                    .flex_shrink_0()
-                    .w_full()
-                    .pl(indent)
-                    .pr_2()
-                    .py_1()
-                    .rounded(theme.radius)
-                    .text_xs()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .cursor_pointer()
-                    .when(is_active, |row| {
-                        row.bg(theme.secondary)
-                            .text_color(theme.secondary_foreground)
-                            .font_weight(FontWeight::MEDIUM)
-                    })
-                    .when(!is_active, |row| {
-                        row.text_color(theme.muted_foreground)
-                            .hover(|style| style.bg(theme.secondary).text_color(theme.foreground))
-                    })
-                    .on_click(context.listener(move |this, _event, window, context| {
-                        this.dispatch_command_in_window(
-                            AppCommand::JumpToOffset(target_offset),
-                            window,
-                            context,
-                        );
-                    }))
-                    .child(heading.text)
-                    .into_any_element()
-            })
-            .collect()
-    };
-
-    Some(
-        div()
-            .w(px(210.0))
-            .h_full()
-            .min_h_0()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .bg(theme.sidebar)
-            .border_r_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .px_4()
-                    .pt_3()
-                    .pb_2()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.muted_foreground)
-                    .child("Outline"),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .px_2()
-                    .pb_2()
-                    .overflow_y_scrollbar()
-                    .id("outline-list")
-                    .children(items),
             )
             .into_any_element(),
     )

@@ -158,6 +158,7 @@ pub struct DocumentTab {
     title: SharedString,
     path: Option<PathBuf>,
     is_untitled: bool,
+    is_preview: Cell<bool>,
     saved_source: String,
     #[cfg(not(target_family = "wasm"))]
     save_generation: u64,
@@ -230,6 +231,7 @@ impl DocumentTab {
             title: title.into(),
             path,
             is_untitled: false,
+            is_preview: Cell::new(false),
             saved_source,
             #[cfg(not(target_family = "wasm"))]
             save_generation: 0,
@@ -256,6 +258,24 @@ impl DocumentTab {
 
     pub(crate) fn is_empty_untitled(&self, context: &App) -> bool {
         self.is_untitled && self.source(context).is_some_and(str::is_empty)
+    }
+
+    /// Returns whether this tab is currently a preview tab, automatically promoting it
+    /// to permanent once local edits occur.
+    pub fn is_preview(&self, context: &App) -> bool {
+        if self.is_preview.get() && self.is_dirty(context) {
+            self.is_preview.set(false);
+        }
+        self.is_preview.get()
+    }
+
+    pub(crate) fn set_preview(&self, preview: bool) {
+        self.is_preview.set(preview);
+    }
+
+    /// Promotes a preview tab to a permanent tab. Returns `true` if its state changed.
+    pub(crate) fn promote_preview(&self) -> bool {
+        self.is_preview.replace(false)
     }
 
     pub(crate) fn set_soft_breaks_visible<V: 'static>(
@@ -521,34 +541,11 @@ mod metadata;
 #[cfg(test)]
 mod tests;
 
+use self::metadata::clamp_to_char_boundary;
 pub use self::metadata::{
-    compute_document_stats, extract_outline_headings, heading_slug, resolve_heading_anchor_offset,
+    compute_document_stats, extract_outline_headings, heading_slug, next_active_index_after_close,
+    resolve_heading_anchor_offset,
 };
-
-/// Computes the next active tab index after removing the tab at `closed_index` from `tab_count`.
-pub fn next_active_index_after_close(
-    tab_count: usize,
-    active_index: usize,
-    closed_index: usize,
-) -> usize {
-    let remaining = tab_count.saturating_sub(1);
-    if remaining == 0 {
-        return 0;
-    }
-    if closed_index < active_index {
-        active_index.saturating_sub(1)
-    } else {
-        active_index.min(remaining - 1)
-    }
-}
-
-pub(crate) fn clamp_to_char_boundary(text: &str, byte_offset: usize) -> usize {
-    let mut clamped = byte_offset.min(text.len());
-    while clamped > 0 && !text.is_char_boundary(clamped) {
-        clamped -= 1;
-    }
-    clamped
-}
 
 fn log_registration_error(feature: &str, error: &ExtensionRegistrationError) {
     #[cfg(target_family = "wasm")]

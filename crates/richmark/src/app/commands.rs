@@ -37,6 +37,18 @@ pub fn register_keybindings(context: &mut App) {
     context.bind_keys(bindings);
 }
 
+/// Which panel is active inside the collapsible sidebar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(target_family = "wasm", derive(serde::Deserialize, serde::Serialize))]
+#[cfg_attr(target_family = "wasm", serde(rename_all = "snake_case"))]
+pub enum SidebarPanel {
+    /// Active document's heading outline.
+    #[default]
+    Outline,
+    /// App-level open directory tree.
+    Files,
+}
+
 /// A change requested by an app control or host integration.
 #[derive(Debug)]
 #[cfg_attr(target_family = "wasm", derive(serde::Deserialize))]
@@ -80,8 +92,32 @@ pub enum AppCommand {
     SelectTab(usize),
     /// Close the document tab matching the given tab identifier.
     CloseTab(u64),
+    /// Promote a preview tab to a permanent tab.
+    PromotePreviewTab(u64),
     /// Show or hide the collapsible document sidebar.
     SetSidebarOpen(bool),
+    /// Switch the active sidebar panel while remembering the selection across toggles.
+    SetSidebarPanel(SidebarPanel),
+    /// Open a directory at the app level without modifying open document tabs.
+    #[cfg(not(target_family = "wasm"))]
+    OpenDirectory(PathBuf),
+    /// Close the app-level open directory while keeping all open document tabs intact.
+    #[cfg(not(target_family = "wasm"))]
+    CloseDirectory,
+    /// Refresh the open directory tree from disk.
+    #[cfg(not(target_family = "wasm"))]
+    RefreshDirectory,
+    /// Expand or collapse a subdirectory inside the open directory tree.
+    #[cfg(not(target_family = "wasm"))]
+    ToggleDirectoryEntry(PathBuf),
+    /// Open a filesystem path into a tab (or focus it if already open).
+    #[cfg(not(target_family = "wasm"))]
+    OpenFilePath {
+        /// Filesystem path to open.
+        path: PathBuf,
+        /// When true, open or reuse a preview tab; when false, open or promote a permanent tab.
+        preview: bool,
+    },
     /// Show or hide the footer status bar.
     SetFooterVisible(bool),
     /// Cycle the document metric shown in the footer status bar.
@@ -184,6 +220,30 @@ impl AppQuery for SidebarOpen {
 
     fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
         app.sidebar_open()
+    }
+}
+
+/// Which sidebar panel is currently selected (persisted across sidebar toggles).
+pub struct ActiveSidebarPanel;
+
+impl AppQuery for ActiveSidebarPanel {
+    type Output = SidebarPanel;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.sidebar_panel()
+    }
+}
+
+/// Root path of the app-level open directory, if one is open.
+#[cfg(not(target_family = "wasm"))]
+pub struct OpenDirectoryPath;
+
+#[cfg(not(target_family = "wasm"))]
+impl AppQuery for OpenDirectoryPath {
+    type Output = Option<PathBuf>;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.open_directory().map(|dir| dir.root().to_path_buf())
     }
 }
 

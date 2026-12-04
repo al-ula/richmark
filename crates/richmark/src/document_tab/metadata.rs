@@ -1,4 +1,4 @@
-use crate::document_tab::{DocumentStats, OutlineHeading, clamp_to_char_boundary};
+use crate::document_tab::{DocumentStats, OutlineHeading};
 use gpui_kit::SharedString;
 use std::collections::HashMap;
 
@@ -560,4 +560,29 @@ pub fn compute_document_stats(source: &str, cursor_byte_offset: usize) -> Docume
         words,
         characters,
     }
+}
+
+/// Computes the next active tab index after removing the tab at `closed_index` from `tab_count`.
+pub fn next_active_index_after_close(
+    tab_count: usize,
+    active_index: usize,
+    closed_index: usize,
+) -> usize {
+    let remaining = tab_count.saturating_sub(1);
+    if remaining == 0 {
+        return 0;
+    }
+    if closed_index < active_index {
+        active_index.saturating_sub(1)
+    } else {
+        active_index.min(remaining - 1)
+    }
+}
+
+pub(crate) fn clamp_to_char_boundary(text: &str, byte_offset: usize) -> usize {
+    let mut clamped = byte_offset.min(text.len());
+    while clamped > 0 && !text.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
+    clamped
 }

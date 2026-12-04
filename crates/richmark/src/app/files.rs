@@ -1,16 +1,15 @@
 #[cfg(not(target_family = "wasm"))]
 use super::commands::AppCommand;
 use crate::RichmarkApp;
+use crate::document_tab::DocumentTab;
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::{App, Context, SharedString, Window};
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::{AppContext as _, Task};
 use gpui_rich::model::command::CommandOutcome;
+use std::path::PathBuf;
 #[cfg(not(target_family = "wasm"))]
-use std::{
-    io::Write as _,
-    path::{Path, PathBuf},
-};
+use std::{io::Write as _, path::Path};
 
 impl RichmarkApp {
     /// Opens a native file dialog to load a UTF-8 Markdown document into a new tab.
@@ -42,28 +41,15 @@ impl RichmarkApp {
                     let Some(path) = selection.into_iter().next() else {
                         return;
                     };
-                    let source = match std::fs::read_to_string(&path) {
-                        Ok(contents) => contents,
-                        Err(error) => {
-                            eprintln!("richmark: failed to read {}: {error}", path.display());
-                            return;
-                        }
-                    };
-                    let title = path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or("Untitled")
-                        .to_string();
 
                     let update_result =
                         async_app.update_window(window_handle, |_root, window, application| {
                             if let Some(app_entity) = weak_app.upgrade() {
                                 app_entity.update(application, |app, context| {
                                     app.dispatch_command_in_window(
-                                        AppCommand::OpenDocument {
-                                            title,
-                                            source,
-                                            path: Some(path),
+                                        AppCommand::OpenFilePath {
+                                            path,
+                                            preview: false,
                                         },
                                         window,
                                         context,
@@ -145,7 +131,13 @@ impl RichmarkApp {
             .path()
             .and_then(Path::parent)
             .filter(|path| path.is_absolute())
-            .map_or_else(std::env::current_dir, |path| Ok(path.to_path_buf()));
+            .map(Path::to_path_buf)
+            .or_else(|| {
+                self.open_directory
+                    .as_ref()
+                    .map(|open_dir| open_dir.root().to_path_buf())
+            })
+            .map_or_else(std::env::current_dir, Ok);
         let directory = match directory {
             Ok(directory) => directory,
             Err(error) => {
@@ -237,6 +229,57 @@ impl RichmarkApp {
         tab.record_saved_path(path, source);
         context.notify();
         CommandOutcome::Executed
+    }
+
+    pub(crate) fn open_document(
+        &mut self,
+        title: impl Into<SharedString>,
+        path: Option<PathBuf>,
+        source: String,
+        context: &mut Context<Self>,
+    ) {
+        let id = self.allocate_tab_id();
+        #[cfg(not(target_family = "wasm"))]
+        if let (Some(watcher), Some(watch_path)) = (self.file_watcher.as_mut(), path.as_deref())
+            && let Err(error) = watcher.watch_tab(id, watch_path)
+        {
+            eprintln!(
+                "richmark: failed to watch {}: {error}",
+                watch_path.display()
+            );
+        }
+        let tab = DocumentTab::new(id, title, path, source, self.soft_breaks_visible, context);
+        tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
+        if let [existing] = self.tabs.as_mut_slice()
+            && existing.is_empty_untitled(context)
+        {
+            *existing = tab;
+        } else {
+            self.tabs.push(tab);
+        }
+        self.active_tab_index = self.tabs.len() - 1;
+        context.notify();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn matching_watched_tabs(
+        &self,
+        changed_paths: &std::collections::HashSet<PathBuf>,
+    ) -> Vec<(u64, PathBuf, u64)> {
+        self.file_watcher
+            .as_ref()
+            .map(|watcher| watcher.matching_tabs(changed_paths))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(tab_id, path)| {
+                let tab = self.tabs.iter().find(|tab| tab.id() == tab_id)?;
+                Some((tab_id, path, tab.save_generation()))
+            })
+            .collect()
+    }
+
+    pub(super) fn report_error(&self, message: impl Into<SharedString>, context: &mut App) {
+        self.report_save_error(message, context);
     }
 
     pub(super) fn report_save_error(&self, message: impl Into<SharedString>, context: &mut App) {

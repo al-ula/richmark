@@ -1,0 +1,64 @@
+name: Release Richmark
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: Build Linux binary & create GitHub Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libwayland-dev \
+            libx11-dev \
+            libx11-xcb-dev \
+            libxcb1-dev \
+            libxcb-xkb-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libvulkan-dev
+      - name: Set up Rust toolchain
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: gpui-linux
+      - name: Build release binary
+        run: cargo build -p richmark --release --locked
+      - name: Package Linux artifact
+        run: |
+          mkdir -p dist
+          archive="richmark-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu.tar.gz"
+          tar -czf "dist/${archive}" -C target/release richmark
+          (cd dist && sha256sum "${archive}" > "${archive}.sha256")
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive="richmark-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu.tar.gz"
+          prerelease_args=()
+          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
+            prerelease_args+=(--prerelease)
+          fi
+          gh release create "${GITHUB_REF_NAME}" \
+            "dist/${archive}" \
+            "dist/${archive}.sha256" \
+            --title "Richmark ${GITHUB_REF_NAME}" \
+            --generate-notes \
+            "${prerelease_args[@]}"

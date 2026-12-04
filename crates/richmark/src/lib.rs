@@ -2,6 +2,8 @@
 
 pub mod app;
 pub mod chrome;
+#[cfg(not(target_family = "wasm"))]
+pub mod directory_tree;
 pub mod document_tab;
 #[cfg(not(target_family = "wasm"))]
 pub mod file_watcher;

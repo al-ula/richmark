@@ -3,14 +3,20 @@
 //! App chrome uses the active gpui-kit theme; each tab's editor uses its gpui-rich projection.
 
 pub mod commands;
+#[cfg(not(target_family = "wasm"))]
+mod directory;
 mod files;
 pub(crate) mod syntax_theme;
 pub(crate) mod theme_settings;
 mod window;
 
-use self::commands::{AppCommand, AppQuery, SourceRevealed};
+use self::commands::{AppCommand, AppQuery, SidebarPanel, SourceRevealed};
+#[cfg(not(target_family = "wasm"))]
+use self::directory::spawn_directory_watch_task;
 #[cfg(not(target_family = "wasm"))]
 use self::files::spawn_file_watch_task;
+#[cfg(not(target_family = "wasm"))]
+use crate::directory_tree::{DirectoryWatcher, OpenDirectory, normalize_path};
 use crate::document_tab::{
     DocumentStats, DocumentTab, OutlineHeading, StatusMetric, next_active_index_after_close,
     resolve_heading_anchor_offset,
@@ -38,6 +44,9 @@ pub struct RichmarkApp {
     next_untitled_number: usize,
     tab_scroll_handle: ScrollHandle,
     sidebar_open: bool,
+    sidebar_panel: SidebarPanel,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) open_directory: Option<OpenDirectory>,
     footer_visible: bool,
     soft_breaks_visible: bool,
     hard_break_markers_visible: bool,
@@ -46,6 +55,10 @@ pub struct RichmarkApp {
     pub(crate) file_watcher: Option<FileWatcher>,
     #[cfg(not(target_family = "wasm"))]
     _file_watch_task: Option<Task<()>>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) directory_watcher: Option<DirectoryWatcher>,
+    #[cfg(not(target_family = "wasm"))]
+    _directory_watch_task: Option<Task<()>>,
     _theme_subscription: Subscription,
     _appearance_subscription: Subscription,
 }
@@ -97,6 +110,18 @@ impl RichmarkApp {
             }
         };
 
+        #[cfg(not(target_family = "wasm"))]
+        let (directory_watcher, directory_watch_task) = match DirectoryWatcher::new() {
+            Ok((watcher, receiver)) => {
+                let task = spawn_directory_watch_task(receiver, context);
+                (Some(watcher), Some(task))
+            }
+            Err(error) => {
+                eprintln!("richmark: failed to start directory watcher: {error}");
+                (None, None)
+            }
+        };
+
         Self {
             window: window.window_handle(),
             focus_handle: context.focus_handle(),
@@ -106,6 +131,9 @@ impl RichmarkApp {
             next_untitled_number: 2,
             tab_scroll_handle: ScrollHandle::new(),
             sidebar_open: false,
+            sidebar_panel: SidebarPanel::default(),
+            #[cfg(not(target_family = "wasm"))]
+            open_directory: None,
             footer_visible: true,
             soft_breaks_visible: false,
             hard_break_markers_visible: false,
@@ -114,6 +142,10 @@ impl RichmarkApp {
             file_watcher,
             #[cfg(not(target_family = "wasm"))]
             _file_watch_task: file_watch_task,
+            #[cfg(not(target_family = "wasm"))]
+            directory_watcher,
+            #[cfg(not(target_family = "wasm"))]
+            _directory_watch_task: directory_watch_task,
             _theme_subscription: theme_subscription,
             _appearance_subscription: appearance_subscription,
         }
@@ -258,6 +290,17 @@ impl RichmarkApp {
                 context.notify();
                 CommandOutcome::Executed
             }
+            AppCommand::PromotePreviewTab(tab_id) => {
+                let Some(tab) = self.tabs.iter().find(|tab| tab.id() == tab_id) else {
+                    return CommandOutcome::NoOp;
+                };
+                if tab.promote_preview() {
+                    context.notify();
+                    CommandOutcome::Executed
+                } else {
+                    CommandOutcome::NoOp
+                }
+            }
             AppCommand::SetSidebarOpen(open) => {
                 if self.sidebar_open == open {
                     return CommandOutcome::NoOp;
@@ -265,6 +308,26 @@ impl RichmarkApp {
                 self.sidebar_open = open;
                 context.notify();
                 CommandOutcome::Executed
+            }
+            AppCommand::SetSidebarPanel(panel) => {
+                if self.sidebar_panel == panel {
+                    return CommandOutcome::NoOp;
+                }
+                self.sidebar_panel = panel;
+                context.notify();
+                CommandOutcome::Executed
+            }
+            #[cfg(not(target_family = "wasm"))]
+            AppCommand::OpenDirectory(path) => self.open_directory_path(path, context),
+            #[cfg(not(target_family = "wasm"))]
+            AppCommand::CloseDirectory => self.close_directory(context),
+            #[cfg(not(target_family = "wasm"))]
+            AppCommand::RefreshDirectory => self.refresh_directory(context),
+            #[cfg(not(target_family = "wasm"))]
+            AppCommand::ToggleDirectoryEntry(path) => self.toggle_directory_entry(path, context),
+            #[cfg(not(target_family = "wasm"))]
+            AppCommand::OpenFilePath { path, preview } => {
+                self.open_file_path(path, preview, context)
             }
             AppCommand::SetFooterVisible(visible) => {
                 if self.footer_visible == visible {
@@ -362,10 +425,14 @@ impl RichmarkApp {
                 | AppCommand::ReloadFromDisk(_)
                 | AppCommand::SelectTab(_)
                 | AppCommand::CloseTab(_)
+                | AppCommand::PromotePreviewTab(_)
         ) || matches!(
             &command,
             AppCommand::ActivateLink(href) if href.starts_with('#')
         );
+        #[cfg(not(target_family = "wasm"))]
+        let focus_on_execute =
+            focus_on_execute || matches!(command, AppCommand::OpenFilePath { preview: false, .. });
         if always_focus {
             self.focus_active_editor(window, context);
         }
@@ -420,6 +487,22 @@ impl RichmarkApp {
         self.sidebar_open
     }
 
+    pub(crate) fn sidebar_panel(&self) -> SidebarPanel {
+        self.sidebar_panel
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn open_directory(&self) -> Option<&OpenDirectory> {
+        self.open_directory.as_ref()
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn active_tab_canonical_path(&self) -> Option<PathBuf> {
+        self.active_tab()
+            .and_then(DocumentTab::path)
+            .map(normalize_path)
+    }
+
     pub(crate) fn footer_visible(&self) -> bool {
         self.footer_visible
     }
@@ -457,23 +540,6 @@ impl RichmarkApp {
             .is_some_and(DocumentTab::has_external_change)
     }
 
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn matching_watched_tabs(
-        &self,
-        changed_paths: &std::collections::HashSet<PathBuf>,
-    ) -> Vec<(u64, PathBuf, u64)> {
-        self.file_watcher
-            .as_ref()
-            .map(|watcher| watcher.matching_tabs(changed_paths))
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(tab_id, path)| {
-                let tab = self.tabs.iter().find(|tab| tab.id() == tab_id)?;
-                Some((tab_id, path, tab.save_generation()))
-            })
-            .collect()
-    }
-
     pub(crate) fn active_cursor_byte_offset(&self, context: &App) -> usize {
         self.active_tab()
             .map(|tab| tab.cursor_byte_offset(context))
@@ -489,7 +555,7 @@ impl RichmarkApp {
         self.tabs.get(self.active_tab_index)
     }
 
-    fn allocate_tab_id(&mut self) -> u64 {
+    pub(super) fn allocate_tab_id(&mut self) -> u64 {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         id
@@ -509,36 +575,6 @@ impl RichmarkApp {
         );
         tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
         tab
-    }
-
-    pub(crate) fn open_document(
-        &mut self,
-        title: impl Into<SharedString>,
-        path: Option<PathBuf>,
-        source: String,
-        context: &mut Context<Self>,
-    ) {
-        let id = self.allocate_tab_id();
-        #[cfg(not(target_family = "wasm"))]
-        if let (Some(watcher), Some(watch_path)) = (self.file_watcher.as_mut(), path.as_deref())
-            && let Err(error) = watcher.watch_tab(id, watch_path)
-        {
-            eprintln!(
-                "richmark: failed to watch {}: {error}",
-                watch_path.display()
-            );
-        }
-        let tab = DocumentTab::new(id, title, path, source, self.soft_breaks_visible, context);
-        tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
-        if let [existing] = self.tabs.as_mut_slice()
-            && existing.is_empty_untitled(context)
-        {
-            *existing = tab;
-        } else {
-            self.tabs.push(tab);
-        }
-        self.active_tab_index = self.tabs.len() - 1;
-        context.notify();
     }
 
     pub(crate) fn focus_handle(&self) -> FocusHandle {
