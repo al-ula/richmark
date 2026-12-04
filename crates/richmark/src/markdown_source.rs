@@ -149,12 +149,14 @@ impl SourcePresentation for MarkdownSourcePresentation {
     }
 }
 
+mod extensions;
 mod formatting;
 #[cfg(test)]
 mod tests;
 
+use self::extensions::plan_extension_edit;
 use self::formatting::{
-    plan_extension_edit, plan_insert_horizontal_rule, plan_insert_table, plan_outdent,
-    plan_pipe_table, plan_set_heading, plan_toggle_blockquote, plan_toggle_code_block,
-    plan_toggle_list, plan_toggle_mark,
+    plan_insert_horizontal_rule, plan_insert_table, plan_outdent, plan_pipe_table,
+    plan_set_heading, plan_toggle_blockquote, plan_toggle_code_block, plan_toggle_list,
+    plan_toggle_mark,
 };

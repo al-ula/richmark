@@ -8,7 +8,9 @@ use crate::document_tab::{
 fn slash_commands_commit_to_markdown_in_one_undo_step() {
     use crate::document_tab::configure_document_view;
     use crate::markdown_source::MarkdownSourcePresentation;
+    use crate::media_picker::{IMAGE_PICKER_OVERLAY_ID, LINK_PICKER_OVERLAY_ID};
     use gpui_kit::{App, AppContext as _, WindowOptions};
+    use gpui_rich::gpui::overlay::OverlayId;
     use gpui_rich::gpui::view::RichDocumentView;
     use gpui_rich::gpui::view::{Enter, register_default_keybindings};
     use gpui_rich::model::command::{CommandOutcome, RichCommand};
@@ -52,6 +54,21 @@ fn slash_commands_commit_to_markdown_in_one_undo_step() {
                         "",
                         "```flowchart\r\nstart=>start: Start\r\nend=>end: Done\r\nstart->end\r\n```\r\n",
                     ),
+                    (
+                        "/link https://rust-lang.org Rust Lang",
+                        "",
+                        "[Rust Lang](https://rust-lang.org)",
+                    ),
+                    (
+                        "/image assets/diagram.png System Overview",
+                        "",
+                        "![System Overview](assets/diagram.png)",
+                    ),
+                    (
+                        "/image assets/architecture-diagram.png",
+                        " suffix",
+                        "![architecture diagram](assets/architecture-diagram.png)",
+                    ),
                 ] {
                     let prefix = "Keep **this**.\r\n\r\n";
                     let original = format!("{prefix}{query}{suffix}");
@@ -87,6 +104,37 @@ fn slash_commands_commit_to_markdown_in_one_undo_step() {
                         );
                         assert_eq!(editor.source_buffer().expect("source").text(), original);
                         assert_eq!(editor.source_selection(), Some(caret..caret));
+                    });
+                }
+
+                for (query, overlay_id) in [
+                    ("/link", LINK_PICKER_OVERLAY_ID),
+                    ("/image", IMAGE_PICKER_OVERLAY_ID),
+                ] {
+                    let prefix = "# Overview\r\n\r\n";
+                    let original = format!("{prefix}{query}");
+                    let caret = original.len();
+                    window
+                        .update(application, |_, window, application| {
+                            let focus = editor.read(application).focus_handle.clone();
+                            window.focus(&focus, application);
+                            editor.update(application, |editor, context| {
+                                editor.set_source_buffer(SourceBuffer::new(original.clone()), context);
+                                editor.select_source(caret, caret, context);
+                                assert!(editor.trigger_completion(context));
+                            });
+                            window.draw(application).clear(application);
+                            focus.dispatch_action(&Enter, window, application);
+                            // Draw twice so the picker mounts, focuses its input, and processes
+                            // the resulting document blur without dismissing the overlay.
+                            window.draw(application).clear(application);
+                            window.draw(application).clear(application);
+                        })
+                        .expect("open picker overlay");
+                    editor.update(application, |editor, context| {
+                        assert_eq!(editor.source_buffer().expect("source").text(), prefix);
+                        assert!(editor.has_overlay(&OverlayId::new(overlay_id)));
+                        editor.remove_overlay(&OverlayId::new(overlay_id), context);
                     });
                 }
             }));

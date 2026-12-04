@@ -40,6 +40,16 @@ On Linux, `gpui-kit` transitively uses `yeslogic-fontconfig-sys`, which queries 
   * Update the active plan file when finishing a step or phase to record completed work and current status.
   * Clean up completed plans once all phases finish, folding any lasting architectural changes into rustdocs and removing or archiving the finished plan file.
 
+## UI Design Guidelines
+
+* **Keep UI copy minimal**: Use concise labels, icons, tooltips, and direct visual cues. Omit explanatory prose, helper paragraphs, and redundant descriptions unless necessary for understanding or action.
+* **Use a simple, functional style**: Keep interfaces clean, understated, and focused on the user's task. Avoid decorative chrome, visual clutter, unnecessary borders, and superfluous animations.
+* **Follow core design principles**:
+  * **Visual hierarchy**: Differentiate primary actions, secondary controls, and supporting metadata through scale, weight, contrast, and spacing.
+  * **Alignment and spacing**: Use consistent spacing scales, clear grouping by proximity, and clean alignment across panels, toolbars, and popovers.
+  * **Consistency and restraint**: Reuse established patterns, controls, and theme tokens so similar elements behave and look alike. Reserve accent colors for meaningful emphasis and active states.
+  * **Clarity and affordance**: Make interactive states (hover, active, focus, disabled) clear, maintain readable contrast, and keep layouts calm and scannable.
+
 ## `gpui-rich` UI & Styling Guidelines
 
 * **Keep `RichTheme` domains strictly separated (`src/gpui/theme.rs`)**: Every token belongs to one domain (`canvas`, `paper`, `blocks`, `ui`, `scrollbar`, `debug`). Scope `paper.*` exclusively to the Layer 0 paper sheet, `blocks.*` exclusively to built-in document blocks and inline content, and `canvas.selection_background` exclusively to text selection. Use `theme.ui.*` for all popovers, menus, buttons, dividers, embedded cards, inputs, resize handles, and error states.

@@ -10,6 +10,7 @@ pub mod footnote_picker;
 pub mod markdown_codec;
 pub mod markdown_input;
 pub mod markdown_source;
+pub mod media_picker;
 pub mod slash_commands;
 pub mod table_picker;
 pub mod table_size_picker;

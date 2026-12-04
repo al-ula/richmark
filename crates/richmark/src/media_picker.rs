@@ -1,0 +1,293 @@
+//! Caret-anchored link and image picker extensions for [`RichDocumentView`].
+//!
+//! Opens interactive popovers when `/link` or `/image` is invoked without arguments, while
+//! keeping `/link <url> [text]` and `/image <url> [alt]` as single-step direct insertions.
+
+mod image_view;
+mod link_view;
+
+use self::image_view::ImagePickerView;
+use self::link_view::LinkPickerView;
+use crate::document_tab::{extract_outline_headings, heading_slug};
+use crate::slash_commands::{InsertImage, InsertLink};
+use gpui_kit::{AppContext as _, Context, Entity, IntoElement as _};
+use gpui_rich::gpui::{
+    extension::{ExtensionPlugin, ExtensionRegistrationError, ReadCommandOutcome},
+    overlay::{
+        OverlayAnchor, OverlayDismissPolicy, OverlayId, OverlayKeyAction, OverlayKeyResult,
+        OverlayPlacement, OverlaySpec, OverlayZLayer,
+    },
+    view::{RichDocumentEvent, RichDocumentView},
+};
+use gpui_rich::model::command::{CommandOutcome, ExtensionCommand, ReadOnly, RichCommand};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// Overlay identifier for Richmark's caret-anchored link picker.
+pub const LINK_PICKER_OVERLAY_ID: &str = "richmark.link_picker";
+/// Overlay identifier for Richmark's caret-anchored image picker.
+pub const IMAGE_PICKER_OVERLAY_ID: &str = "richmark.image_picker";
+
+/// Read-only [`ExtensionCommand`] that opens the caret-anchored link picker.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OpenLinkPicker;
+
+impl ExtensionCommand for OpenLinkPicker {
+    const ID: &'static str = "richmark.link.open_picker";
+    type Effect = ReadOnly;
+}
+
+/// Read-only [`ExtensionCommand`] that opens the caret-anchored image picker.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OpenImagePicker;
+
+impl ExtensionCommand for OpenImagePicker {
+    const ID: &'static str = "richmark.image.open_picker";
+    type Effect = ReadOnly;
+}
+
+/// Heading anchor candidate shown in the link picker for internal `#heading` links.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeadingAnchorCandidate {
+    pub level: u8,
+    pub title: String,
+    pub slug: String,
+}
+
+/// Collects in-document heading anchor candidates from `markdown`.
+pub fn collect_heading_anchors(markdown: &str) -> Vec<HeadingAnchorCandidate> {
+    extract_outline_headings(markdown)
+        .into_iter()
+        .filter_map(|heading| {
+            let slug = heading_slug(heading.text.as_ref());
+            if slug.is_empty() {
+                return None;
+            }
+            Some(HeadingAnchorCandidate {
+                level: heading.level,
+                title: heading.text.to_string(),
+                slug,
+            })
+        })
+        .collect()
+}
+
+/// Derives a fallback alt-text label from an image URL or relative file path.
+pub fn fallback_image_alt(source: &str) -> String {
+    let without_fragment = source.split(['?', '#']).next().unwrap_or(source).trim();
+    let filename = without_fragment
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    let stem = filename
+        .rsplit_once('.')
+        .map(|(base, _)| base)
+        .unwrap_or(filename)
+        .trim();
+    if stem.is_empty() {
+        "image".to_owned()
+    } else {
+        stem.replace(['-', '_'], " ")
+    }
+}
+
+/// [`ExtensionPlugin`] installing [`OpenLinkPicker`], [`OpenImagePicker`], and their popovers.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MediaPickerExtension;
+
+impl MediaPickerExtension {
+    /// Creates a [`MediaPickerExtension`].
+    pub const fn new() -> Self {
+        Self
+    }
+}
+
+impl ExtensionPlugin for MediaPickerExtension {
+    fn install(
+        self,
+        view: &mut RichDocumentView,
+        view_context: &mut Context<RichDocumentView>,
+    ) -> Result<(), ExtensionRegistrationError> {
+        view.register_read_command::<OpenLinkPicker>(|_command, _context| {
+            ReadCommandOutcome::Executed
+        })?;
+        view.register_read_command::<OpenImagePicker>(|_command, _context| {
+            ReadCommandOutcome::Executed
+        })?;
+
+        view_context
+            .subscribe_self(move |document_view, event, document_context| {
+                if let RichDocumentEvent::CommandExecuted {
+                    command_id,
+                    outcome,
+                    ..
+                } = event
+                    && *outcome == CommandOutcome::Executed
+                    && document_view.policy().editing.enabled
+                {
+                    if *command_id == OpenLinkPicker::ID {
+                        let headings = document_view
+                            .source_buffer()
+                            .map(|buffer| collect_heading_anchors(buffer.text()))
+                            .unwrap_or_default();
+                        document_view.set_overlay(
+                            build_link_picker_overlay_spec(headings),
+                            document_context,
+                        );
+                    } else if *command_id == OpenImagePicker::ID {
+                        document_view
+                            .set_overlay(build_image_picker_overlay_spec(), document_context);
+                    }
+                }
+            })
+            .detach();
+
+        Ok(())
+    }
+}
+
+pub(super) fn commit_link(
+    document_view: &mut RichDocumentView,
+    url: &str,
+    label: &str,
+    document_context: &mut Context<RichDocumentView>,
+) {
+    document_view.remove_overlay(&OverlayId::new(LINK_PICKER_OVERLAY_ID), document_context);
+    let url = url.trim();
+    if url.is_empty() {
+        return;
+    }
+    let label = label.trim();
+    let effective_label = if label.is_empty() { url } else { label };
+    document_view.dispatch_command(
+        RichCommand::extension(InsertLink::new(url, effective_label)),
+        document_context,
+    );
+}
+
+pub(super) fn commit_image(
+    document_view: &mut RichDocumentView,
+    url: &str,
+    alt: &str,
+    document_context: &mut Context<RichDocumentView>,
+) {
+    document_view.remove_overlay(&OverlayId::new(IMAGE_PICKER_OVERLAY_ID), document_context);
+    let url = url.trim();
+    if url.is_empty() {
+        return;
+    }
+    let alt = alt.trim();
+    let effective_alt = if alt.is_empty() {
+        fallback_image_alt(url)
+    } else {
+        alt.to_owned()
+    };
+    document_view.dispatch_command(
+        RichCommand::extension(InsertImage::new(url, effective_alt)),
+        document_context,
+    );
+}
+
+fn picker_dismiss_policy() -> OverlayDismissPolicy {
+    // Focusing an input inside the picker blurs `RichDocumentView`, so keep the overlay open on
+    // document blur and rely on outside click, selection change, document edit, and Escape.
+    let mut policy = OverlayDismissPolicy::popover();
+    policy.on_blur = false;
+    policy
+}
+
+fn build_link_picker_overlay_spec(headings: Vec<HeadingAnchorCandidate>) -> OverlaySpec {
+    let picker_entity: Rc<RefCell<Option<Entity<LinkPickerView>>>> = Rc::new(RefCell::new(None));
+    let render_entity = Rc::clone(&picker_entity);
+    let key_entity = Rc::clone(&picker_entity);
+
+    OverlaySpec::new(
+        OverlayId::new(LINK_PICKER_OVERLAY_ID),
+        OverlayAnchor::Caret,
+        move |overlay_context, window, application| {
+            let mut slot = render_entity.borrow_mut();
+            let entity = slot
+                .get_or_insert_with(|| {
+                    let view_entity = overlay_context.view.clone();
+                    let candidates = headings.clone();
+                    application.new(|cx| LinkPickerView::new(view_entity, candidates, window, cx))
+                })
+                .clone();
+            entity.into_any_element()
+        },
+    )
+    .with_placement(OverlayPlacement::below_start())
+    .with_z_layer(OverlayZLayer::Menu)
+    .with_dismiss_policy(picker_dismiss_policy())
+    .with_key_handler(
+        move |action, document_view, window, document_context| match action {
+            OverlayKeyAction::Escape => {
+                document_view
+                    .remove_overlay(&OverlayId::new(LINK_PICKER_OVERLAY_ID), document_context);
+                OverlayKeyResult::Handled
+            }
+            OverlayKeyAction::Up => {
+                if let Some(entity) = key_entity.borrow().as_ref() {
+                    entity.update(document_context, |picker, cx| picker.move_selection(-1, cx));
+                }
+                OverlayKeyResult::Handled
+            }
+            OverlayKeyAction::Down => {
+                if let Some(entity) = key_entity.borrow().as_ref() {
+                    entity.update(document_context, |picker, cx| picker.move_selection(1, cx));
+                }
+                OverlayKeyResult::Handled
+            }
+            OverlayKeyAction::Enter => {
+                if let Some(entity) = key_entity.borrow().as_ref() {
+                    entity.update(document_context, |picker, cx| {
+                        picker.confirm_selected(window, cx)
+                    });
+                }
+                OverlayKeyResult::Handled
+            }
+            _ => OverlayKeyResult::PassThrough,
+        },
+    )
+}
+
+fn build_image_picker_overlay_spec() -> OverlaySpec {
+    let picker_entity: Rc<RefCell<Option<Entity<ImagePickerView>>>> = Rc::new(RefCell::new(None));
+    let render_entity = Rc::clone(&picker_entity);
+    let key_entity = Rc::clone(&picker_entity);
+
+    OverlaySpec::new(
+        OverlayId::new(IMAGE_PICKER_OVERLAY_ID),
+        OverlayAnchor::Caret,
+        move |overlay_context, window, application| {
+            let mut slot = render_entity.borrow_mut();
+            let entity = slot
+                .get_or_insert_with(|| {
+                    let view_entity = overlay_context.view.clone();
+                    application.new(|cx| ImagePickerView::new(view_entity, window, cx))
+                })
+                .clone();
+            entity.into_any_element()
+        },
+    )
+    .with_placement(OverlayPlacement::below_start())
+    .with_z_layer(OverlayZLayer::Menu)
+    .with_dismiss_policy(picker_dismiss_policy())
+    .with_key_handler(
+        move |action, document_view, window, document_context| match action {
+            OverlayKeyAction::Escape => {
+                document_view
+                    .remove_overlay(&OverlayId::new(IMAGE_PICKER_OVERLAY_ID), document_context);
+                OverlayKeyResult::Handled
+            }
+            OverlayKeyAction::Enter => {
+                if let Some(entity) = key_entity.borrow().as_ref() {
+                    entity.update(document_context, |picker, cx| picker.confirm(window, cx));
+                }
+                OverlayKeyResult::Handled
+            }
+            _ => OverlayKeyResult::PassThrough,
+        },
+    )
+}

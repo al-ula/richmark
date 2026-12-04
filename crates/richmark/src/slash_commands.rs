@@ -4,6 +4,10 @@
 //! commands into `gpui-rich`'s unified `/` slash command registry so they merge seamlessly with
 //! built-in extension commands (`/mermaid`, `/math`, `/emoji`).
 
+mod media;
+
+pub use self::media::{InsertImage, InsertLink};
+use self::media::{image_command, link_command, plan_insert_image, plan_insert_link};
 use crate::flowchart;
 use crate::footnote_picker::OpenFootnotePicker;
 use crate::table_picker::OpenTablePicker;
@@ -84,6 +88,8 @@ impl ExtensionPlugin for RichmarkSlashExtension {
         _cx: &mut Context<RichDocumentView>,
     ) -> Result<(), ExtensionRegistrationError> {
         view.register_edit_command::<InsertCodeBlock>(plan_insert_code_block)?;
+        view.register_edit_command::<InsertImage>(plan_insert_image)?;
+        view.register_edit_command::<InsertLink>(plan_insert_link)?;
         register_richmark_slash_commands(view)
     }
 }
@@ -147,6 +153,8 @@ fn core_slash_commands() -> Vec<SlashCommandSpec> {
         code_command(),
         horizontal_rule_command(),
         table_command(),
+        link_command(),
+        image_command(),
         footnote_command(),
         flowchart_command(),
     ]
