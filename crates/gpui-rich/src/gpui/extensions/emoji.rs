@@ -2,7 +2,8 @@
 //!
 //! * **`/emoji` insert menu**: registers a slash completion item dispatching the typed
 //!   [`OpenEmojiPicker`] command, which opens a Layer A caret-anchored emoji grid overlay with
-//!   category tabs and full keyboard (`↑↓←→`, `Tab`/`Enter`, `Esc`) and pointer selection.
+//!   live search, category tabs, and full keyboard (`↑↓←→`, `Tab`/`Enter`, `Esc`) and pointer
+//!   selection.
 //! * **`:emojiname` completion menu**: registers a prefix completion provider matching all
 //!   official Unicode emoji shortcodes, display names, and aliases with MRU recency ranking.
 //!
@@ -26,10 +27,7 @@ use crate::gpui::theme::RichTheme;
 use crate::gpui::view::RichDocumentView;
 use crate::model::command::{ExtensionCommand, ReadOnly, RichCommand};
 use crate::model::style::SharedStr;
-use gpui_kit::{
-    AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
-};
+use gpui_kit::{AnyElement, App, Context, Entity, IntoElement, WeakEntity, Window};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -130,6 +128,7 @@ impl ExtensionCommand for OpenEmojiPicker {
 
 /// Snapshot passed to a custom [`EmojiPickerRenderer`] configured on [`EmojiConfig`].
 pub struct EmojiPickerSnapshot<'render> {
+    pub query: &'render str,
     pub active_category: Option<EmojiCategory>,
     pub selected_index: usize,
     pub scroll_row: usize,
@@ -140,6 +139,12 @@ pub struct EmojiPickerSnapshot<'render> {
 }
 
 impl EmojiPickerSnapshot<'_> {
+    /// Updates the active emoji search query and schedules a view repaint.
+    pub fn set_query(&self, query: impl Into<String>, cx: &mut App) {
+        self.state.borrow_mut().picker.set_query(query.into());
+        self.view.update(cx, |_, cx| cx.notify());
+    }
+
     /// Switches the active emoji category filter and schedules a view repaint.
     pub fn select_category(&self, category: Option<EmojiCategory>, cx: &mut App) {
         self.state.borrow_mut().picker.set_category(category);

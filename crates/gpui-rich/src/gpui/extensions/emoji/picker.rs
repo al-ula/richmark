@@ -1,4 +1,9 @@
+mod view;
+
+use super::suggestions::match_emoji_entry;
 use super::*;
+use gpui_kit::AppContext as _;
+use view::EmojiPickerView;
 
 pub(super) struct EmojiRuntimeState {
     pub(super) catalog: Vec<EmojiEntry>,
@@ -23,20 +28,41 @@ impl EmojiRuntimeState {
     }
 
     pub(super) fn filtered_picker_indices(&self) -> Vec<usize> {
-        match self.picker.category {
-            None => (0..self.catalog.len()).collect(),
-            Some(category) => self
-                .catalog
-                .iter()
-                .enumerate()
-                .filter_map(|(index, entry)| (entry.category == category).then_some(index))
-                .collect(),
+        let query = self.picker.query.trim();
+        if query.is_empty() {
+            return match self.picker.category {
+                None => (0..self.catalog.len()).collect(),
+                Some(category) => self
+                    .catalog
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, entry)| (entry.category == category).then_some(index))
+                    .collect(),
+            };
         }
+
+        let mut scored: Vec<(i32, usize)> = Vec::new();
+        for (index, entry) in self.catalog.iter().enumerate() {
+            if let Some(category) = self.picker.category
+                && entry.category != category
+            {
+                continue;
+            }
+            let recent_boost = self.recent_boost(entry.shortcode.as_ref());
+            if entry.glyph.as_ref() == query {
+                scored.push((10_000 + recent_boost, index));
+            } else if let Some((score, _)) = match_emoji_entry(query, entry, recent_boost) {
+                scored.push((score, index));
+            }
+        }
+        scored.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+        scored.into_iter().map(|(_, index)| index).collect()
     }
 }
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct EmojiPickerState {
+    pub(super) query: String,
     pub(super) category: Option<EmojiCategory>,
     pub(super) selected_index: usize,
     pub(super) scroll_row: usize,
@@ -44,7 +70,45 @@ pub(super) struct EmojiPickerState {
 
 impl EmojiPickerState {
     pub(super) fn reset(&mut self) {
+        self.query.clear();
         self.category = None;
+        self.selected_index = 0;
+        self.scroll_row = 0;
+    }
+
+    pub(super) fn set_query(&mut self, query: String) {
+        if self.query != query {
+            self.query = query;
+            self.selected_index = 0;
+            self.scroll_row = 0;
+        }
+    }
+
+    pub(super) fn push_query(&mut self, text: &str) {
+        self.query.push_str(text);
+        self.selected_index = 0;
+        self.scroll_row = 0;
+    }
+
+    pub(super) fn delete_backward(&mut self, clear_all: bool) {
+        if clear_all {
+            self.query.clear();
+        } else {
+            self.query.pop();
+        }
+        self.selected_index = 0;
+        self.scroll_row = 0;
+    }
+
+    pub(super) fn delete_word_backward(&mut self) {
+        let trimmed_len = self.query.trim_end().len();
+        self.query.truncate(trimmed_len);
+        while let Some(character) = self.query.chars().last() {
+            if character.is_whitespace() {
+                break;
+            }
+            self.query.pop();
+        }
         self.selected_index = 0;
         self.scroll_row = 0;
     }
@@ -105,24 +169,68 @@ pub(super) fn build_emoji_picker_overlay_spec(
 ) -> OverlaySpec {
     let render_state = Rc::clone(&state);
     let key_state = Rc::clone(&state);
+    let has_custom_renderer = picker_renderer.is_some();
+    let picker_entity: Rc<RefCell<Option<Entity<EmojiPickerView>>>> = Rc::new(RefCell::new(None));
+
+    // Focusing the built-in picker's search input blurs `RichDocumentView`, so blur dismissal is
+    // handled by `EmojiPickerView`'s own focus subscription instead of the document's `on_blur`.
+    let dismiss_policy = if has_custom_renderer {
+        OverlayDismissPolicy::popover()
+    } else {
+        OverlayDismissPolicy {
+            on_outside_click: true,
+            on_blur: false,
+            on_scroll: false,
+            on_selection_change: true,
+            on_document_edit: true,
+            hover_bridge: false,
+        }
+    };
 
     OverlaySpec::new(
         OverlayId::new(EMOJI_PICKER_OVERLAY_ID),
         OverlayAnchor::Caret,
         move |context, window, cx| {
-            build_emoji_picker_element(
-                &render_state,
-                picker_renderer.as_ref(),
-                context.theme,
-                context.view.clone(),
-                window,
-                cx,
-            )
+            if let Some(renderer) = picker_renderer.as_ref() {
+                return render_custom_emoji_picker(
+                    &render_state,
+                    renderer,
+                    context.theme,
+                    context.view.clone(),
+                    window,
+                    cx,
+                );
+            }
+
+            let mut slot = picker_entity.borrow_mut();
+            let entity = match slot.as_ref() {
+                Some(existing) => {
+                    existing.update(cx, |picker, _| {
+                        picker.sync(context.theme);
+                    });
+                    existing.clone()
+                }
+                None => {
+                    let parent_weak = context.view.downgrade();
+                    let created = cx.new(|cx| {
+                        EmojiPickerView::new(
+                            Rc::clone(&render_state),
+                            context.theme,
+                            parent_weak,
+                            window,
+                            cx,
+                        )
+                    });
+                    *slot = Some(created.clone());
+                    created
+                }
+            };
+            entity.into_any_element()
         },
     )
     .with_placement(OverlayPlacement::below_start())
     .with_z_layer(OverlayZLayer::Menu)
-    .with_dismiss_policy(OverlayDismissPolicy::popover())
+    .with_dismiss_policy(dismiss_policy)
     .with_key_handler(move |action, view, _window, cx| {
         let filtered = key_state.borrow().filtered_picker_indices();
         let total = filtered.len();
@@ -204,15 +312,15 @@ pub(super) fn insert_emoji_via_command(
     }
 }
 
-fn build_emoji_picker_element(
+fn render_custom_emoji_picker(
     state: &Rc<RefCell<EmojiRuntimeState>>,
-    picker_renderer: Option<&EmojiPickerRenderer>,
+    renderer: &EmojiPickerRenderer,
     theme: &RichTheme,
     view: Entity<RichDocumentView>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let (active_category, selected_index, scroll_row, filtered_entries) = {
+    let (query, active_category, selected_index, scroll_row, filtered_entries) = {
         let runtime = state.borrow();
         let indices = runtime.filtered_picker_indices();
         let entries: Vec<EmojiEntry> = indices
@@ -224,6 +332,7 @@ fn build_emoji_picker_element(
             .selected_index
             .min(entries.len().saturating_sub(1));
         (
+            runtime.picker.query.clone(),
             runtime.picker.category,
             clamped_selected,
             runtime.picker.scroll_row,
@@ -231,249 +340,15 @@ fn build_emoji_picker_element(
         )
     };
 
-    if let Some(renderer) = picker_renderer {
-        let snapshot = EmojiPickerSnapshot {
-            active_category,
-            selected_index,
-            scroll_row,
-            entries: &filtered_entries,
-            view,
-            theme,
-            state: Rc::clone(state),
-        };
-        return renderer(&snapshot, window, cx);
-    }
-
-    let shadow = theme.ui.popover_shadow.clone();
-    let item_hover_bg = theme.ui.item_hover_background;
-    let selected_bg = theme.ui.item_selected_background;
-    let selected_fg = theme.ui.item_selected_foreground;
-    let pad_xs = theme.ui.spacing_xs;
-    let pad_sm = theme.ui.spacing_sm;
-    let text_xs = theme.ui.text_xs;
-
-    // Category tabs
-    let tab_options: [(Option<EmojiCategory>, &'static str); 10] = [
-        (None, "All"),
-        (Some(EmojiCategory::Smileys), "Smileys"),
-        (Some(EmojiCategory::People), "People"),
-        (Some(EmojiCategory::Nature), "Nature"),
-        (Some(EmojiCategory::Food), "Food"),
-        (Some(EmojiCategory::Travel), "Travel"),
-        (Some(EmojiCategory::Activities), "Activity"),
-        (Some(EmojiCategory::Objects), "Objects"),
-        (Some(EmojiCategory::Symbols), "Symbols"),
-        (Some(EmojiCategory::Flags), "Flags"),
-    ];
-    let total_tabs = tab_options.len();
-    let mut tabs = gpui_kit::base::Tabs::new("rich-emoji-tabs")
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px((pad_xs * 0.75).max(2.0)));
-    for (tab_index, (category, label)) in tab_options.into_iter().enumerate() {
-        let is_active = active_category == category;
-        let state_for_tab = Rc::clone(state);
-        let view_for_tab = view.clone();
-        let tab = gpui_kit::base::Tab::new(("rich-emoji-tab", tab_index))
-            .selected(is_active)
-            .set_position(tab_index + 1, total_tabs)
-            .px(px((pad_xs * 1.5).max(4.0)))
-            .py(px((pad_xs * 0.75).max(2.0)))
-            .rounded(px(theme.ui.control_radius))
-            .cursor_pointer()
-            .text_size(px(text_xs))
-            .font_weight(if is_active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::NORMAL
-            })
-            .text_color(theme.canvas.muted_text)
-            .styles(move |styles| {
-                styles.selected(move |style| style.bg(selected_bg).text_color(selected_fg))
-            })
-            .hover(move |style| {
-                if is_active {
-                    style
-                } else {
-                    style.bg(item_hover_bg)
-                }
-            })
-            .on_click(move |_, _window, cx| {
-                state_for_tab.borrow_mut().picker.set_category(category);
-                view_for_tab.update(cx, |_, cx| cx.notify());
-            })
-            .child(label);
-        tabs = tabs.child(tab);
-    }
-
-    // 8-column emoji grid window
-    let start_index = scroll_row * PICKER_COLUMNS;
-    let end_index =
-        (start_index + PICKER_COLUMNS * PICKER_VISIBLE_ROWS).min(filtered_entries.len());
-    let total_rows = filtered_entries.len().div_ceil(PICKER_COLUMNS);
-    let max_scroll_row = total_rows.saturating_sub(PICKER_VISIBLE_ROWS);
-    let state_for_wheel = Rc::clone(state);
-    let view_for_wheel = view.clone();
-    let mut grid = div()
-        .id("rich-emoji-grid")
-        .flex()
-        .flex_col()
-        .gap(px((pad_xs * 0.5).max(2.0)))
-        .on_scroll(move |event, _window, cx| {
-            let delta_y = f32::from(event.delta.pixel_delta(px(24.0)).y);
-            let step: isize = if delta_y < -0.5 {
-                1
-            } else if delta_y > 0.5 {
-                -1
-            } else {
-                0
-            };
-            if step == 0 {
-                return;
-            }
-            let changed = {
-                let mut runtime = state_for_wheel.borrow_mut();
-                let next_row = (runtime.picker.scroll_row as isize + step)
-                    .clamp(0, max_scroll_row as isize) as usize;
-                if next_row != runtime.picker.scroll_row {
-                    runtime.picker.scroll_row = next_row;
-                    true
-                } else {
-                    false
-                }
-            };
-            if changed {
-                view_for_wheel.update(cx, |_, cx| cx.notify());
-            }
-            cx.stop_propagation();
-        });
-    for row_start in (start_index..end_index).step_by(PICKER_COLUMNS) {
-        let row_end = (row_start + PICKER_COLUMNS).min(end_index);
-        let mut row = div().flex().items_center().gap(px((pad_xs * 0.5).max(2.0)));
-        for (absolute_index, entry) in filtered_entries
-            .iter()
-            .enumerate()
-            .take(row_end)
-            .skip(row_start)
-        {
-            let is_selected = absolute_index == selected_index;
-            let state_for_hover = Rc::clone(state);
-            let view_for_hover = view.clone();
-            let state_for_click = Rc::clone(state);
-            let view_for_click = view.clone();
-            let entry_for_click = entry.clone();
-
-            row = row.child(
-                gpui_kit::base::Button::new(("rich-emoji-cell", absolute_index))
-                    .focusable(false)
-                    .selected(is_selected)
-                    .accessibility_label(entry.name.as_ref().to_owned())
-                    .w(px(34.0))
-                    .h(px(32.0))
-                    .rounded(px(theme.ui.control_radius))
-                    .cursor_pointer()
-                    .styles(move |styles| styles.selected(move |style| style.bg(selected_bg)))
-                    .hover(move |style| {
-                        if is_selected {
-                            style
-                        } else {
-                            style.bg(item_hover_bg)
-                        }
-                    })
-                    .on_hover(move |hovered, _window, cx| {
-                        if *hovered {
-                            let changed = {
-                                let mut runtime = state_for_hover.borrow_mut();
-                                if runtime.picker.selected_index != absolute_index {
-                                    runtime.picker.selected_index = absolute_index;
-                                    true
-                                } else {
-                                    false
-                                }
-                            };
-                            if changed {
-                                view_for_hover.update(cx, |_, cx| cx.notify());
-                            }
-                        }
-                    })
-                    .on_click(move |_, _window, cx| {
-                        let entry_copy = entry_for_click.clone();
-                        let state_copy = Rc::clone(&state_for_click);
-                        view_for_click.update(cx, |this, cx| {
-                            this.remove_overlay(&OverlayId::new(EMOJI_PICKER_OVERLAY_ID), cx);
-                            insert_emoji_via_command(&state_copy, &entry_copy, this, cx);
-                        });
-                    })
-                    .child(render_emoji_element(
-                        entry.glyph.as_ref(),
-                        20.0,
-                        &theme.ui.font_family,
-                        window,
-                    )),
-            );
-        }
-        grid = grid.child(row);
-    }
-
-    let footer_content: AnyElement = if let Some(entry) = filtered_entries.get(selected_index) {
-        div()
-            .flex()
-            .items_center()
-            .gap(px((pad_xs * 1.5).max(4.0)))
-            .child(render_emoji_element(
-                entry.glyph.as_ref(),
-                16.0,
-                &theme.ui.font_family,
-                window,
-            ))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(text_xs))
-                    .text_color(theme.canvas.muted_text)
-                    .child(format!(":{}:  {}", entry.shortcode, entry.name)),
-            )
-            .into_any_element()
-    } else {
-        div()
-            .text_size(px(text_xs))
-            .text_color(theme.canvas.muted_text)
-            .child("No emojis")
-            .into_any_element()
+    let snapshot = EmojiPickerSnapshot {
+        query: &query,
+        active_category,
+        selected_index,
+        scroll_row,
+        entries: &filtered_entries,
+        view,
+        theme,
+        state: Rc::clone(state),
     };
-
-    div()
-        .w(px(306.0))
-        .p(px(pad_sm))
-        .font_family(theme.ui.font_family.clone())
-        .rounded(px(theme.ui.popover_radius))
-        .bg(theme.ui.popover_background)
-        .border_1()
-        .border_color(theme.ui.popover_border)
-        .shadow(shadow)
-        .flex()
-        .flex_col()
-        .gap(px((pad_xs * 1.5).max(4.0)))
-        .child(tabs)
-        .child(
-            div()
-                .pt(px(2.0))
-                .border_t_1()
-                .border_color(theme.ui.separator)
-                .child(grid),
-        )
-        .child(
-            div()
-                .pt(px(4.0))
-                .px(px(2.0))
-                .border_t_1()
-                .border_color(theme.ui.separator)
-                .child(footer_content),
-        )
-        .into_any_element()
+    renderer(&snapshot, window, cx)
 }

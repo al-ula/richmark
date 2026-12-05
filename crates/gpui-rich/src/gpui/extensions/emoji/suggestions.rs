@@ -19,7 +19,7 @@ pub(super) fn emoji_slash_command() -> SlashCommandSpec {
             "Emoji Picker",
             "Opens a categorized Unicode emoji grid at the caret. You can also type :emojiname directly.",
         )
-        .with_preview("1,800+ Unicode emojis · ↑↓←→ navigate · Tab insert"),
+        .with_preview("1,800+ Unicode emojis · Type to search · ↑↓←→ navigate · Tab insert"),
     )
 }
 

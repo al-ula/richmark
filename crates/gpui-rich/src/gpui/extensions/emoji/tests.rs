@@ -77,3 +77,32 @@ fn emoji_picker_grid_navigation_scrolls_and_wraps() {
     picker.move_grid(-1, 64);
     assert_eq!(picker.selected_index, 63);
 }
+
+#[test]
+fn emoji_picker_search_filters_by_query_and_category() {
+    let mut runtime = EmojiRuntimeState {
+        catalog: default_emoji_catalog(),
+        recent_shortcodes: Vec::new(),
+        picker: EmojiPickerState::default(),
+    };
+
+    runtime.picker.push_query("rocket");
+    let rocket_hits = runtime.filtered_picker_indices();
+    assert!(!rocket_hits.is_empty());
+    assert_eq!(runtime.catalog[rocket_hits[0]].shortcode.as_ref(), "rocket");
+
+    runtime.picker.set_category(Some(EmojiCategory::Food));
+    let food_rocket_hits = runtime.filtered_picker_indices();
+    assert!(
+        food_rocket_hits
+            .iter()
+            .all(|&idx| runtime.catalog[idx].category == EmojiCategory::Food)
+    );
+
+    runtime.picker.set_category(None);
+    runtime.picker.set_query("hello world".to_owned());
+    runtime.picker.delete_word_backward();
+    assert_eq!(runtime.picker.query, "hello ");
+    runtime.picker.delete_backward(true);
+    assert!(runtime.picker.query.is_empty());
+}
