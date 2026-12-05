@@ -1,16 +1,13 @@
 //! Resolves gpui-kit theme files independently from the active light and dark assignments.
 
 #[cfg(not(target_family = "wasm"))]
-use super::commands::AppCommand;
+mod watcher;
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use self::watcher::{ThemeDirectoryWatcher, spawn_theme_watch_task};
 use super::commands::{ThemeChoice, ThemeSelection, ThemeSettingsSnapshot};
-#[cfg(not(target_family = "wasm"))]
-use crate::RichmarkApp;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry, ThemeSet};
-#[cfg(not(target_family = "wasm"))]
-use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::{App, Global, SharedString, WindowAppearance};
-#[cfg(not(target_family = "wasm"))]
-use gpui_kit::{AppContext as _, Context, Window};
 use gpui_rich::model::command::CommandOutcome;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -19,7 +16,11 @@ use std::rc::Rc;
 // registry observer cannot replace our active palette with a different variant.
 #[derive(Default)]
 struct ThemeCatalog {
+    #[cfg(not(target_family = "wasm"))]
+    bundled: Vec<Rc<ThemeConfig>>,
     by_name: HashMap<SharedString, ThemeVariants>,
+    #[cfg(not(target_family = "wasm"))]
+    last_directory_payloads: Vec<String>,
 }
 
 impl Global for ThemeCatalog {}
@@ -40,6 +41,30 @@ impl ThemeVariants {
 }
 
 impl ThemeCatalog {
+    fn insert_bundled(&mut self, config: Rc<ThemeConfig>) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if self.insert(Rc::clone(&config)) {
+                self.bundled.push(config);
+                true
+            } else {
+                false
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.insert(config)
+        }
+    }
+
+    fn import_bundled(&mut self, themes: ThemeSet) -> bool {
+        let mut inserted = false;
+        for config in themes.themes {
+            inserted |= self.insert_bundled(Rc::new(config));
+        }
+        inserted
+    }
+
     fn insert(&mut self, config: Rc<ThemeConfig>) -> bool {
         let variants = self.by_name.entry(config.name.clone()).or_default();
         let slot = match config.mode {
@@ -59,6 +84,31 @@ impl ThemeCatalog {
             inserted |= self.insert(Rc::new(config));
         }
         inserted
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn reload_custom_payloads(&mut self, payloads: Vec<String>) -> bool {
+        if self.last_directory_payloads == payloads {
+            return false;
+        }
+        self.last_directory_payloads = payloads;
+        self.by_name.clear();
+        let bundled = self.bundled.clone();
+        for config in bundled {
+            self.insert(config);
+        }
+        let payloads = self.last_directory_payloads.clone();
+        for json in &payloads {
+            match serde_json::from_str::<ThemeSet>(json) {
+                Ok(themes) => {
+                    self.import(themes);
+                }
+                Err(error) => {
+                    eprintln!("richmark: failed to load theme from directory: {error}");
+                }
+            }
+        }
+        true
     }
 
     fn resolve(&self, name: &str) -> Option<(&SharedString, &ThemeVariants)> {
@@ -125,8 +175,8 @@ impl ThemePreferences {
 pub fn register_bundled_themes(context: &mut App) {
     let registry = ThemeRegistry::global(context);
     let mut catalog = ThemeCatalog::default();
-    catalog.insert(Rc::clone(registry.default_light_theme()));
-    catalog.insert(Rc::clone(registry.default_dark_theme()));
+    catalog.insert_bundled(Rc::clone(registry.default_light_theme()));
+    catalog.insert_bundled(Rc::clone(registry.default_dark_theme()));
     let preferences = ThemePreferences {
         selection: ThemeSelection::Auto,
         system_mode: ThemeMode::Light,
@@ -158,7 +208,7 @@ pub fn register_bundled_themes(context: &mut App) {
     ] {
         match serde_json::from_str(json) {
             Ok(themes) => {
-                catalog.import(themes);
+                catalog.import_bundled(themes);
             }
             Err(error) => {
                 #[cfg(target_family = "wasm")]
@@ -176,16 +226,21 @@ pub(crate) fn load_persisted_themes_and_settings(
     settings: &super::persistence::AppSettings,
     context: &mut App,
 ) {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let payloads = super::persistence::load_imported_themes();
+        context
+            .global_mut::<ThemeCatalog>()
+            .reload_custom_payloads(payloads);
+    }
+    #[cfg(target_family = "wasm")]
     for json in super::persistence::load_imported_themes() {
         match serde_json::from_str::<ThemeSet>(&json) {
             Ok(themes) => {
                 context.global_mut::<ThemeCatalog>().import(themes);
             }
             Err(error) => {
-                #[cfg(target_family = "wasm")]
                 log::warn!("richmark: failed to load persisted theme: {error}");
-                #[cfg(not(target_family = "wasm"))]
-                eprintln!("richmark: failed to load persisted theme: {error}");
             }
         }
     }
@@ -325,6 +380,18 @@ pub(crate) fn apply_cli_theme(
     Ok(())
 }
 
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn reload_directory_themes(context: &mut App) -> bool {
+    let payloads = super::persistence::load_imported_themes();
+    let changed = context
+        .global_mut::<ThemeCatalog>()
+        .reload_custom_payloads(payloads);
+    if changed {
+        refresh_theme(context);
+    }
+    changed
+}
+
 fn refresh_theme(context: &mut App) {
     let preferences = context.global::<ThemePreferences>();
     let mode = preferences.effective_mode();
@@ -332,14 +399,18 @@ fn refresh_theme(context: &mut App) {
         ThemeMode::Light => &preferences.light,
         ThemeMode::Dark => &preferences.dark,
     };
-    let Some(config) = context
+    let config = context
         .global::<ThemeCatalog>()
         .resolve(name)
         .and_then(|(_, variants)| variants.for_slot(mode))
         .cloned()
-    else {
-        return;
-    };
+        .unwrap_or_else(|| {
+            let registry = ThemeRegistry::global(context);
+            Rc::clone(match mode {
+                ThemeMode::Light => registry.default_light_theme(),
+                ThemeMode::Dark => registry.default_dark_theme(),
+            })
+        });
     let theme = Theme::global(context);
     let active = match theme.mode {
         ThemeMode::Light => &theme.light_theme,
@@ -388,72 +459,35 @@ fn apply_theme(config: &Rc<ThemeConfig>, context: &mut App) {
     });
 }
 
-#[cfg(not(target_family = "wasm"))]
-impl RichmarkApp {
-    /// Opens a native file dialog to import a gpui-kit theme-set JSON file.
-    pub fn prompt_import_theme(&mut self, window: &mut Window, context: &mut Context<Self>) {
-        let receiver = context.prompt_for_paths(gpui_kit::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import theme JSON".into()),
-        });
-        let window_handle = window.window_handle();
-        context
-            .spawn(async move |weak_app, async_app| {
-                let selection = match receiver.await {
-                    Ok(Ok(Some(paths))) => paths,
-                    Ok(Ok(None)) => return,
-                    Ok(Err(error)) => {
-                        eprintln!("richmark: theme import dialog failed: {error}");
-                        return;
-                    }
-                    Err(error) => {
-                        eprintln!("richmark: theme import dialog cancelled unexpectedly: {error}");
-                        return;
-                    }
-                };
-                let Some(path) = selection.into_iter().next() else {
-                    return;
-                };
-                let read_result = async_app
-                    .background_executor()
-                    .spawn(async move { std::fs::read_to_string(&path) })
-                    .await;
-                let update_result =
-                    async_app.update_window(window_handle, |_root, window, application| {
-                        match read_result {
-                            Ok(json) => {
-                                if let Some(entity) = weak_app.upgrade() {
-                                    let outcome = entity.update(application, |app, context| {
-                                        app.dispatch_command_in_window(
-                                            AppCommand::ImportThemeJson(json),
-                                            window,
-                                            context,
-                                        )
-                                    });
-                                    if outcome == CommandOutcome::RejectedByPolicy {
-                                        window.push_notification(
-                                            Notification::error("Invalid theme JSON file."),
-                                            application,
-                                        );
-                                    }
-                                    window.refresh();
-                                }
-                            }
-                            Err(error) => {
-                                eprintln!("richmark: failed to read theme file: {error}");
-                                window.push_notification(
-                                    Notification::error("Could not read the selected theme file."),
-                                    application,
-                                );
-                            }
-                        }
-                    });
-                if let Err(error) = update_result {
-                    eprintln!("richmark: failed to apply imported theme: {error}");
-                }
-            })
-            .detach();
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+
+    fn theme_set_json(name: &str, mode: &str) -> String {
+        format!(r#"{{"name":"{name}","themes":[{{"name":"{name}","mode":"{mode}"}}]}}"#)
+    }
+
+    #[test]
+    fn reload_custom_payloads_adds_and_removes_themes_while_keeping_bundled() {
+        let mut catalog = ThemeCatalog::default();
+        let bundled: ThemeSet =
+            serde_json::from_str(&theme_set_json("Bundled Light", "light")).expect("bundled json");
+        assert!(catalog.import_bundled(bundled));
+
+        let custom_light = theme_set_json("Studio Light", "light");
+        let custom_dark = theme_set_json("Studio Dark", "dark");
+        assert!(catalog.reload_custom_payloads(vec![custom_light.clone(), custom_dark.clone()]));
+        assert!(catalog.resolve("Bundled Light").is_some());
+        assert!(catalog.resolve("Studio Light").is_some());
+        assert!(catalog.resolve("Studio Dark").is_some());
+
+        // Identical payloads do not trigger a redundant reload.
+        assert!(!catalog.reload_custom_payloads(vec![custom_light.clone(), custom_dark]));
+
+        // Removing a file removes its theme from the catalog while preserving bundled themes.
+        assert!(catalog.reload_custom_payloads(vec![custom_light]));
+        assert!(catalog.resolve("Bundled Light").is_some());
+        assert!(catalog.resolve("Studio Light").is_some());
+        assert!(catalog.resolve("Studio Dark").is_none());
     }
 }

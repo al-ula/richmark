@@ -19,6 +19,8 @@ use self::directory::spawn_directory_watch_task;
 #[cfg(not(target_family = "wasm"))]
 use self::files::spawn_file_watch_task;
 #[cfg(not(target_family = "wasm"))]
+use self::theme_settings::{ThemeDirectoryWatcher, spawn_theme_watch_task};
+#[cfg(not(target_family = "wasm"))]
 use crate::directory_tree::{DirectoryWatcher, OpenDirectory, normalize_path};
 use crate::document_tab::{
     DocumentStats, DocumentTab, OutlineHeading, StatusMetric, next_active_index_after_close,
@@ -70,6 +72,10 @@ pub struct RichmarkApp {
     pub(crate) directory_watcher: Option<DirectoryWatcher>,
     #[cfg(not(target_family = "wasm"))]
     _directory_watch_task: Option<Task<()>>,
+    #[cfg(not(target_family = "wasm"))]
+    theme_directory_watcher: Option<ThemeDirectoryWatcher>,
+    #[cfg(not(target_family = "wasm"))]
+    _theme_watch_task: Option<Task<()>>,
     #[cfg(not(target_family = "wasm"))]
     pub(super) _window_bounds_subscription: Option<Subscription>,
     #[cfg(not(target_family = "wasm"))]
@@ -159,6 +165,21 @@ impl RichmarkApp {
             }
         };
 
+        #[cfg(not(target_family = "wasm"))]
+        let (theme_directory_watcher, theme_watch_task) = match persistence::themes_dir() {
+            Some(themes_directory) => match ThemeDirectoryWatcher::new(themes_directory) {
+                Ok((watcher, receiver)) => {
+                    let task = spawn_theme_watch_task(receiver, window.window_handle(), context);
+                    (Some(watcher), Some(task))
+                }
+                Err(error) => {
+                    eprintln!("richmark: failed to start theme directory watcher: {error}");
+                    (None, None)
+                }
+            },
+            None => (None, None),
+        };
+
         Self {
             window: window.window_handle(),
             focus_handle: context.focus_handle(),
@@ -191,6 +212,10 @@ impl RichmarkApp {
             directory_watcher,
             #[cfg(not(target_family = "wasm"))]
             _directory_watch_task: directory_watch_task,
+            #[cfg(not(target_family = "wasm"))]
+            theme_directory_watcher,
+            #[cfg(not(target_family = "wasm"))]
+            _theme_watch_task: theme_watch_task,
             #[cfg(not(target_family = "wasm"))]
             _window_bounds_subscription: None,
             #[cfg(not(target_family = "wasm"))]
@@ -275,6 +300,21 @@ impl RichmarkApp {
                 }
                 outcome
             }
+            #[cfg(not(target_family = "wasm"))]
+            AppCommand::OpenThemeDirectory => match persistence::ensure_themes_dir() {
+                Ok(path) => {
+                    self.sync_theme_directory_watcher();
+                    if theme_settings::reload_directory_themes(context) {
+                        context.notify();
+                    }
+                    context.open_with_system(&path);
+                    CommandOutcome::Executed
+                }
+                Err(error) => {
+                    eprintln!("richmark: failed to prepare themes directory: {error}");
+                    CommandOutcome::RejectedByPolicy
+                }
+            },
             AppCommand::AssignTheme { mode, name } => {
                 let outcome = theme_settings::assign(mode, &name, context);
                 if outcome == CommandOutcome::Executed {
@@ -584,8 +624,22 @@ impl RichmarkApp {
     }
 
     /// Opens the modal settings dialog for configuring application preferences.
-    pub fn open_settings(&self, window: &mut Window, context: &mut Context<Self>) {
+    pub fn open_settings(&mut self, window: &mut Window, context: &mut Context<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.sync_theme_directory_watcher();
+            if theme_settings::reload_directory_themes(context) {
+                context.notify();
+            }
+        }
         crate::chrome::open_settings_dialog(context.entity().downgrade(), window, context);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn sync_theme_directory_watcher(&mut self) {
+        if let Some(watcher) = self.theme_directory_watcher.as_mut() {
+            watcher.sync();
+        }
     }
 }
 

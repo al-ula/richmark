@@ -165,6 +165,9 @@ pub enum AppCommand {
     ActivateLink(String),
     /// Import gpui-kit theme-set JSON without assigning it. Existing mode/name pairs are kept.
     ImportThemeJson(String),
+    /// Ensure the native themes directory exists and open it in the system file manager.
+    #[cfg(not(target_family = "wasm"))]
+    OpenThemeDirectory,
     /// Assign a theme name to one appearance slot without changing the selection policy.
     AssignTheme { mode: ThemeMode, name: String },
     /// Follow system appearance, or always use the light or dark slot.

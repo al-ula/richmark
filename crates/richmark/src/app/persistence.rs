@@ -294,6 +294,18 @@ pub fn save_state(state: &AppState) {
     }
 }
 
+/// Resolves the native themes directory path under the OS config directory.
+#[cfg(not(target_family = "wasm"))]
+pub fn themes_dir() -> Option<PathBuf> {
+    native::themes_dir()
+}
+
+/// Ensures the native themes directory exists and returns its path.
+#[cfg(not(target_family = "wasm"))]
+pub fn ensure_themes_dir() -> std::io::Result<PathBuf> {
+    native::ensure_themes_dir()
+}
+
 /// Loads all persisted user-imported theme JSON payloads.
 pub fn load_imported_themes() -> Vec<String> {
     #[cfg(not(target_family = "wasm"))]

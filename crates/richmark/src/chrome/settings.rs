@@ -201,23 +201,24 @@ fn render_appearance_panel(
 
     #[cfg(not(target_family = "wasm"))]
     let group = {
-        let import_app = app.clone();
+        let open_directory_app = app.clone();
         group
             .child(Separator::horizontal())
             .child(render_setting_row(
-                "Custom theme",
+                "Theme directory",
                 None,
                 muted_foreground,
-                Button::new("settings-import-theme")
+                Button::new("settings-open-theme-directory")
                     .outline()
                     .small()
-                    .label("Import…")
+                    .label("Open")
                     .on_click(move |_, window, application| {
-                        if let Some(entity) = import_app.upgrade() {
-                            entity.update(application, |app, context| {
-                                app.prompt_import_theme(window, context);
-                            });
-                        }
+                        dispatch_setting(
+                            &open_directory_app,
+                            AppCommand::OpenThemeDirectory,
+                            window,
+                            application,
+                        );
                     }),
             ))
     };

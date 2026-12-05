@@ -90,6 +90,22 @@ pub(super) fn save_state(state: &AppState) {
     save_state_to(&dirs, state);
 }
 
+pub(super) fn themes_dir() -> Option<PathBuf> {
+    PersistenceDirs::resolve().map(|dirs| dirs.themes_dir())
+}
+
+pub(super) fn ensure_themes_dir() -> std::io::Result<PathBuf> {
+    let dirs = PersistenceDirs::resolve().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "could not resolve richmark config directory",
+        )
+    })?;
+    let themes_dir = dirs.themes_dir();
+    fs::create_dir_all(&themes_dir)?;
+    Ok(themes_dir)
+}
+
 pub(super) fn load_imported_themes() -> Vec<String> {
     let Some(dirs) = PersistenceDirs::resolve() else {
         return Vec::new();
