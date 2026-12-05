@@ -12,6 +12,7 @@ use gpui_rich::model::command::RichCommand;
 use gpui_rich::model::extensions::syntax::SetSourceLanguageCommand;
 use gpui_rich::model::source::SourceBuffer;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::{cell::Cell, rc::Rc};
 
 struct EditorTabState {
@@ -78,6 +79,12 @@ impl DocumentTab {
                 view_context,
             );
             configure_document_view(&mut view, &source_language, view_context);
+            view.set_asset_provider(
+                Some(Arc::new(RichmarkAssetProvider::for_document_path(
+                    path.as_deref(),
+                ))),
+                view_context,
+            );
             if open_in_source_mode {
                 view.reveal_source(true, view_context);
                 crate::app::syntax_theme::apply_source_mode_presentation(
@@ -370,7 +377,11 @@ impl DocumentTab {
         self.record_saved_source(source);
         if path_changed && let Some(state) = self.editor_state() {
             let language = source_language_for_file(self.path.as_deref(), self.title.as_ref());
+            let provider = Arc::new(RichmarkAssetProvider::for_document_path(
+                self.path.as_deref(),
+            ));
             state.document_view.update(context, |view, view_context| {
+                view.set_asset_provider(Some(provider), view_context);
                 view.dispatch_programmatic_command(
                     RichCommand::extension(SetSourceLanguageCommand(Some(language))),
                     view_context,
@@ -556,6 +567,7 @@ impl DocumentTab {
             let previous_cursor = view.source_selection().map(|range| range.end).unwrap_or(0);
             let clamped_cursor = clamp_to_char_boundary(&source, previous_cursor);
 
+            view.clear_asset_cache(view_context);
             view.set_source_buffer(SourceBuffer::new(source), view_context);
             if was_revealed {
                 view.reveal_source(true, view_context);
@@ -634,6 +646,7 @@ fn interaction_policy(read_only: bool, collapsible_headings: bool) -> Interactio
     policy
 }
 
+mod assets;
 mod file_kind;
 mod metadata;
 #[cfg(test)]
@@ -641,6 +654,7 @@ mod tests;
 mod types;
 mod view_setup;
 
+use self::assets::RichmarkAssetProvider;
 pub use self::file_kind::{
     decode_text_bytes, is_markdown_extension, should_open_in_source_mode, source_language_for_file,
 };

@@ -6,16 +6,18 @@ use crate::gpui::overlay::{
 };
 use crate::gpui::theme::RichTheme;
 use crate::gpui::view::RichDocumentView;
-use crate::layout::geometry::pt_to_px;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Bounds, Corners, CursorStyle, FontWeight, Hsla, InteractiveElement,
     IntoElement, MouseButton, MouseMoveEvent, ParentElement, Pixels, RenderImage, ScrollDelta,
     ScrollEvent, SharedString, Styled, Window, canvas, div, px,
 };
+
+mod trigger;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+pub(crate) use trigger::build_zoom_trigger_button;
 
 /// Built-in overlay identifier for the full-viewport diagram and image zoom viewer.
 pub const MEDIA_ZOOM_OVERLAY_ID: &str = "gpui_rich.media_zoom_overlay";
@@ -143,41 +145,6 @@ pub(crate) fn overlay_stage_size(viewport_bounds: Bounds<Pixels>) -> (f32, f32) 
     let stage_w = (viewport_w - inset * 2.0 - 2.0).max(64.0);
     let stage_h = (viewport_h - inset * 2.0 - MODAL_HEADER_HEIGHT_PX - 2.0).max(64.0);
     (stage_w, stage_h)
-}
-
-/// Builds the compact autohide bottom-right "Zoom" button shown on hovered diagrams and images.
-pub(crate) fn build_zoom_trigger_button(
-    id: (&'static str, u64),
-    zoom: f32,
-    theme: &RichTheme,
-    on_open: impl Fn(&mut Window, &mut App) + 'static,
-) -> gpui_kit::AnyElement {
-    let hover_bg = theme.ui.control_hover_background;
-    let hover_fg = theme.canvas.text;
-    div()
-        .id(id)
-        .h(px(pt_to_px(18.0, zoom).max(20.0)))
-        .px(px(pt_to_px(7.0, zoom).max(7.0)))
-        .rounded(px(pt_to_px(theme.ui.control_radius, zoom).max(4.0)))
-        .border_1()
-        .border_color(theme.ui.popover_border)
-        .bg(theme.ui.popover_background.alpha(0.94))
-        .shadow(theme.ui.popover_shadow.clone())
-        .flex()
-        .items_center()
-        .justify_center()
-        .font_family(theme.ui.font_family.clone())
-        .text_size(px(pt_to_px(8.5, zoom).max(10.0)))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.ui.control_foreground)
-        .cursor_pointer()
-        .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
-        .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
-            on_open(window, cx);
-            cx.stop_propagation();
-        })
-        .child("Zoom")
-        .into_any_element()
 }
 
 /// Registers a full-viewport modal zoom overlay on `view` using `MEDIA_ZOOM_OVERLAY_ID`.

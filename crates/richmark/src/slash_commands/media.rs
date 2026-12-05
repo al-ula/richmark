@@ -15,8 +15,7 @@ use gpui_rich::model::{
 };
 use std::rc::Rc;
 
-const DEFAULT_IMAGE_WIDTH_PT: f32 = 320.0;
-const DEFAULT_IMAGE_HEIGHT_PT: f32 = 200.0;
+const AUTO_IMAGE_SIZE_PT: f32 = 0.0;
 
 /// Typed edit command that inserts an inline image with a source URL or path and alt text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,8 +73,8 @@ pub(super) fn plan_insert_image(
         InlineObject::Image {
             asset_id,
             alt: command.alt.clone(),
-            width_pt: DEFAULT_IMAGE_WIDTH_PT,
-            height_pt: DEFAULT_IMAGE_HEIGHT_PT,
+            width_pt: AUTO_IMAGE_SIZE_PT,
+            height_pt: AUTO_IMAGE_SIZE_PT,
             valign: InlineVAlign::Baseline,
         },
         InlineStyle::default(),

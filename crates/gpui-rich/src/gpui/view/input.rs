@@ -181,16 +181,27 @@ impl RichDocumentView {
                 .and_then(|inline| inline.object_by_id(selected_img.object_id))
                 .map(|entry| &entry.object)
         {
+            let px_per_pt = pt_to_px(1.0, self.zoom).max(0.01);
+            let initial_width_pt = if *width_pt > 0.0 {
+                *width_pt
+            } else {
+                (image_rect.width / px_per_pt).max(1.0)
+            };
+            let initial_height_pt = if *height_pt > 0.0 {
+                *height_pt
+            } else {
+                (image_rect.height / px_per_pt).max(1.0)
+            };
             self.active_chip_popover = None;
             self.image_resize_drag = Some(ImageResizeDrag {
                 block_id: selected_img.block_id,
                 object_id: selected_img.object_id,
                 corner,
                 start_canvas_point: canvas_point,
-                initial_width_pt: *width_pt,
-                initial_height_pt: *height_pt,
-                current_width_pt: *width_pt,
-                current_height_pt: *height_pt,
+                initial_width_pt,
+                initial_height_pt,
+                current_width_pt: initial_width_pt,
+                current_height_pt: initial_height_pt,
             });
             cx.notify();
             return;
@@ -226,7 +237,8 @@ impl RichDocumentView {
         let mut shaper = GpuiShaper::with_extensions(window, &self.extensions)
             .with_components(&self.document.components)
             .with_optional_font_resolver(self.font_resolver.as_deref())
-            .with_ui_font_family(self.last_ui_font_family.clone());
+            .with_ui_font_family(self.last_ui_font_family.clone())
+            .with_image_assets(&self.asset_cache, self.asset_provider.is_some());
         let hit = self.flow.hit_test_canvas(
             canvas_point,
             &self.document,
@@ -293,8 +305,8 @@ impl RichDocumentView {
             .and_then(|(_, _, object)| crate::model::anchors::footnote_reference_id(object));
         self.pending_chip = None;
         match clicked_object {
-            Some((block_id, object_id, InlineObject::Image { .. }))
-                if self.policy.can_resize_images() =>
+            Some((block_id, object_id, InlineObject::Image { asset_id, .. }))
+                if self.policy.can_resize_images() && !self.is_image_unavailable(&asset_id) =>
             {
                 self.selected_image = Some(SelectedInlineImage {
                     block_id,

@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::PathBuilder;
 
 pub(super) fn paint_text_fragment(
     fragment: &TextFragment<GpuiGlyphBackend>,
@@ -229,51 +230,48 @@ pub(super) fn paint_inline_box(
                 cx,
             );
         }
-        InlineObject::Image { asset_id, alt, .. } => {
+        InlineObject::Image { asset_id, .. } => {
             let radius = Corners::all(px(pt_to_px(theme.blocks.image_radius, zoom)));
-            if let Some(LoadedAsset::Ready(render_image)) = image_assets.get(asset_id) {
-                if let Err(error) =
-                    window.paint_image(bounds, bounds, radius, Arc::clone(render_image), 0, false)
-                {
-                    eprintln!("rich-gpui: failed to paint inline image '{asset_id}': {error}");
+            match image_assets.get(asset_id) {
+                Some(LoadedAsset::Ready(render_image)) => {
+                    if let Err(error) = window.paint_image(
+                        bounds,
+                        bounds,
+                        radius,
+                        Arc::clone(render_image),
+                        0,
+                        false,
+                    ) {
+                        eprintln!("rich-gpui: failed to paint inline image '{asset_id}': {error}");
+                    }
                 }
-                return;
+                Some(LoadedAsset::Loading) => {
+                    window.paint_quad(quad(
+                        bounds,
+                        radius,
+                        theme.blocks.image_placeholder_background,
+                        Edges::all(px(1.0)),
+                        theme.blocks.image_placeholder_border,
+                        BorderStyle::Solid,
+                    ));
+                    let text_origin = to_window(
+                        canvas_rect.x + pt_to_px(8.0, zoom),
+                        canvas_rect.y + (canvas_rect.height * 0.5 - pt_to_px(6.0, zoom)).max(4.0),
+                    );
+                    paint_small_label(
+                        "Loading image...",
+                        text_origin,
+                        pt_to_px(9.5, zoom),
+                        theme.canvas.muted_text,
+                        &theme.ui.font_family,
+                        window,
+                        cx,
+                    );
+                }
+                Some(LoadedAsset::Failed(_)) | None => {
+                    paint_missing_image_placeholder(bounds, zoom, theme, window);
+                }
             }
-
-            window.paint_quad(quad(
-                bounds,
-                radius,
-                theme.blocks.image_placeholder_background,
-                Edges::all(px(1.0)),
-                theme.blocks.image_placeholder_border,
-                BorderStyle::Solid,
-            ));
-            let caption = match image_assets.get(asset_id) {
-                Some(LoadedAsset::Loading) => "Loading image...",
-                Some(LoadedAsset::Failed(_)) if !alt.is_empty() => alt.as_str(),
-                Some(LoadedAsset::Failed(ImageAssetError::NotFound { .. })) => "Image not found",
-                Some(LoadedAsset::Failed(ImageAssetError::Decode { .. })) => {
-                    "Image could not decode"
-                }
-                Some(LoadedAsset::Failed(ImageAssetError::Provider { .. })) => {
-                    "Image failed to load"
-                }
-                _ if !alt.is_empty() => alt.as_str(),
-                _ => "Image",
-            };
-            let text_origin = to_window(
-                canvas_rect.x + pt_to_px(8.0, zoom),
-                canvas_rect.y + (canvas_rect.height * 0.5 - pt_to_px(6.0, zoom)).max(4.0),
-            );
-            paint_small_label(
-                caption,
-                text_origin,
-                pt_to_px(9.5, zoom),
-                theme.canvas.muted_text,
-                &theme.ui.font_family,
-                window,
-                cx,
-            );
         }
         InlineObject::FootnoteRef { index } => {
             let label = format!("[{index}]");
@@ -310,5 +308,121 @@ pub(super) fn paint_inline_box(
                 cx,
             );
         }
+    }
+}
+
+fn paint_missing_image_placeholder(
+    bounds: Bounds<Pixels>,
+    zoom: f32,
+    theme: &RichTheme,
+    window: &mut Window,
+) {
+    let width: f32 = bounds.size.width.into();
+    let height: f32 = bounds.size.height.into();
+    if width > height * 1.5 {
+        let radius = Corners::all(px(pt_to_px(theme.blocks.image_radius.max(6.0), zoom)));
+        window.paint_quad(quad(
+            bounds,
+            radius,
+            theme.blocks.image_placeholder_background,
+            Edges::all(px(1.0)),
+            theme.blocks.image_placeholder_border,
+            BorderStyle::Solid,
+        ));
+        let icon_side = (height * 0.48).clamp(14.0, 32.0);
+        let origin_x = f32::from(bounds.origin.x) + (width - icon_side) * 0.5;
+        let origin_y = f32::from(bounds.origin.y) + (height - icon_side) * 0.5;
+        let icon_bounds = Bounds::new(
+            point(px(origin_x), px(origin_y)),
+            size(px(icon_side), px(icon_side)),
+        );
+        paint_missing_image_symbol(icon_bounds, theme, window);
+    } else {
+        paint_missing_image_symbol(bounds, theme, window);
+    }
+}
+
+fn paint_missing_image_symbol(bounds: Bounds<Pixels>, theme: &RichTheme, window: &mut Window) {
+    let width: f32 = bounds.size.width.into();
+    let height: f32 = bounds.size.height.into();
+    let side = width.min(height);
+    if side <= 0.0 {
+        return;
+    }
+
+    let origin_x: f32 = f32::from(bounds.origin.x) + (width - side) * 0.5;
+    let origin_y: f32 = f32::from(bounds.origin.y) + (height - side) * 0.5;
+    let glyph_color = theme.canvas.muted_text;
+
+    if side < 4.0 {
+        let frame = Bounds::new(point(px(origin_x), px(origin_y)), size(px(side), px(side)));
+        window.paint_quad(quad(
+            frame,
+            Corners::all(px((side * 0.14).max(0.5))),
+            glyph_color,
+            Edges::all(px(0.0)),
+            gpui_kit::transparent_black(),
+            BorderStyle::Solid,
+        ));
+        return;
+    }
+
+    let scaled_point = |normalized_x: f32, normalized_y: f32| {
+        point(
+            px(origin_x + side * normalized_x),
+            px(origin_y + side * normalized_y),
+        )
+    };
+
+    let radius = 0.14_f32;
+    let mut icon = PathBuilder::fill();
+
+    // Upper-left half (positive winding in screen coordinates), split along the `/` diagonal.
+    icon.move_to(scaled_point(radius, 0.0));
+    icon.line_to(scaled_point(1.0 - radius, 0.0));
+    icon.line_to(scaled_point(0.91, 0.01));
+    icon.line_to(scaled_point(0.01, 0.91));
+    icon.line_to(scaled_point(0.0, 1.0 - radius));
+    icon.line_to(scaled_point(0.0, radius));
+    icon.curve_to(scaled_point(radius, 0.0), scaled_point(0.0, 0.0));
+    icon.close();
+
+    // Circular sun cutout (opposite winding creates a transparent hole).
+    let sun_center_x = 0.26_f32;
+    let sun_center_y = 0.27_f32;
+    let sun_radius = 0.11_f32;
+    let segments = 16;
+    for index in 0..segments {
+        let angle = -std::f32::consts::TAU * (index as f32) / (segments as f32);
+        let vertex = scaled_point(
+            sun_center_x + sun_radius * angle.cos(),
+            sun_center_y + sun_radius * angle.sin(),
+        );
+        if index == 0 {
+            icon.move_to(vertex);
+        } else {
+            icon.line_to(vertex);
+        }
+    }
+    icon.close();
+
+    // Lower-right half (positive winding in screen coordinates), split along the `/` diagonal.
+    icon.move_to(scaled_point(0.99, 0.09));
+    icon.line_to(scaled_point(1.0, radius));
+    icon.line_to(scaled_point(1.0, 1.0 - radius));
+    icon.curve_to(scaled_point(1.0 - radius, 1.0), scaled_point(1.0, 1.0));
+    icon.line_to(scaled_point(radius, 1.0));
+    icon.line_to(scaled_point(0.09, 0.99));
+    icon.close();
+
+    // Triangular mountain cutout (opposite winding creates a transparent hole).
+    icon.move_to(scaled_point(0.38, 0.85));
+    icon.line_to(scaled_point(0.86, 0.85));
+    icon.line_to(scaled_point(0.74, 0.49));
+    icon.close();
+
+    match icon.build() {
+        Ok(path) => window.paint_path(path, glyph_color),
+        Err(error) => eprintln!("rich-gpui: failed to build missing image icon path: {error}"),
     }
 }

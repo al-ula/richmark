@@ -216,6 +216,7 @@ impl RichDocumentView {
         self.asset_provider = provider;
         self.asset_cache.clear();
         self.asset_tasks.clear();
+        self.flow.invalidate_all();
         cx.notify();
     }
 
@@ -223,6 +224,7 @@ impl RichDocumentView {
     pub fn invalidate_asset(&mut self, asset_id: &ImageAssetId, cx: &mut Context<Self>) {
         self.asset_cache.remove(asset_id);
         self.asset_tasks.remove(asset_id);
+        self.flow.invalidate_all();
         cx.notify();
     }
 
@@ -231,10 +233,20 @@ impl RichDocumentView {
         self.asset_cache.get(asset_id)
     }
 
+    /// Returns `true` when `asset_id` failed to load or is a linked image without a provider.
+    pub(crate) fn is_image_unavailable(&self, asset_id: &ImageAssetId) -> bool {
+        crate::gpui::asset::is_image_unavailable(
+            asset_id,
+            &self.asset_cache,
+            self.asset_provider.is_some(),
+        )
+    }
+
     /// Clears all cached decoded images.
     pub fn clear_asset_cache(&mut self, cx: &mut Context<Self>) {
         self.asset_cache.clear();
         self.asset_tasks.clear();
+        self.flow.invalidate_all();
         cx.notify();
     }
 
@@ -274,10 +286,28 @@ impl RichDocumentView {
                     Ok(image) => {
                         view.asset_cache
                             .insert(key_for_task, LoadedAsset::Ready(image));
+                        view.flow.invalidate_all();
                     }
                     Err(error) => {
                         view.asset_cache
-                            .insert(key_for_task, LoadedAsset::Failed(error));
+                            .insert(key_for_task.clone(), LoadedAsset::Failed(error));
+                        if view.selected_image.is_some_and(|selected| {
+                            view.document
+                                .find_block(selected.block_id)
+                                .and_then(|block| block.kind.inline_content())
+                                .and_then(|inline| inline.object_by_id(selected.object_id))
+                                .is_some_and(|entry| {
+                                    matches!(
+                                        &entry.object,
+                                        InlineObject::Image { asset_id, .. }
+                                            if asset_id == &key_for_task
+                                    )
+                                })
+                        }) {
+                            view.selected_image = None;
+                            view.image_resize_drag = None;
+                        }
+                        view.flow.invalidate_all();
                     }
                 }
                 cx.notify();

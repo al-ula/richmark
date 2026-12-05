@@ -10,6 +10,20 @@ pub(super) fn resolve_selected_image_overlay(
         return None;
     }
     view.selected_image.and_then(|selected| {
+        let is_unavailable = view
+            .document
+            .find_block(selected.block_id)
+            .and_then(|block| block.kind.inline_content())
+            .and_then(|inline| inline.object_by_id(selected.object_id))
+            .is_some_and(|entry| {
+                matches!(
+                    &entry.object,
+                    InlineObject::Image { asset_id, .. } if view.is_image_unavailable(asset_id)
+                )
+            });
+        if is_unavailable {
+            return None;
+        }
         let canvas_rect = view.flow.inline_object_rect_in_visible(
             selected.block_id,
             selected.object_id,

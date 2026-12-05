@@ -334,8 +334,8 @@ pub(super) fn parse_markdown_inline_into(
                 InlineObject::Image {
                     asset_id,
                     alt: alt.to_owned(),
-                    width_pt: 240.0,
-                    height_pt: 150.0,
+                    width_pt: 0.0,
+                    height_pt: 0.0,
                     valign: InlineVAlign::Baseline,
                 }
             });

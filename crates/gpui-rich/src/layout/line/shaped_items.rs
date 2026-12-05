@@ -5,9 +5,15 @@ pub(super) fn itemize_and_shape<S: TextShaper>(
     content: &InlineContent,
     base_text: &ResolvedTextStyle,
     bidi: &ParagraphBidi,
+    available_width: f32,
     zoom: f32,
     shaper: &mut S,
 ) -> Vec<ShapedItem<S::Backend>> {
+    let standalone_object = content.objects.len() == 1
+        && content
+            .text
+            .chars()
+            .all(|ch| ch == OBJECT_REPLACEMENT_CHAR || ch.is_whitespace());
     let mut items = Vec::new();
     let mut pending_text: Vec<PendingRun> = Vec::new();
 
@@ -107,9 +113,31 @@ pub(super) fn itemize_and_shape<S: TextShaper>(
                     let object = shaper
                         .resolve_inline_object(&entry.object)
                         .unwrap_or_else(|| entry.object.clone());
-                    let raw_metrics = shaper.measure_inline_object_with_style(
-                        block_id, entry.id, &object, &resolved, zoom,
-                    );
+                    let raw_metrics = if standalone_object
+                        && let InlineObject::Image { asset_id, .. } = &object
+                        && shaper.is_image_unavailable(asset_id)
+                    {
+                        let height =
+                            (pt_to_px(resolved.font_size_pt, zoom) * 3.6).max(pt_to_px(48.0, zoom));
+                        InlineBoxMetrics::new(available_width, height, InlineVAlign::Baseline)
+                    } else {
+                        let mut measured = shaper.measure_inline_object_with_style(
+                            block_id, entry.id, &object, &resolved, zoom,
+                        );
+                        if matches!(object, InlineObject::Image { .. })
+                            && measured.is_valid()
+                            && available_width > 0.0
+                            && measured.width > available_width
+                        {
+                            let scale = available_width / measured.width;
+                            measured.width = available_width;
+                            measured.height = (measured.height * scale).max(1.0);
+                            if measured.depth > 0.0 {
+                                measured.depth *= scale;
+                            }
+                        }
+                        measured
+                    };
                     let metrics = if raw_metrics.is_valid() {
                         raw_metrics
                     } else {

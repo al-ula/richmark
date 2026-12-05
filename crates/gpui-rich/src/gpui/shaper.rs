@@ -1,5 +1,6 @@
 //! GPUI implementation of [`crate::layout::shaper::TextShaper`] backed by `WindowTextSystem`.
 
+use crate::gpui::asset::{LoadedAsset, is_image_unavailable};
 use crate::gpui::extension::{
     BlockCallbackResult, ErasedInlineMeasureContext, ExtensionRegistry, InlineCallbackResult,
 };
@@ -11,7 +12,7 @@ use crate::layout::shaper::{
 use crate::model::anchors::{AnchorId, footnote_reference_id};
 use crate::model::block::{BlockId, BlockShapeKind};
 use crate::model::components::{ComponentStore, DROPDOWN_KIND, PLACEHOLDER_KIND, VARIABLE_KIND};
-use crate::model::inline::{ChipKind, InlineObject, InlineObjectId, InlineVAlign};
+use crate::model::inline::{ChipKind, ImageAssetId, InlineObject, InlineObjectId, InlineVAlign};
 use crate::model::payload::CustomPayload;
 use crate::model::style::{ResolvedTextStyle, RgbaColor};
 use gpui_kit::{
@@ -86,6 +87,8 @@ pub struct GpuiShaper<'window, 'registry> {
     components: Option<&'registry ComponentStore>,
     footnote_numbers: Option<Arc<HashMap<AnchorId, u32>>>,
     ui_font_family: SharedString,
+    image_assets: Option<&'registry HashMap<ImageAssetId, LoadedAsset>>,
+    has_asset_provider: bool,
 }
 
 impl<'window> GpuiShaper<'window, 'window> {
@@ -98,6 +101,8 @@ impl<'window> GpuiShaper<'window, 'window> {
             components: None,
             footnote_numbers: None,
             ui_font_family: SharedString::from(".SystemUIFont"),
+            image_assets: None,
+            has_asset_provider: false,
         }
     }
 }
@@ -115,6 +120,8 @@ impl<'window, 'registry> GpuiShaper<'window, 'registry> {
             components: None,
             footnote_numbers: None,
             ui_font_family: SharedString::from(".SystemUIFont"),
+            image_assets: None,
+            has_asset_provider: false,
         }
     }
 
@@ -122,6 +129,18 @@ impl<'window, 'registry> GpuiShaper<'window, 'registry> {
     /// smart chips, footnote references, and fallback custom badges.
     pub fn with_ui_font_family(mut self, font_family: impl Into<SharedString>) -> Self {
         self.ui_font_family = font_family.into();
+        self
+    }
+
+    /// Supplies the view's image asset cache so images that cannot be loaded measure at
+    /// character size for the missing-image symbol.
+    pub(crate) fn with_image_assets(
+        mut self,
+        image_assets: &'registry HashMap<ImageAssetId, LoadedAsset>,
+        has_asset_provider: bool,
+    ) -> Self {
+        self.image_assets = Some(image_assets);
+        self.has_asset_provider = has_asset_provider;
         self
     }
 
@@ -139,15 +158,38 @@ impl<'window, 'registry> GpuiShaper<'window, 'registry> {
     ) -> InlineBoxMetrics {
         match object {
             InlineObject::Image {
+                asset_id,
                 width_pt,
                 height_pt,
                 valign,
                 ..
-            } => InlineBoxMetrics::new(
-                pt_to_px(*width_pt, zoom),
-                pt_to_px(*height_pt, zoom),
-                *valign,
-            ),
+            } => {
+                if self.image_assets.is_some_and(|assets| {
+                    is_image_unavailable(asset_id, assets, self.has_asset_provider)
+                }) {
+                    let side = pt_to_px(style.font_size_pt, zoom).max(1.0);
+                    InlineBoxMetrics::new(side, side, InlineVAlign::Middle)
+                } else if *width_pt > 0.0 && *height_pt > 0.0 {
+                    InlineBoxMetrics::new(
+                        pt_to_px(*width_pt, zoom),
+                        pt_to_px(*height_pt, zoom),
+                        *valign,
+                    )
+                } else if let Some(LoadedAsset::Ready(render_image)) =
+                    self.image_assets.and_then(|assets| assets.get(asset_id))
+                {
+                    let native = render_image.size(0);
+                    let native_w = native.width.0 as f32;
+                    let native_h = native.height.0 as f32;
+                    if native_w > 0.0 && native_h > 0.0 {
+                        InlineBoxMetrics::new(native_w * zoom, native_h * zoom, *valign)
+                    } else {
+                        InlineBoxMetrics::new(pt_to_px(240.0, zoom), pt_to_px(150.0, zoom), *valign)
+                    }
+                } else {
+                    InlineBoxMetrics::new(pt_to_px(240.0, zoom), pt_to_px(150.0, zoom), *valign)
+                }
+            }
             InlineObject::SmartChip { label, .. } => {
                 let font_size = px(pt_to_px(10.0, zoom));
                 let run = TextRun {
@@ -422,6 +464,11 @@ impl TextShaper for GpuiShaper<'_, '_> {
         zoom: f32,
     ) -> InlineBoxMetrics {
         self.measure_inline_object_inner(block_id, object_id, object, style, zoom)
+    }
+
+    fn is_image_unavailable(&self, asset_id: &ImageAssetId) -> bool {
+        self.image_assets
+            .is_some_and(|assets| is_image_unavailable(asset_id, assets, self.has_asset_provider))
     }
 
     fn resolve_inline_object(&self, object: &InlineObject) -> Option<InlineObject> {

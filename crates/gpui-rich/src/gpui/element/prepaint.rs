@@ -82,7 +82,8 @@ impl RichDocumentElement {
             let mut shaper = GpuiShaper::with_extensions(window, &view.extensions)
                 .with_components(&view.document.components)
                 .with_optional_font_resolver(view.font_resolver.as_deref())
-                .with_ui_font_family(theme.ui.font_family.clone());
+                .with_ui_font_family(theme.ui.font_family.clone())
+                .with_image_assets(&view.asset_cache, view.asset_provider.is_some());
             let mut visible = Vec::new();
             let reveal_pos = match pending_reveal {
                 Some(pos) if viewport_width <= 1.0 || viewport_height <= 1.0 => {

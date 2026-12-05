@@ -3,7 +3,7 @@
 
 use crate::layout::geometry::{Insets, Size, pt_to_px};
 use crate::model::block::{BlockId, BlockShapeKind};
-use crate::model::inline::{InlineObject, InlineObjectId, InlineVAlign};
+use crate::model::inline::{ImageAssetId, InlineObject, InlineObjectId, InlineVAlign};
 use crate::model::payload::CustomPayload;
 use crate::model::style::{FontWeight, ResolvedTextStyle, RgbaColor, SharedStr, UnderlineKind};
 use std::fmt::Debug;
@@ -211,6 +211,12 @@ pub trait TextShaper {
         None
     }
 
+    /// Returns `true` when `asset_id` cannot be loaded and should lay out as a missing-image
+    /// placeholder.
+    fn is_image_unavailable(&self, _asset_id: &ImageAssetId) -> bool {
+        false
+    }
+
     fn set_footnote_numbers(
         &mut self,
         _numbers: &std::sync::Arc<std::collections::HashMap<crate::model::anchors::AnchorId, u32>>,
@@ -372,11 +378,15 @@ impl TextShaper for MockShaper {
                 height_pt,
                 valign,
                 ..
-            } => InlineBoxMetrics::new(
-                pt_to_px(*width_pt, zoom),
-                pt_to_px(*height_pt, zoom),
-                *valign,
-            ),
+            } => {
+                let effective_w = if *width_pt > 0.0 { *width_pt } else { 240.0 };
+                let effective_h = if *height_pt > 0.0 { *height_pt } else { 150.0 };
+                InlineBoxMetrics::new(
+                    pt_to_px(effective_w, zoom),
+                    pt_to_px(effective_h, zoom),
+                    *valign,
+                )
+            }
             InlineObject::SmartChip { label, .. } => {
                 let font_px = pt_to_px(10.0, zoom);
                 InlineBoxMetrics::new(

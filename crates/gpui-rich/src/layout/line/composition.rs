@@ -77,7 +77,17 @@ pub(crate) fn layout_paragraph_for_block<S: TextShaper>(
     let bidi = ParagraphBidi::analyze(&content.text, block_style.direction, content.is_ascii);
 
     // 1. Itemize into ShapedItems (batched by uniform font_size + baseline_shift + bidi_level).
-    let items = itemize_and_shape(block_id, content, &base_text, &bidi, zoom, shaper);
+    let first_line_available_width =
+        (max_width - (indent_start + first_line_indent).max(0.0) - indent_end).max(1.0);
+    let items = itemize_and_shape(
+        block_id,
+        content,
+        &base_text,
+        &bidi,
+        first_line_available_width,
+        zoom,
+        shaper,
+    );
     // 2. Collect UAX #14 break points plus forced breaks around tabs, hard breaks, and U+FFFC.
     let mut break_points: Vec<usize> = linebreaks(&content.text)
         .map(|(offset, _)| offset)

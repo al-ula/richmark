@@ -289,6 +289,8 @@ fn gpui_extension_type_safety_end_to_end() {
                         Some(LoadedAsset::Failed(error @ ImageAssetError::Decode { .. }))
                             if error.source().is_some()
                     ));
+                    draw_window(image_window.into(), cx);
+                    let view = image_view.read(cx);
                     assert!(
                         !view.query(ToolbarState).can_undo,
                         "asset loading must not add history"

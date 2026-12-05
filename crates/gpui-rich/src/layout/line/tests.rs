@@ -191,3 +191,126 @@ fn hidden_source_ranges_remap_link_decorations_to_full_visible_span() {
         Some("https://wikipedia.com")
     );
 }
+
+#[test]
+fn standalone_unavailable_image_fills_available_width() {
+    use crate::model::inline::{ImageAssetId, InlineObject, InlineVAlign};
+    use crate::model::style::{DocumentLayoutConfig, InlineStyle};
+
+    struct UnavailableImageShaper;
+    impl TextShaper for UnavailableImageShaper {
+        type Backend = <MockShaper as TextShaper>::Backend;
+
+        fn shape_segment(
+            &mut self,
+            text: &str,
+            font_size_px: f32,
+            runs: &[ShaperRunSpec],
+        ) -> ShapedSegment<Self::Backend> {
+            MockShaper.shape_segment(text, font_size_px, runs)
+        }
+
+        fn measure_inline_object(&mut self, obj: &InlineObject, zoom: f32) -> InlineBoxMetrics {
+            MockShaper.measure_inline_object(obj, zoom)
+        }
+
+        fn is_image_unavailable(&self, _asset_id: &ImageAssetId) -> bool {
+            true
+        }
+    }
+
+    let sheet = StyleSheet::default();
+    let style = BlockStyle::default();
+    let mut standalone = InlineContent::empty();
+    standalone.push_object(
+        InlineObject::Image {
+            asset_id: ImageAssetId::new("missing.png").expect("asset id"),
+            alt: String::new(),
+            width_pt: 240.0,
+            height_pt: 150.0,
+            valign: InlineVAlign::Baseline,
+        },
+        InlineStyle::default(),
+    );
+
+    let layout = layout_paragraph(
+        &standalone,
+        &style,
+        &sheet,
+        &DocumentLayoutConfig::default(),
+        520.0,
+        1.0,
+        &mut UnavailableImageShaper,
+    );
+    let box_fragment = match &layout.lines[0].fragments[0] {
+        LineFragment::InlineBox(fragment) => fragment,
+        _ => panic!("expected inline box fragment"),
+    };
+    assert!((box_fragment.width - 520.0).abs() < 0.01);
+    assert!(box_fragment.height < 100.0);
+}
+
+#[test]
+fn images_keep_natural_size_and_scale_proportionally_to_fit_available_width() {
+    use crate::model::inline::{ImageAssetId, InlineObject, InlineVAlign};
+    use crate::model::style::{DocumentLayoutConfig, InlineStyle};
+
+    let sheet = StyleSheet::default();
+    let style = BlockStyle::default();
+
+    // Wide image: 600pt x 300pt = 800px x 400px at zoom 1.0, clamped to 400px -> 400px x 200px.
+    let mut wide = InlineContent::empty();
+    wide.push_object(
+        InlineObject::Image {
+            asset_id: ImageAssetId::new("wide.png").expect("asset id"),
+            alt: String::new(),
+            width_pt: 600.0,
+            height_pt: 300.0,
+            valign: InlineVAlign::Baseline,
+        },
+        InlineStyle::default(),
+    );
+    let wide_layout = layout_paragraph(
+        &wide,
+        &style,
+        &sheet,
+        &DocumentLayoutConfig::default(),
+        400.0,
+        1.0,
+        &mut MockShaper,
+    );
+    let wide_box = match &wide_layout.lines[0].fragments[0] {
+        LineFragment::InlineBox(fragment) => fragment,
+        _ => panic!("expected inline box fragment"),
+    };
+    assert!((wide_box.width - 400.0).abs() < 0.01);
+    assert!((wide_box.height - 200.0).abs() < 0.01);
+
+    // Narrow image: 150pt x 75pt = 200px x 100px at zoom 1.0, stays 200px x 100px in 400px width.
+    let mut narrow = InlineContent::empty();
+    narrow.push_object(
+        InlineObject::Image {
+            asset_id: ImageAssetId::new("narrow.png").expect("asset id"),
+            alt: String::new(),
+            width_pt: 150.0,
+            height_pt: 75.0,
+            valign: InlineVAlign::Baseline,
+        },
+        InlineStyle::default(),
+    );
+    let narrow_layout = layout_paragraph(
+        &narrow,
+        &style,
+        &sheet,
+        &DocumentLayoutConfig::default(),
+        400.0,
+        1.0,
+        &mut MockShaper,
+    );
+    let narrow_box = match &narrow_layout.lines[0].fragments[0] {
+        LineFragment::InlineBox(fragment) => fragment,
+        _ => panic!("expected inline box fragment"),
+    };
+    assert!((narrow_box.width - 200.0).abs() < 0.01);
+    assert!((narrow_box.height - 100.0).abs() < 0.01);
+}

@@ -1,6 +1,6 @@
 //! Custom GPUI [`Element`] implementing virtualized non-paginated 6-layer rich text painting.
 
-use crate::gpui::asset::{ImageAssetError, LoadedAsset};
+use crate::gpui::asset::LoadedAsset;
 use crate::gpui::extension::{
     BlockCallbackResult, CustomRenderOutput, DirectPaintCallback, ErasedBlockRenderContext,
     ErasedBlockRenderer, ErasedInlineRenderContext, ErasedInlineRenderer, ExtensionDiagnostic,
