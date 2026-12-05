@@ -6,6 +6,8 @@ pub mod commands;
 #[cfg(not(target_family = "wasm"))]
 mod directory;
 mod files;
+#[cfg(not(target_family = "wasm"))]
+mod launch;
 pub(crate) mod syntax_theme;
 pub(crate) mod theme_settings;
 mod window;

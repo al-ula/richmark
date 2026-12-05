@@ -73,6 +73,16 @@ impl ThemeCatalog {
         self.by_name.get_key_value(name)
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    fn resolve_case_insensitive(&self, name: &str) -> Option<(&SharedString, &ThemeVariants)> {
+        if let Some(exact) = self.by_name.get_key_value(name) {
+            return Some(exact);
+        }
+        self.by_name
+            .iter()
+            .find(|(candidate, _)| candidate.as_ref().eq_ignore_ascii_case(name))
+    }
+
     fn choices(&self) -> Vec<ThemeChoice> {
         let mut configs: Vec<_> = self
             .by_name
@@ -226,6 +236,43 @@ pub(crate) fn set_selection(selection: ThemeSelection, context: &mut App) -> Com
     preferences.selection = selection;
     refresh_theme(context);
     CommandOutcome::Executed
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn apply_cli_theme(
+    appearance: Option<ThemeSelection>,
+    theme_name: Option<&str>,
+    context: &mut App,
+) -> Result<(), String> {
+    if let Some(selection) = appearance {
+        set_selection(selection, context);
+    }
+
+    let Some(requested_name) = theme_name else {
+        return Ok(());
+    };
+
+    let Some(canonical_name) = context
+        .global::<ThemeCatalog>()
+        .resolve_case_insensitive(requested_name)
+        .map(|(name, _)| name.clone())
+    else {
+        return Err(format!("unknown theme '{requested_name}'"));
+    };
+
+    match appearance {
+        Some(ThemeSelection::Light) => {
+            assign(ThemeMode::Light, &canonical_name, context);
+        }
+        Some(ThemeSelection::Dark) => {
+            assign(ThemeMode::Dark, &canonical_name, context);
+        }
+        Some(ThemeSelection::Auto) | None => {
+            assign(ThemeMode::Light, &canonical_name, context);
+            assign(ThemeMode::Dark, &canonical_name, context);
+        }
+    }
+    Ok(())
 }
 
 fn refresh_theme(context: &mut App) {

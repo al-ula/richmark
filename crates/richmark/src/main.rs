@@ -31,9 +31,18 @@ fn main() {
         }
     }
 
+    let launch_config = match richmark::cli::parse_from_env() {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("richmark: {error}");
+            std::process::exit(1);
+        }
+    };
+    let mut launch_config = Some(launch_config);
+
     gpui_kit::application()
         .with_assets(DesktopAssets)
-        .run(|context: &mut App| {
+        .run(move |context: &mut App| {
             gpui_kit::init(context);
             richmark::register_bundled_themes(context);
             Theme::set_scrollbar_mode(ScrollbarMode::Hover, context);
@@ -46,8 +55,11 @@ fn main() {
                 ..TitleBar::window_options()
             };
 
+            let config = launch_config.take().unwrap_or_default();
             match gpui_kit::open_window(options, context, |window, context| {
-                context.new(|view_context| RichmarkApp::new(window, view_context))
+                context.new(|view_context| {
+                    RichmarkApp::from_launch_config(config, window, view_context)
+                })
             }) {
                 Ok(_) => context.activate(true),
                 Err(error) => eprintln!("richmark: failed to open window: {error}"),
