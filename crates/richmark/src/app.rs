@@ -2,6 +2,7 @@
 //!
 //! App chrome uses the active gpui-kit theme; each tab's editor uses its gpui-rich projection.
 
+mod close;
 pub mod commands;
 #[cfg(not(target_family = "wasm"))]
 mod directory;
@@ -59,6 +60,8 @@ pub struct RichmarkApp {
     status_metric: StatusMetric,
     pub(super) persistence_enabled: bool,
     pub(super) state_save_generation: u64,
+    pending_close: Option<close::PendingCloseSequence>,
+    allow_window_close: bool,
     #[cfg(not(target_family = "wasm"))]
     pub(super) last_window_state: Option<persistence::WindowState>,
     #[cfg(not(target_family = "wasm"))]
@@ -200,6 +203,8 @@ impl RichmarkApp {
             status_metric: StatusMetric::default(),
             persistence_enabled: false,
             state_save_generation: 0,
+            pending_close: None,
+            allow_window_close: false,
             #[cfg(not(target_family = "wasm"))]
             last_window_state: None,
             #[cfg(not(target_family = "wasm"))]
@@ -255,6 +260,7 @@ impl RichmarkApp {
                 | AppCommand::ReloadFromDisk(_)
                 | AppCommand::SelectTab(_)
                 | AppCommand::CloseTab(_)
+                | AppCommand::ForceCloseTab(_)
                 | AppCommand::PromotePreviewTab(_)
                 | AppCommand::SetSidebarOpen(_)
                 | AppCommand::SetSidebarPanel(_)
@@ -433,34 +439,17 @@ impl RichmarkApp {
                 context.notify();
                 CommandOutcome::Executed
             }
-            AppCommand::CloseTab(tab_id) => {
-                let Some(closed_index) = self.tabs.iter().position(|tab| tab.id() == tab_id) else {
-                    return CommandOutcome::NoOp;
-                };
-
-                #[cfg(not(target_family = "wasm"))]
-                if let Some(watcher) = self.file_watcher.as_mut() {
-                    watcher.unwatch_tab(tab_id);
-                }
-
-                if self.tabs.len() <= 1 {
-                    let replacement = self.new_untitled_tab("Untitled", context);
-                    self.tabs.clear();
-                    self.tabs.push(replacement);
-                    self.active_tab_index = 0;
-                    self.next_untitled_number = 2;
-                } else {
-                    let previous_count = self.tabs.len();
-                    self.tabs.remove(closed_index);
-                    self.active_tab_index = next_active_index_after_close(
-                        previous_count,
-                        self.active_tab_index,
-                        closed_index,
-                    );
-                }
-                context.notify();
-                CommandOutcome::Executed
+            AppCommand::CloseTab(tab_id) | AppCommand::ForceCloseTab(tab_id) => {
+                self.close_tab_immediately(tab_id, context)
             }
+            AppCommand::RequestCloseWindow | AppCommand::DiscardAndCloseWindow => {
+                CommandOutcome::Unsupported
+            }
+            AppCommand::SaveAndClose {
+                save_tab_ids,
+                close_tab_id,
+                close_window,
+            } => self.start_save_and_close(save_tab_ids, close_tab_id, close_window, context),
             AppCommand::PromotePreviewTab(tab_id) => {
                 let Some(tab) = self.tabs.iter().find(|tab| tab.id() == tab_id) else {
                     return CommandOutcome::NoOp;
@@ -610,6 +599,21 @@ impl RichmarkApp {
         window: &mut Window,
         context: &mut Context<Self>,
     ) -> CommandOutcome {
+        match command {
+            AppCommand::CloseTab(tab_id) => {
+                if let Some(outcome) = self.request_close_tab(tab_id, window, context) {
+                    return outcome;
+                }
+            }
+            AppCommand::RequestCloseWindow => {
+                return self.request_close_window(window, context);
+            }
+            AppCommand::DiscardAndCloseWindow => {
+                return self.discard_and_close_window(window, context);
+            }
+            _ => {}
+        }
+
         let always_focus = matches!(command, AppCommand::JumpToOffset(_));
         let focus_on_execute = matches!(
             command,
@@ -619,6 +623,7 @@ impl RichmarkApp {
                 | AppCommand::ReloadFromDisk(_)
                 | AppCommand::SelectTab(_)
                 | AppCommand::CloseTab(_)
+                | AppCommand::ForceCloseTab(_)
                 | AppCommand::PromotePreviewTab(_)
         ) || matches!(
             &command,
@@ -635,6 +640,36 @@ impl RichmarkApp {
             self.focus_active_editor(window, context);
         }
         outcome
+    }
+
+    pub(super) fn close_tab_immediately(
+        &mut self,
+        tab_id: u64,
+        context: &mut Context<Self>,
+    ) -> CommandOutcome {
+        let Some(closed_index) = self.tabs.iter().position(|tab| tab.id() == tab_id) else {
+            return CommandOutcome::NoOp;
+        };
+
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(watcher) = self.file_watcher.as_mut() {
+            watcher.unwatch_tab(tab_id);
+        }
+
+        if self.tabs.len() <= 1 {
+            let replacement = self.new_untitled_tab("Untitled", context);
+            self.tabs.clear();
+            self.tabs.push(replacement);
+            self.active_tab_index = 0;
+            self.next_untitled_number = 2;
+        } else {
+            let previous_count = self.tabs.len();
+            self.tabs.remove(closed_index);
+            self.active_tab_index =
+                next_active_index_after_close(previous_count, self.active_tab_index, closed_index);
+        }
+        context.notify();
+        CommandOutcome::Executed
     }
 
     /// Opens the modal settings dialog for configuring application preferences.

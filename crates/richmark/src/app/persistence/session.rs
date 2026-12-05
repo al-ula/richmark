@@ -57,13 +57,13 @@ impl RichmarkApp {
             self._window_bounds_subscription = Some(bounds_subscription);
 
             let weak_for_close = context.entity().downgrade();
-            window.on_window_should_close(context, move |_window, application| {
-                if let Some(app_entity) = weak_for_close.upgrade() {
-                    app_entity.update(application, |app, context| {
-                        app.persist_state_now(context);
-                    });
-                }
-                true
+            window.on_window_should_close(context, move |window, application| {
+                let Some(app_entity) = weak_for_close.upgrade() else {
+                    return true;
+                };
+                app_entity.update(application, |app, context| {
+                    app.handle_window_should_close(window, context)
+                })
             });
 
             let quit_subscription = context.on_app_quit(|app, context| {

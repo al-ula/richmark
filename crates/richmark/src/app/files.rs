@@ -96,7 +96,19 @@ impl RichmarkApp {
 
     #[cfg(target_family = "wasm")]
     pub(super) fn save_document(&mut self, context: &mut Context<Self>) -> CommandOutcome {
-        let Some(tab) = self.tabs.get_mut(self.active_tab_index) else {
+        let Some(tab_id) = self.active_tab_id() else {
+            return CommandOutcome::Unsupported;
+        };
+        self.save_tab_wasm(tab_id, context)
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(super) fn save_tab_wasm(
+        &mut self,
+        tab_id: u64,
+        context: &mut Context<Self>,
+    ) -> CommandOutcome {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id() == tab_id) else {
             return CommandOutcome::Unsupported;
         };
         let Some(source) = tab.source(context) else {
@@ -128,13 +140,24 @@ impl RichmarkApp {
 
     #[cfg(not(target_family = "wasm"))]
     pub(super) fn prompt_save_document(&mut self, context: &mut Context<Self>) -> CommandOutcome {
-        let Some(tab) = self.active_tab() else {
+        let Some(tab_id) = self.active_tab_id() else {
+            return CommandOutcome::Unsupported;
+        };
+        self.prompt_save_tab(tab_id, context)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn prompt_save_tab(
+        &mut self,
+        tab_id: u64,
+        context: &mut Context<Self>,
+    ) -> CommandOutcome {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id() == tab_id) else {
             return CommandOutcome::Unsupported;
         };
         if tab.is_binary() {
             return CommandOutcome::Unsupported;
         }
-        let tab_id = tab.id();
         let name = tab.suggested_save_name();
         let directory = tab
             .path()
@@ -163,15 +186,23 @@ impl RichmarkApp {
                     Ok(Ok(Some(path))) => {
                         app.save_to_path(tab_id, path, false, context);
                     }
-                    Ok(Ok(None)) => {}
-                    Ok(Err(error)) => app.report_save_error(
-                        format!("Could not open the save dialog: {error}"),
-                        context,
-                    ),
-                    Err(error) => app.report_save_error(
-                        format!("The save dialog did not respond: {error}"),
-                        context,
-                    ),
+                    Ok(Ok(None)) => {
+                        app.abort_pending_close();
+                    }
+                    Ok(Err(error)) => {
+                        app.abort_pending_close();
+                        app.report_save_error(
+                            format!("Could not open the save dialog: {error}"),
+                            context,
+                        );
+                    }
+                    Err(error) => {
+                        app.abort_pending_close();
+                        app.report_save_error(
+                            format!("The save dialog did not respond: {error}"),
+                            context,
+                        );
+                    }
                 }) {
                     eprintln!("richmark: could not apply save dialog result: {error}");
                 }
@@ -248,8 +279,12 @@ impl RichmarkApp {
                         app.record_recent_file(path);
                         app.persist_state_now(context);
                         context.notify();
+                        if app.pending_close.is_some() {
+                            app.continue_pending_close(context);
+                        }
                     }
                     SaveDiskOutcome::ExternalConflict(disk_source) => {
+                        app.abort_pending_close();
                         if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id() == tab_id)
                             && tab.apply_external_change(disk_source, context)
                         {
@@ -261,12 +296,14 @@ impl RichmarkApp {
                         );
                     }
                     SaveDiskOutcome::ReadError(error) => {
+                        app.abort_pending_close();
                         app.report_save_error(
                             format!("Could not read {} before saving: {error}", path.display()),
                             context,
                         );
                     }
                     SaveDiskOutcome::WriteError(error) => {
+                        app.abort_pending_close();
                         app.report_save_error(
                             format!("Could not save {}: {error}", path.display()),
                             context,

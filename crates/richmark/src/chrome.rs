@@ -1,10 +1,14 @@
 //! Application chrome rendering: title bar, app menu, settings dialog, tab strip, sidebar, and status bar.
 
+mod close_confirm;
 mod menu;
 mod panes;
 mod settings;
 mod sidebar;
 
+pub use self::close_confirm::{
+    UnsavedDocumentEntry, open_multi_close_dialog, open_single_close_dialog,
+};
 use self::menu::render_app_menu;
 #[cfg(not(target_family = "wasm"))]
 use self::menu::{append_open_recent_menu, command_item};
@@ -49,6 +53,8 @@ icon_assets!(
         PanelLeftClose,
         PanelLeftOpen,
         RefreshCw,
+        Save,
+        Trash,
         TriangleAlert,
         Upload,
         WindowClose,

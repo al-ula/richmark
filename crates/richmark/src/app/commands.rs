@@ -127,8 +127,25 @@ pub enum AppCommand {
     DismissExternalChange(u64),
     /// Activate the document tab at the given zero-based index.
     SelectTab(usize),
-    /// Close the document tab matching the given tab identifier.
+    /// Close the document tab matching the given tab identifier, prompting if it has unsaved edits.
     CloseTab(u64),
+    /// Immediately close the document tab matching the given tab identifier without prompting.
+    ForceCloseTab(u64),
+    /// Request closing the window, prompting if any tabs have unsaved edits.
+    RequestCloseWindow,
+    /// Discard all unsaved edits and close the window without prompting.
+    DiscardAndCloseWindow,
+    /// Save the listed tabs sequentially and then close the target tab or window.
+    SaveAndClose {
+        /// Ordered tab identifiers to save before closing.
+        save_tab_ids: Vec<u64>,
+        /// Optional tab identifier to close after saving finishes.
+        #[cfg_attr(target_family = "wasm", serde(default))]
+        close_tab_id: Option<u64>,
+        /// When true, close the window after saving finishes.
+        #[cfg_attr(target_family = "wasm", serde(default))]
+        close_window: bool,
+    },
     /// Promote a preview tab to a permanent tab.
     PromotePreviewTab(u64),
     /// Show or hide the collapsible document sidebar.
