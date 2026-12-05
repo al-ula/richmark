@@ -1,6 +1,9 @@
 #[cfg(not(target_family = "wasm"))]
 use super::commands::SaveAs;
-use super::commands::{AppCommand, RICHMARK_KEY_CONTEXT, Save};
+use super::commands::{
+    AppCommand, CloseTab, NewTab, OpenFile, OpenSettings, RICHMARK_KEY_CONTEXT, Save, SidebarOpen,
+    SourceRevealed, ToggleSidebar, ToggleSourceMode,
+};
 use crate::RichmarkApp;
 use crate::chrome::{
     render_binary_notice, render_external_change_ribbon, render_footer_bar, render_sidebar,
@@ -35,8 +38,35 @@ impl Render for RichmarkApp {
         let root = div()
             .key_context(RICHMARK_KEY_CONTEXT)
             .track_focus(&self.focus_handle())
+            .on_action(context.listener(|this, _: &NewTab, window, context| {
+                this.dispatch_command_in_window(AppCommand::NewTab, window, context);
+            }))
+            .on_action(context.listener(|this, _: &OpenFile, window, context| {
+                this.prompt_open_document(window, context);
+            }))
+            .on_action(context.listener(|this, _: &CloseTab, window, context| {
+                if let Some(tab_id) = this.active_tab_id() {
+                    this.dispatch_command_in_window(AppCommand::CloseTab(tab_id), window, context);
+                }
+            }))
             .on_action(context.listener(|this, _: &Save, _window, context| {
                 this.dispatch_command(AppCommand::SaveDocument, context);
+            }))
+            .on_action(
+                context.listener(|this, _: &ToggleSourceMode, _window, context| {
+                    if let Some(revealed) = this.query(SourceRevealed, context) {
+                        this.dispatch_command(AppCommand::SetSourceRevealed(!revealed), context);
+                    }
+                }),
+            )
+            .on_action(
+                context.listener(|this, _: &ToggleSidebar, _window, context| {
+                    let open = this.query(SidebarOpen, context);
+                    this.dispatch_command(AppCommand::SetSidebarOpen(!open), context);
+                }),
+            )
+            .on_action(context.listener(|this, _: &OpenSettings, window, context| {
+                this.open_settings(window, context);
             }));
         #[cfg(not(target_family = "wasm"))]
         let root = root.on_action(context.listener(|this, _: &SaveAs, _window, context| {

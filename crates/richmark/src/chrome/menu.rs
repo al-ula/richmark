@@ -1,0 +1,298 @@
+//! Application hamburger menu and shared recent-items submenu builder.
+
+use crate::RichmarkApp;
+use crate::app::commands::{
+    ActiveTabIsBinary, ActiveTabIsReadOnly, AppCommand, CloseTab, FooterVisible, NewTab, OpenFile,
+    OpenSettings, Save, SidebarOpen, SourceRevealed, ToggleSidebar, ToggleSourceMode,
+};
+#[cfg(not(target_family = "wasm"))]
+use crate::app::commands::{OpenDirectoryPath, RecentDirectories, RecentFiles, SaveAs};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+#[cfg(not(target_family = "wasm"))]
+use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::{Anchor, AnyElement, Context, IntoElement, WeakEntity};
+#[cfg(not(target_family = "wasm"))]
+use gpui_kit::{SharedString, Window, px};
+use gpui_rich::gpui::view::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+#[cfg(not(target_family = "wasm"))]
+use std::path::{Path, PathBuf};
+
+/// Renders the top-right application hamburger menu button and its dropdown tree.
+pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> AnyElement {
+    let sidebar_open = app.query(SidebarOpen, context);
+    let source_revealed = app.query(SourceRevealed, context);
+    let footer_visible = app.query(FooterVisible, context);
+    let active_is_binary = app.query(ActiveTabIsBinary, context);
+    let active_read_only = app.query(ActiveTabIsReadOnly, context);
+    let active_tab_id = app.active_tab_id();
+    let app_focus = app.focus_handle();
+    let editor_focus = app
+        .editor(context)
+        .map(|editor| editor.focus_handle.clone());
+    let app_entity = context.entity().downgrade();
+    #[cfg(not(target_family = "wasm"))]
+    let has_open_directory = app.query(OpenDirectoryPath, context).is_some();
+    #[cfg(not(target_family = "wasm"))]
+    let recent_files = app.query(RecentFiles, context);
+    #[cfg(not(target_family = "wasm"))]
+    let recent_directories = app.query(RecentDirectories, context);
+
+    Button::new("app-menu")
+        .ghost()
+        .small()
+        .icon(IconName::Menu)
+        .tooltip("Menu")
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, context| {
+            let file_app = app_entity.clone();
+            let file_focus = app_focus.clone();
+            let view_app = app_entity.clone();
+            let view_focus = app_focus.clone();
+            #[cfg(not(target_family = "wasm"))]
+            let recent_files = recent_files.clone();
+            #[cfg(not(target_family = "wasm"))]
+            let recent_directories = recent_directories.clone();
+
+            let menu = menu.action_context(app_focus.clone()).submenu(
+                "File",
+                window,
+                context,
+                move |menu, window, context| {
+                    #[cfg(target_family = "wasm")]
+                    let _ = (window, context);
+                    #[cfg(target_family = "wasm")]
+                    let (open_label, save_label) = ("Upload…", "Download");
+                    #[cfg(not(target_family = "wasm"))]
+                    let (open_label, save_label) = ("Open File…", "Save");
+
+                    let menu = menu
+                        .action_context(file_focus.clone())
+                        .item(PopupMenuItem::new("New Tab").action(Box::new(NewTab)))
+                        .item(PopupMenuItem::new(open_label).action(Box::new(OpenFile)));
+
+                    #[cfg(not(target_family = "wasm"))]
+                    let menu = {
+                        let open_folder_app = file_app.clone();
+                        let menu = menu.item(PopupMenuItem::new("Open Folder…").on_click(
+                            move |_, window, application| {
+                                if let Some(entity) = open_folder_app.upgrade() {
+                                    entity.update(application, |app, context| {
+                                        app.prompt_open_directory(window, context);
+                                    });
+                                }
+                            },
+                        ));
+                        append_open_recent_menu(
+                            menu,
+                            &file_app,
+                            recent_files.clone(),
+                            recent_directories.clone(),
+                            window,
+                            context,
+                        )
+                    };
+
+                    let menu = menu.separator().item(
+                        PopupMenuItem::new(save_label)
+                            .action(Box::new(Save))
+                            .disabled(active_is_binary),
+                    );
+                    #[cfg(not(target_family = "wasm"))]
+                    let menu = menu.item(
+                        PopupMenuItem::new("Save As…")
+                            .action(Box::new(SaveAs))
+                            .disabled(active_is_binary),
+                    );
+
+                    let read_only_item = if active_is_binary {
+                        PopupMenuItem::new("Read-Only").disabled(true)
+                    } else {
+                        command_item("Read-Only", &file_app, move || {
+                            AppCommand::SetReadOnly(!active_read_only)
+                        })
+                        .checked(active_read_only)
+                    };
+
+                    let menu = menu.separator().item(read_only_item).separator().item(
+                        PopupMenuItem::new("Close Tab")
+                            .action(Box::new(CloseTab))
+                            .disabled(active_tab_id.is_none()),
+                    );
+
+                    #[cfg(not(target_family = "wasm"))]
+                    let menu = {
+                        let close_folder_item = if has_open_directory {
+                            command_item("Close Folder", &file_app, || AppCommand::CloseDirectory)
+                        } else {
+                            PopupMenuItem::new("Close Folder").disabled(true)
+                        };
+                        menu.item(close_folder_item)
+                    };
+
+                    menu
+                },
+            );
+
+            let menu = if let Some(focus) = editor_focus.clone() {
+                menu.submenu("Edit", window, context, move |menu, _, _| {
+                    menu.action_context(focus.clone())
+                        .item(
+                            PopupMenuItem::new("Undo")
+                                .action(Box::new(Undo))
+                                .disabled(active_read_only),
+                        )
+                        .item(
+                            PopupMenuItem::new("Redo")
+                                .action(Box::new(Redo))
+                                .disabled(active_read_only),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::new("Cut")
+                                .action(Box::new(Cut))
+                                .disabled(active_read_only),
+                        )
+                        .item(PopupMenuItem::new("Copy").action(Box::new(Copy)))
+                        .item(
+                            PopupMenuItem::new("Paste")
+                                .action(Box::new(Paste))
+                                .disabled(active_read_only),
+                        )
+                        .separator()
+                        .item(PopupMenuItem::new("Select All").action(Box::new(SelectAll)))
+                })
+            } else {
+                menu.item(PopupMenuItem::new("Edit").disabled(true))
+            };
+
+            menu.submenu("View", window, context, move |menu, _, _| {
+                let source_mode_item = match source_revealed {
+                    Some(revealed) => PopupMenuItem::new("Source Mode")
+                        .action(Box::new(ToggleSourceMode))
+                        .checked(revealed),
+                    None => PopupMenuItem::new("Source Mode").disabled(true),
+                };
+                menu.action_context(view_focus.clone())
+                    .item(source_mode_item)
+                    .separator()
+                    .item(
+                        PopupMenuItem::new("Sidebar")
+                            .action(Box::new(ToggleSidebar))
+                            .checked(sidebar_open),
+                    )
+                    .item(
+                        command_item("Status Bar", &view_app, move || {
+                            AppCommand::SetFooterVisible(!footer_visible)
+                        })
+                        .checked(footer_visible),
+                    )
+            })
+            .separator()
+            .item(PopupMenuItem::new("Settings…").action(Box::new(OpenSettings)))
+        })
+        .into_any_element()
+}
+
+/// Appends an `Open Recent` submenu (or disabled placeholder when empty) to `menu`.
+#[cfg(not(target_family = "wasm"))]
+pub(super) fn append_open_recent_menu(
+    menu: PopupMenu,
+    app: &WeakEntity<RichmarkApp>,
+    recent_files: Vec<PathBuf>,
+    recent_directories: Vec<PathBuf>,
+    window: &mut Window,
+    context: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    if recent_files.is_empty() && recent_directories.is_empty() {
+        return menu.item(PopupMenuItem::new("Open Recent").disabled(true));
+    }
+
+    let app = app.clone();
+    menu.submenu("Open Recent", window, context, move |mut menu, _, _| {
+        let has_files = !recent_files.is_empty();
+        let has_directories = !recent_directories.is_empty();
+
+        for path in &recent_files {
+            let label = recent_file_label(path);
+            let target_path = path.clone();
+            let target_app = app.clone();
+            menu = menu.item(
+                PopupMenuItem::new(label).on_click(move |_, window, application| {
+                    if let Some(entity) = target_app.upgrade() {
+                        entity.update(application, |app, context| {
+                            app.dispatch_command_in_window(
+                                AppCommand::OpenFilePath {
+                                    path: target_path.clone(),
+                                    preview: false,
+                                },
+                                window,
+                                context,
+                            );
+                        });
+                    }
+                }),
+            );
+        }
+
+        if has_files && has_directories {
+            menu = menu.separator();
+        }
+
+        for path in &recent_directories {
+            let label = recent_directory_label(path);
+            let target_path = path.clone();
+            let target_app = app.clone();
+            menu = menu.item(
+                PopupMenuItem::new(label).on_click(move |_, window, application| {
+                    if let Some(entity) = target_app.upgrade() {
+                        entity.update(application, |app, context| {
+                            app.dispatch_command_in_window(
+                                AppCommand::OpenDirectory(target_path.clone()),
+                                window,
+                                context,
+                            );
+                        });
+                    }
+                }),
+            );
+        }
+
+        menu.max_h(px(320.0)).scrollable(true)
+    })
+}
+
+pub(super) fn command_item(
+    label: &'static str,
+    app: &WeakEntity<RichmarkApp>,
+    command: impl Fn() -> AppCommand + 'static,
+) -> PopupMenuItem {
+    let app = app.clone();
+    PopupMenuItem::new(label).on_click(move |_, window, application| {
+        if let Some(entity) = app.upgrade() {
+            entity.update(application, |app, context| {
+                app.dispatch_command_in_window(command(), window, context);
+            });
+        }
+    })
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn recent_file_label(path: &Path) -> SharedString {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| path.display().to_string())
+        .into()
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn recent_directory_label(path: &Path) -> SharedString {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| path.display().to_string());
+    format!("{name}/").into()
+}

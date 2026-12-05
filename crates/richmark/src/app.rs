@@ -213,6 +213,7 @@ impl RichmarkApp {
                 | AppCommand::SetFooterVisible(_)
                 | AppCommand::SetSoftBreaksVisible(_)
                 | AppCommand::SetHardBreakMarkersVisible(_)
+                | AppCommand::SetStatusMetric(_)
                 | AppCommand::CycleStatusMetric
         );
         let persist_state = matches!(
@@ -486,6 +487,14 @@ impl RichmarkApp {
                 context.notify();
                 CommandOutcome::Executed
             }
+            AppCommand::SetStatusMetric(metric) => {
+                if self.status_metric == metric {
+                    return CommandOutcome::NoOp;
+                }
+                self.status_metric = metric;
+                context.notify();
+                CommandOutcome::Executed
+            }
             AppCommand::CycleStatusMetric => {
                 self.status_metric = self.status_metric.next();
                 context.notify();
@@ -576,13 +585,7 @@ impl RichmarkApp {
 
     /// Opens the modal settings dialog for configuring application preferences.
     pub fn open_settings(&self, window: &mut Window, context: &mut Context<Self>) {
-        let initial_snapshot = self.query(commands::ThemeSettings, context);
-        theme_settings::open_settings_dialog(
-            context.entity().downgrade(),
-            initial_snapshot,
-            window,
-            context,
-        );
+        crate::chrome::open_settings_dialog(context.entity().downgrade(), window, context);
     }
 }
 
@@ -652,6 +655,16 @@ impl RichmarkApp {
 
     pub(crate) fn status_metric(&self) -> StatusMetric {
         self.status_metric
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn recent_files(&self) -> &[PathBuf] {
+        &self.recent_files
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn recent_directories(&self) -> &[PathBuf] {
+        &self.recent_directories
     }
 
     pub(crate) fn tab_scroll_handle(&self) -> &ScrollHandle {

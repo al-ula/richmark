@@ -1,7 +1,7 @@
 //! Commands and read-only queries for the Richmark app shell.
 
 use crate::RichmarkApp;
-use crate::document_tab::{DocumentStats, OutlineHeading};
+use crate::document_tab::{DocumentStats, OutlineHeading, StatusMetric};
 use gpui_kit::component::ThemeMode;
 use gpui_kit::{App, KeyBinding, SharedString};
 use gpui_rich::gpui::view::{ExtensionRequest, ViewQuery};
@@ -12,7 +12,18 @@ use std::path::PathBuf;
 /// GPUI key context active across the Richmark application shell.
 pub const RICHMARK_KEY_CONTEXT: &str = "Richmark";
 
-gpui_kit::actions!(richmark, [Save]);
+gpui_kit::actions!(
+    richmark,
+    [
+        NewTab,
+        OpenFile,
+        CloseTab,
+        Save,
+        ToggleSourceMode,
+        ToggleSidebar,
+        OpenSettings,
+    ]
+);
 #[cfg(not(target_family = "wasm"))]
 gpui_kit::actions!(richmark, [SaveAs]);
 
@@ -22,15 +33,27 @@ pub fn register_keybindings(context: &mut App) {
     // Match the runtime host OS so WebAssembly builds follow macOS vs non-macOS conventions.
     let bindings = if context.platform_info().is_mac() {
         vec![
+            KeyBinding::new("cmd-n", NewTab, key_context),
+            KeyBinding::new("cmd-o", OpenFile, key_context),
+            KeyBinding::new("cmd-w", CloseTab, key_context),
             KeyBinding::new("cmd-s", Save, key_context),
             #[cfg(not(target_family = "wasm"))]
             KeyBinding::new("cmd-shift-s", SaveAs, key_context),
+            KeyBinding::new("cmd-/", ToggleSourceMode, key_context),
+            KeyBinding::new("cmd-shift-b", ToggleSidebar, key_context),
+            KeyBinding::new("cmd-,", OpenSettings, key_context),
         ]
     } else {
         vec![
+            KeyBinding::new("ctrl-n", NewTab, key_context),
+            KeyBinding::new("ctrl-o", OpenFile, key_context),
+            KeyBinding::new("ctrl-w", CloseTab, key_context),
             KeyBinding::new("ctrl-s", Save, key_context),
             #[cfg(not(target_family = "wasm"))]
             KeyBinding::new("ctrl-shift-s", SaveAs, key_context),
+            KeyBinding::new("ctrl-/", ToggleSourceMode, key_context),
+            KeyBinding::new("ctrl-shift-b", ToggleSidebar, key_context),
+            KeyBinding::new("ctrl-,", OpenSettings, key_context),
         ]
     };
 
@@ -132,6 +155,8 @@ pub enum AppCommand {
     },
     /// Show or hide the footer status bar.
     SetFooterVisible(bool),
+    /// Select the document metric shown in the footer status bar.
+    SetStatusMetric(StatusMetric),
     /// Cycle the document metric shown in the footer status bar.
     CycleStatusMetric,
     /// Move the active editor cursor to a UTF-8 byte offset in the source buffer.
@@ -267,6 +292,43 @@ impl AppQuery for FooterVisible {
 
     fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
         app.footer_visible()
+    }
+}
+
+/// Document metric currently shown in the footer status bar.
+pub struct ActiveStatusMetric;
+
+impl AppQuery for ActiveStatusMetric {
+    type Output = StatusMetric;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.status_metric()
+    }
+}
+
+/// Recently opened or saved file paths on native targets.
+#[cfg(not(target_family = "wasm"))]
+pub struct RecentFiles;
+
+#[cfg(not(target_family = "wasm"))]
+impl AppQuery for RecentFiles {
+    type Output = Vec<PathBuf>;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.recent_files().to_vec()
+    }
+}
+
+/// Recently opened directory paths on native targets.
+#[cfg(not(target_family = "wasm"))]
+pub struct RecentDirectories;
+
+#[cfg(not(target_family = "wasm"))]
+impl AppQuery for RecentDirectories {
+    type Output = Vec<PathBuf>;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.recent_directories().to_vec()
     }
 }
 

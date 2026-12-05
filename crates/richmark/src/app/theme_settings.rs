@@ -1,24 +1,16 @@
 //! Resolves gpui-kit theme files independently from the active light and dark assignments.
 
-use super::commands::{
-    AppCommand, ThemeChoice, ThemeSelection, ThemeSettings, ThemeSettingsSnapshot,
-};
+#[cfg(not(target_family = "wasm"))]
+use super::commands::AppCommand;
+use super::commands::{ThemeChoice, ThemeSelection, ThemeSettingsSnapshot};
+#[cfg(not(target_family = "wasm"))]
 use crate::RichmarkApp;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
-use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::separator::Separator;
-use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, Theme, ThemeConfig, ThemeMode, ThemeRegistry,
-    ThemeSet, WindowExt as _,
-};
-use gpui_kit::{
-    Anchor, AnyElement, App, AppContext as _, Entity, FontWeight, Global, IntoElement,
-    ParentElement as _, SharedString, Styled as _, WeakEntity, Window, WindowAppearance, div, px,
-};
+use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry, ThemeSet};
+#[cfg(not(target_family = "wasm"))]
+use gpui_kit::component::{WindowExt as _, notification::Notification};
+use gpui_kit::{App, Global, SharedString, WindowAppearance};
+#[cfg(not(target_family = "wasm"))]
+use gpui_kit::{AppContext as _, Context, Window};
 use gpui_rich::model::command::CommandOutcome;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -396,295 +388,72 @@ fn apply_theme(config: &Rc<ThemeConfig>, context: &mut App) {
     });
 }
 
-struct ThemeSettingsDraft {
-    selection: ThemeSelection,
-    light: SharedString,
-    dark: SharedString,
-}
-
-impl ThemeSettingsDraft {
-    fn from_snapshot(snapshot: &ThemeSettingsSnapshot) -> Self {
-        Self {
-            selection: snapshot.selection,
-            light: snapshot.light.clone(),
-            dark: snapshot.dark.clone(),
-        }
-    }
-
-    fn matches(&self, snapshot: &ThemeSettingsSnapshot) -> bool {
-        self.selection == snapshot.selection
-            && self.light == snapshot.light
-            && self.dark == snapshot.dark
-    }
-}
-
-/// Opens the modal settings dialog for choosing appearance mode and light/dark themes.
-pub(crate) fn open_settings_dialog(
-    app: WeakEntity<RichmarkApp>,
-    initial_snapshot: ThemeSettingsSnapshot,
-    window: &mut Window,
-    context: &mut App,
-) {
-    if window.has_active_dialog(context) {
-        return;
-    }
-
-    let draft = context.new(|_| ThemeSettingsDraft::from_snapshot(&initial_snapshot));
-
-    window.open_dialog(context, move |dialog, _window, context| {
-        let Some(app_entity) = app.upgrade() else {
-            return dialog;
-        };
-        let snapshot = app_entity.read(context).query(ThemeSettings, context);
-        let current = draft.read(context);
-        let has_changes = !current.matches(&snapshot);
-        let selected_mode = current.selection;
-        let selected_light = current.light.clone();
-        let selected_dark = current.dark.clone();
-
-        let selection_index = match selected_mode {
-            ThemeSelection::Auto => 0,
-            ThemeSelection::Light => 1,
-            ThemeSelection::Dark => 2,
-        };
-        let mode_description: Option<SharedString> = match selected_mode {
-            ThemeSelection::Auto => Some(
-                format!(
-                    "System: {}",
-                    match snapshot.system_mode {
-                        ThemeMode::Light => "Light",
-                        ThemeMode::Dark => "Dark",
+#[cfg(not(target_family = "wasm"))]
+impl RichmarkApp {
+    /// Opens a native file dialog to import a gpui-kit theme-set JSON file.
+    pub fn prompt_import_theme(&mut self, window: &mut Window, context: &mut Context<Self>) {
+        let receiver = context.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import theme JSON".into()),
+        });
+        let window_handle = window.window_handle();
+        context
+            .spawn(async move |weak_app, async_app| {
+                let selection = match receiver.await {
+                    Ok(Ok(Some(paths))) => paths,
+                    Ok(Ok(None)) => return,
+                    Ok(Err(error)) => {
+                        eprintln!("richmark: theme import dialog failed: {error}");
+                        return;
                     }
-                )
-                .into(),
-            ),
-            ThemeSelection::Light | ThemeSelection::Dark => None,
-        };
-
-        let light_options =
-            theme_options_for_slot(&snapshot.available, ThemeMode::Light, &selected_light);
-        let dark_options =
-            theme_options_for_slot(&snapshot.available, ThemeMode::Dark, &selected_dark);
-
-        let selection_draft = draft.clone();
-        let selection_control = TabBar::new("theme-selection-tabs")
-            .segmented()
-            .small()
-            .selected_index(selection_index)
-            .on_click(move |index: &usize, window, application| {
-                let selection = match index {
-                    1 => ThemeSelection::Light,
-                    2 => ThemeSelection::Dark,
-                    _ => ThemeSelection::Auto,
+                    Err(error) => {
+                        eprintln!("richmark: theme import dialog cancelled unexpectedly: {error}");
+                        return;
+                    }
                 };
-                selection_draft.update(application, |draft, _context| {
-                    draft.selection = selection;
-                });
-                window.refresh();
+                let Some(path) = selection.into_iter().next() else {
+                    return;
+                };
+                let read_result = async_app
+                    .background_executor()
+                    .spawn(async move { std::fs::read_to_string(&path) })
+                    .await;
+                let update_result =
+                    async_app.update_window(window_handle, |_root, window, application| {
+                        match read_result {
+                            Ok(json) => {
+                                if let Some(entity) = weak_app.upgrade() {
+                                    let outcome = entity.update(application, |app, context| {
+                                        app.dispatch_command_in_window(
+                                            AppCommand::ImportThemeJson(json),
+                                            window,
+                                            context,
+                                        )
+                                    });
+                                    if outcome == CommandOutcome::RejectedByPolicy {
+                                        window.push_notification(
+                                            Notification::error("Invalid theme JSON file."),
+                                            application,
+                                        );
+                                    }
+                                    window.refresh();
+                                }
+                            }
+                            Err(error) => {
+                                eprintln!("richmark: failed to read theme file: {error}");
+                                window.push_notification(
+                                    Notification::error("Could not read the selected theme file."),
+                                    application,
+                                );
+                            }
+                        }
+                    });
+                if let Err(error) = update_result {
+                    eprintln!("richmark: failed to apply imported theme: {error}");
+                }
             })
-            .child(Tab::new().label("Auto"))
-            .child(Tab::new().label("Light"))
-            .child(Tab::new().label("Dark"));
-
-        let light_picker = render_theme_picker(
-            "theme-light-picker",
-            ThemeMode::Light,
-            selected_light,
-            light_options,
-            draft.clone(),
-        );
-        let dark_picker = render_theme_picker(
-            "theme-dark-picker",
-            ThemeMode::Dark,
-            selected_dark,
-            dark_options,
-            draft.clone(),
-        );
-
-        let apply_app = app.clone();
-        let apply_draft_entity = draft.clone();
-        let save_app = app.clone();
-        let save_draft_entity = draft.clone();
-
-        let muted_foreground = context.theme().muted_foreground;
-
-        dialog
-            .title("Settings")
-            .w(px(480.0))
-            .centered()
-            .overlay_closable(false)
-            .child(
-                GroupBox::new()
-                    .outline()
-                    .title("Appearance")
-                    .child(render_setting_row(
-                        "Mode",
-                        mode_description,
-                        muted_foreground,
-                        selection_control,
-                    ))
-                    .child(Separator::horizontal())
-                    .child(render_setting_row(
-                        "Light theme",
-                        None,
-                        muted_foreground,
-                        light_picker,
-                    ))
-                    .child(Separator::horizontal())
-                    .child(render_setting_row(
-                        "Dark theme",
-                        None,
-                        muted_foreground,
-                        dark_picker,
-                    )),
-            )
-            .footer(
-                DialogFooter::new()
-                    .child(
-                        Button::new("settings-apply")
-                            .outline()
-                            .label("Apply")
-                            .disabled(!has_changes)
-                            .on_click(move |_, window, application| {
-                                apply_draft(&apply_app, &apply_draft_entity, window, application);
-                                window.refresh();
-                            }),
-                    )
-                    .child(
-                        Button::new("settings-save")
-                            .primary()
-                            .label("Save")
-                            .on_click(move |_, window, application| {
-                                apply_draft(&save_app, &save_draft_entity, window, application);
-                                window.close_dialog(application);
-                            }),
-                    ),
-            )
-    });
-}
-
-fn apply_draft(
-    app: &WeakEntity<RichmarkApp>,
-    draft: &Entity<ThemeSettingsDraft>,
-    window: &mut Window,
-    application: &mut App,
-) {
-    let Some(entity) = app.upgrade() else {
-        return;
-    };
-    let (selection, light, dark) = {
-        let draft = draft.read(application);
-        (
-            draft.selection,
-            draft.light.to_string(),
-            draft.dark.to_string(),
-        )
-    };
-    entity.update(application, |app, context| {
-        app.dispatch_command_in_window(
-            AppCommand::AssignTheme {
-                mode: ThemeMode::Light,
-                name: light,
-            },
-            window,
-            context,
-        );
-        app.dispatch_command_in_window(
-            AppCommand::AssignTheme {
-                mode: ThemeMode::Dark,
-                name: dark,
-            },
-            window,
-            context,
-        );
-        app.dispatch_command_in_window(AppCommand::SetThemeSelection(selection), window, context);
-    });
-}
-
-fn theme_options_for_slot(
-    available: &[ThemeChoice],
-    mode: ThemeMode,
-    selected: &SharedString,
-) -> Vec<SharedString> {
-    let mut options: Vec<SharedString> = available
-        .iter()
-        .filter(|choice| choice.mode == mode)
-        .map(|choice| choice.name.clone())
-        .collect();
-    if !options.iter().any(|name| name == selected) {
-        options.insert(0, selected.clone());
+            .detach();
     }
-    options
-}
-
-fn render_theme_picker(
-    id: &'static str,
-    mode: ThemeMode,
-    selected: SharedString,
-    options: Vec<SharedString>,
-    draft: Entity<ThemeSettingsDraft>,
-) -> AnyElement {
-    let label = selected.clone();
-    Button::new(id)
-        .outline()
-        .small()
-        .max_w(px(200.0))
-        .label(label)
-        .dropdown_caret(true)
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            let menu = options.iter().fold(menu, |menu, option| {
-                let checked = option == &selected;
-                let option_name = option.clone();
-                let draft = draft.clone();
-                menu.item(
-                    PopupMenuItem::new(option.clone())
-                        .checked(checked)
-                        .on_click(move |_, window, application| {
-                            draft.update(application, |draft, _context| match mode {
-                                ThemeMode::Light => draft.light = option_name.clone(),
-                                ThemeMode::Dark => draft.dark = option_name.clone(),
-                            });
-                            window.refresh();
-                        }),
-                )
-            });
-            menu.max_h(px(280.0)).scrollable(true)
-        })
-        .into_any_element()
-}
-
-fn render_setting_row(
-    title: impl Into<SharedString>,
-    description: Option<SharedString>,
-    muted_foreground: gpui_kit::Hsla,
-    control: impl IntoElement,
-) -> AnyElement {
-    let mut label_column = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .child(
-            Label::new(title.into())
-                .text_sm()
-                .font_weight(FontWeight::MEDIUM),
-        );
-    if let Some(description) = description {
-        label_column = label_column.child(
-            Label::new(description)
-                .text_xs()
-                .text_color(muted_foreground),
-        );
-    }
-
-    div()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_4()
-        .child(label_column)
-        .child(div().flex_shrink_0().child(control))
-        .into_any_element()
 }
