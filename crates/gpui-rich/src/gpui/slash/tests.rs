@@ -81,6 +81,12 @@ fn loose_keyword_search_surfaces_both_flowchart_and_mermaid_and_handles_typos() 
                 RichCommand::InsertHorizontalRule,
             )
             .promoted(true),
+            SlashSubcommandSpec::command(
+                "internal",
+                "Mermaid: Internal",
+                "Unpromoted subcommand",
+                RichCommand::InsertHorizontalRule,
+            ),
         ]),
     );
     assert!(register_mermaid.is_ok());
@@ -100,6 +106,16 @@ fn loose_keyword_search_surfaces_both_flowchart_and_mermaid_and_handles_typos() 
     let block_id =
         document.add_paragraph(InlineContent::plain("/flowchart"), BlockStyle::default());
     let block_kind = BlockKind::paragraph(InlineContent::plain("/flowchart"));
+
+    // Empty `/` query includes root commands and promoted subcommands, omitting unpromoted ones.
+    let empty_context = make_context(&document, block_id, &block_kind, "", 0);
+    let empty_items = registry.query_items(&empty_context);
+    let empty_ids: Vec<&str> = empty_items.iter().map(|item| item.id.as_ref()).collect();
+    assert!(empty_ids.contains(&"slash.mermaid"));
+    assert!(empty_ids.contains(&"slash.mermaid.flowchart"));
+    assert!(empty_ids.contains(&"slash.mermaid.sequence"));
+    assert!(empty_ids.contains(&"slash.flowchart"));
+    assert!(!empty_ids.contains(&"slash.mermaid.internal"));
 
     // `/flowchart` surfaces both Flowchart.js (exact canonical) and Mermaid: Flowchart (subcommand).
     let context = make_context(&document, block_id, &block_kind, "flowchart", 0);

@@ -202,15 +202,13 @@ impl SlashRegistryState {
                 items.push(item);
             }
 
-            if query.is_empty() {
-                continue;
-            }
             for subcommand in &spec.subcommands {
                 if !subcommand.promote_in_root_search
-                    && !subcommand
-                        .aliases
-                        .iter()
-                        .any(|alias| alias.as_ref().eq_ignore_ascii_case(query))
+                    && (query.is_empty()
+                        || !subcommand
+                            .aliases
+                            .iter()
+                            .any(|alias| alias.as_ref().eq_ignore_ascii_case(query)))
                 {
                     continue;
                 }
