@@ -246,6 +246,17 @@ pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
                         },
                     ))
                 })
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    context.listener(move |this, _event, window, context| {
+                        context.stop_propagation();
+                        this.dispatch_command_in_window(
+                            AppCommand::CloseTab(tab_id),
+                            window,
+                            context,
+                        );
+                    }),
+                )
                 .suffix(
                     div()
                         .pl_1()
