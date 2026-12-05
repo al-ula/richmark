@@ -370,3 +370,95 @@ pub enum RichDocumentEvent {
         outcome: CommandOutcome,
     },
 }
+
+impl RichDocumentView {
+    /// Opens the full-viewport zoom and pan popup overlay for an inline image.
+    pub(crate) fn open_image_zoom_overlay(
+        &mut self,
+        block_id: BlockId,
+        object_id: InlineObjectId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((asset_id, alt, width_pt, height_pt)) = self
+            .document
+            .find_block(block_id)
+            .and_then(|block| block.kind.inline_content())
+            .and_then(|inline| inline.object_by_id(object_id))
+            .and_then(|entry| match &entry.object {
+                InlineObject::Image {
+                    asset_id,
+                    alt,
+                    width_pt,
+                    height_pt,
+                    ..
+                } => Some((asset_id.clone(), alt.clone(), *width_pt, *height_pt)),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        let Some(LoadedAsset::Ready(render_image)) = self.asset_cache.get(&asset_id) else {
+            return;
+        };
+        let image = Arc::clone(render_image);
+        let native = image.size(0);
+        let native_w = native.width.0 as f32;
+        let native_h = native.height.0 as f32;
+        let intrinsic_size = if native_w > 1.0 && native_h > 1.0 {
+            (native_w, native_h)
+        } else {
+            (
+                pt_to_px(width_pt, 1.0).max(16.0),
+                pt_to_px(height_pt, 1.0).max(16.0),
+            )
+        };
+        let caption =
+            (!alt.trim().is_empty()).then(|| gpui_kit::SharedString::from(alt.trim().to_owned()));
+        self.hovered_image = None;
+
+        let overlay_state = Rc::new(std::cell::RefCell::new(
+            crate::gpui::overlay::zoom_viewer::ZoomOverlayState::default(),
+        ));
+        let weak_view = cx.entity().downgrade();
+        let dismiss_noop: Rc<dyn Fn()> = Rc::new(|| {});
+        crate::gpui::overlay::zoom_viewer::register_media_zoom_overlay(
+            self,
+            move |overlay_ctx, _window, _cx| {
+                let close_view = weak_view.clone();
+                let on_close: crate::gpui::overlay::zoom_viewer::OverlayCloseCallback =
+                    Rc::new(move |_window, cx| {
+                        if let Some(view) = close_view.upgrade() {
+                            view.update(cx, |view, cx| {
+                                view.remove_overlay(
+                                    &OverlayId::new(
+                                        crate::gpui::overlay::zoom_viewer::MEDIA_ZOOM_OVERLAY_ID,
+                                    ),
+                                    cx,
+                                );
+                            });
+                        }
+                    });
+                let notify_view = weak_view.clone();
+                let on_notify: crate::gpui::overlay::zoom_viewer::OverlayNotifyCallback =
+                    Rc::new(move |cx| {
+                        if let Some(view) = notify_view.upgrade() {
+                            view.update(cx, |_, cx| cx.notify());
+                        }
+                    });
+                crate::gpui::overlay::zoom_viewer::build_zoom_overlay_element(
+                    gpui_kit::SharedString::from("Image"),
+                    caption.clone(),
+                    intrinsic_size,
+                    Some(Arc::clone(&image)),
+                    overlay_ctx.viewport_bounds,
+                    overlay_ctx.theme,
+                    Rc::clone(&overlay_state),
+                    on_close,
+                    on_notify,
+                )
+            },
+            dismiss_noop,
+            cx,
+        );
+    }
+}

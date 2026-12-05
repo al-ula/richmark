@@ -52,6 +52,7 @@ impl RichDocumentView {
             last_ime_anchor: None,
             copied_code_block: None,
             selected_image: None,
+            hovered_image: None,
             image_resize_drag: None,
             hovered_image_handle: None,
             active_chip_popover: None,
@@ -508,6 +509,7 @@ impl RichDocumentView {
         self.pending_reveal = None;
         self.pending_input_rule_undo = None;
         self.selected_image = None;
+        self.hovered_image = None;
         self.image_resize_drag = None;
         self.active_chip_popover = None;
         self.overlays.clear();

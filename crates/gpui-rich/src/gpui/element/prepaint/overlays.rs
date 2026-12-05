@@ -128,6 +128,7 @@ pub(super) fn collect_pending_overlays(
         viewport_height,
     );
     for spec in view.overlays.sorted_specs() {
+        let full_viewport = matches!(spec.anchor, OverlayAnchor::Viewport);
         let resolved_anchor = match &spec.anchor {
             OverlayAnchor::Caret => caret_anchor_rect,
             OverlayAnchor::DocPos { pos, affinity } => {
@@ -162,13 +163,17 @@ pub(super) fn collect_pending_overlays(
                 .flow
                 .table_rect_in_visible(*table_id, visible)
                 .and_then(|(table, origin)| table_cell_rect(table, origin, *row, *col)),
+            OverlayAnchor::Viewport => Some(viewport_canvas),
         };
         match resolved_anchor {
-            Some(anchor_rect) if is_anchor_visible_in_viewport(anchor_rect, viewport_canvas) => {
+            Some(anchor_rect)
+                if full_viewport || is_anchor_visible_in_viewport(anchor_rect, viewport_canvas) =>
+            {
                 pending_overlays.push(PendingAnchoredOverlay {
                     id: spec.id,
                     z_layer: spec.z_layer,
                     anchor_rect,
+                    full_viewport,
                     placement: spec.placement,
                     hover_bridge: spec.dismiss.hover_bridge,
                     render: spec.render,

@@ -30,6 +30,7 @@ impl RichDocumentElement {
             decoration_overlays,
             image_assets,
             selected_image_overlay,
+            hovered_image_trigger,
             column_divider_guide,
             reorder_guide,
             file_drop_caret,
@@ -204,6 +205,18 @@ impl RichDocumentElement {
             }
 
             let selected_image_overlay = resolve_selected_image_overlay(view, &visible, &policy);
+            let hovered_image_trigger = if view.image_resize_drag.is_none() {
+                view.hovered_image.and_then(|hovered| {
+                    let rect = view.flow.inline_object_rect_in_visible(
+                        hovered.block_id,
+                        hovered.object_id,
+                        &visible,
+                    )?;
+                    (rect.width >= 56.0 && rect.height >= 36.0).then_some((hovered, rect))
+                })
+            } else {
+                None
+            };
             let column_divider_guide = resolve_column_divider_guide(view);
 
             let pending_chip_popover = view.active_chip_popover.as_ref().and_then(|popover| {
@@ -293,6 +306,7 @@ impl RichDocumentElement {
                 decoration_overlays,
                 image_assets,
                 selected_image_overlay,
+                hovered_image_trigger,
                 column_divider_guide,
                 reorder_guide,
                 file_drop_caret,
@@ -345,6 +359,7 @@ impl RichDocumentElement {
         } = self.prepaint_custom_nodes(
             pending_custom_blocks,
             pending_custom_inlines,
+            hovered_image_trigger,
             &frame,
             window,
             cx,

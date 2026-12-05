@@ -537,6 +537,7 @@ pub struct RichDocumentView {
     pub(crate) last_ime_anchor: Option<Option<(i32, i32, i32, i32)>>,
     pub(crate) copied_code_block: Option<BlockId>,
     pub(crate) selected_image: Option<SelectedInlineImage>,
+    pub(crate) hovered_image: Option<SelectedInlineImage>,
     pub(crate) image_resize_drag: Option<ImageResizeDrag>,
     pub(crate) hovered_image_handle: Option<ImageResizeCorner>,
     pub(crate) active_chip_popover: Option<ActiveSmartChipPopover>,

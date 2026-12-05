@@ -17,6 +17,9 @@ use gpui_kit::{AnyElement, App, Bounds, Context, Entity, Pixels, Window};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+pub(crate) mod zoom_viewer;
+pub use zoom_viewer::MEDIA_ZOOM_OVERLAY_ID;
+
 /// Built-in overlay identifier for clicked smart-chip and dropdown popovers.
 pub const SMART_CHIP_POPOVER_OVERLAY_ID: &str = "gpui_rich.smart_chip_popover";
 
@@ -70,6 +73,8 @@ pub enum OverlayZLayer {
     Interactive,
     /// Caret-anchored completion and action menus.
     Menu,
+    /// Full-viewport modal and lightbox overlays painted above menus and popovers.
+    Modal,
 }
 
 impl OverlayZLayer {
@@ -79,6 +84,7 @@ impl OverlayZLayer {
             Self::Passive => 10,
             Self::Interactive => 20,
             Self::Menu => 30,
+            Self::Modal => 40,
         }
     }
 }
@@ -117,6 +123,8 @@ pub enum OverlayAnchor {
         row: usize,
         col: usize,
     },
+    /// Covers the full window or document viewport for modal and lightbox overlays.
+    Viewport,
 }
 
 /// Preferred side relative to the anchor rectangle.
@@ -255,6 +263,18 @@ impl OverlayDismissPolicy {
         Self {
             on_outside_click: true,
             on_blur: true,
+            on_scroll: false,
+            on_selection_change: false,
+            on_document_edit: false,
+            hover_bridge: false,
+        }
+    }
+
+    /// Keeps the overlay open until explicitly closed (for modal/lightbox surfaces).
+    pub const fn manual() -> Self {
+        Self {
+            on_outside_click: false,
+            on_blur: false,
             on_scroll: false,
             on_selection_change: false,
             on_document_edit: false,

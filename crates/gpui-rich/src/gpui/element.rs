@@ -389,6 +389,7 @@ struct PendingAnchoredOverlay {
     id: OverlayId,
     z_layer: OverlayZLayer,
     anchor_rect: Rect,
+    full_viewport: bool,
     placement: OverlayPlacement,
     hover_bridge: bool,
     render: OverlayRenderFn,

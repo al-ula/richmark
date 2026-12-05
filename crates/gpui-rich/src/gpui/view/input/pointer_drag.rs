@@ -148,6 +148,30 @@ impl RichDocumentView {
                     })
             });
 
+            let hovered_image = hit.as_ref().and_then(|result| {
+                let object_id = result.hit.inline_object?;
+                let block_id = result.pos.leaf_block_id()?;
+                let entry = self
+                    .document
+                    .find_block(block_id)
+                    .and_then(|block| block.kind.inline_content())
+                    .and_then(|inline| inline.object_by_id(object_id))?;
+                match &entry.object {
+                    InlineObject::Image { asset_id, .. }
+                        if matches!(
+                            self.asset_cache.get(asset_id),
+                            Some(LoadedAsset::Ready(_))
+                        ) =>
+                    {
+                        Some(SelectedInlineImage {
+                            block_id,
+                            object_id,
+                        })
+                    }
+                    _ => None,
+                }
+            });
+
             let pointer = hit.as_ref().is_some_and(|result| {
                 (self.policy.can_collapse_headings() && result.toggled_heading.is_some())
                     || (self.policy.can_toggle_checklists() && result.toggled_checklist.is_some())
@@ -158,12 +182,14 @@ impl RichDocumentView {
             let hovered_code_language = hit.as_ref().and_then(|result| result.code_block_language);
 
             let hover_changed = next_image_handle != self.hovered_image_handle
+                || hovered_image != self.hovered_image
                 || next_divider != self.hovered_column_divider
                 || pointer != self.hovered_pointer
                 || hovered_link != self.hovered_link
                 || hovered_code_language != self.hovered_code_language;
             if hover_changed {
                 self.hovered_image_handle = next_image_handle;
+                self.hovered_image = hovered_image;
                 self.hovered_column_divider = next_divider;
                 self.hovered_pointer = pointer;
                 self.hovered_link = hovered_link;

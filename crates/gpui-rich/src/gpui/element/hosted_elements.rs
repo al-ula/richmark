@@ -41,6 +41,7 @@ impl RichDocumentElement {
         &self,
         pending_custom_blocks: Vec<PendingCustomBlock>,
         pending_custom_inlines: Vec<PendingCustomInline>,
+        hovered_image_trigger: Option<(crate::gpui::view::SelectedInlineImage, Rect)>,
         frame: &CanvasFrame<'_>,
         window: &mut Window,
         cx: &mut App,
@@ -202,6 +203,58 @@ impl RichDocumentElement {
             }
         }
 
+        if let Some((hovered, image_rect)) = hovered_image_trigger {
+            let image_bounds = frame.rect_to_bounds(image_rect);
+            let weak_view = self.view.downgrade();
+            let trigger_id = hovered
+                .block_id
+                .0
+                .wrapping_mul(1024)
+                .wrapping_add(hovered.object_id.0);
+            let mut button = crate::gpui::overlay::zoom_viewer::build_zoom_trigger_button(
+                ("image-zoom-open", trigger_id),
+                frame.zoom,
+                frame.theme,
+                move |_window, cx| {
+                    if let Some(view) = weak_view.upgrade() {
+                        view.update(cx, |view, cx| {
+                            view.open_image_zoom_overlay(hovered.block_id, hovered.object_id, cx);
+                        });
+                    }
+                },
+            );
+            let measured = button.layout_as_root(
+                size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                window,
+                cx,
+            );
+            let inset = pt_to_px(8.0, frame.zoom).max(6.0);
+            let btn_w: f32 = measured.width.into();
+            let btn_h: f32 = measured.height.into();
+            let img_x: f32 = image_bounds.origin.x.into();
+            let img_y: f32 = image_bounds.origin.y.into();
+            let img_w: f32 = image_bounds.size.width.into();
+            let img_h: f32 = image_bounds.size.height.into();
+            let origin = point(
+                px((img_x + img_w - btn_w - inset).max(img_x + 2.0)),
+                px((img_y + img_h - btn_h - inset).max(img_y + 2.0)),
+            );
+            let button_bounds = Bounds {
+                origin,
+                size: measured,
+            };
+            button.prepaint_as_root(
+                origin,
+                size(
+                    AvailableSpace::Definite(measured.width),
+                    AvailableSpace::Definite(measured.height),
+                ),
+                window,
+                cx,
+            );
+            hosted_custom_elements.push((button_bounds, button));
+        }
+
         self.view.update(cx, |view, _| {
             view.extension_diagnostics = frame_diagnostics;
         });
@@ -338,6 +391,55 @@ impl RichDocumentElement {
         let mut hover_bridges = Vec::new();
         let mut expired_hover_overlays = Vec::new();
         for overlay in pending_overlays {
+            if overlay.full_viewport {
+                let (target_rect, content_mask) = if overlay.placement.clamp_to_window {
+                    (window_clamp_rect, None)
+                } else {
+                    (viewport_clamp_rect, Some(ContentMask { bounds }))
+                };
+                let target_bounds = Bounds {
+                    origin: point(px(target_rect.x), px(target_rect.y)),
+                    size: gpui_kit::size(
+                        px(target_rect.width.max(1.0)),
+                        px(target_rect.height.max(1.0)),
+                    ),
+                };
+                let inner = (overlay.render)(
+                    &OverlayRenderContext {
+                        id: &overlay.id,
+                        view: self.view.clone(),
+                        anchor_bounds: target_bounds,
+                        viewport_bounds: target_bounds,
+                        theme: frame.theme,
+                        zoom: frame.zoom,
+                    },
+                    window,
+                    cx,
+                );
+                let mut wrapped = div()
+                    .size_full()
+                    .on_mouse_down(MouseButton::Left, |_, _window, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _window, cx| cx.stop_propagation())
+                    .on_scroll(|_, _window, cx| cx.stop_propagation())
+                    .child(inner)
+                    .into_any_element();
+                wrapped.layout_as_root(
+                    size(
+                        AvailableSpace::Definite(target_bounds.size.width),
+                        AvailableSpace::Definite(target_bounds.size.height),
+                    ),
+                    window,
+                    cx,
+                );
+                window.defer_draw(
+                    wrapped,
+                    target_bounds.origin,
+                    overlay.z_layer.deferred_priority(),
+                    content_mask,
+                );
+                continue;
+            }
+
             let anchor_bounds = frame.rect_to_bounds(overlay.anchor_rect);
             let anchor_window_rect = Rect::new(
                 anchor_bounds.origin.x.into(),

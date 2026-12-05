@@ -1,4 +1,12 @@
+use super::background_rendering::prepare_overlay_diagram_image;
 use super::*;
+use crate::gpui::overlay::OverlayId;
+use crate::gpui::overlay::zoom_viewer::{
+    MEDIA_ZOOM_OVERLAY_ID, OverlayCloseCallback, OverlayNotifyCallback, ZoomOverlayState,
+    build_zoom_overlay_element, build_zoom_trigger_button, overlay_stage_size,
+    register_media_zoom_overlay,
+};
+use gpui_kit::{SharedString, StatefulInteractiveElement};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_diagram_body(
@@ -202,13 +210,74 @@ pub(super) fn build_diagram_body(
                 .child(paint_element)
                 .children(label_overlays);
 
+            let stage_hovered = state.borrow().hovered_stage_block == Some(block_id);
+            let hover_state = Rc::clone(&state);
+            let hover_parent = parent_view.clone();
+            let open_state = Rc::clone(&state);
+            let open_parent = parent_view.clone();
+            let fallback_source = source.to_owned();
+            let fallback_caption = clean_caption.clone();
+            let fallback_intrinsic = (view_box.width.max(1.0), view_box.height.max(1.0));
+
             div()
+                .id(("mermaid-diagram-stage", block_id.0))
+                .relative()
                 .flex_1()
                 .w_full()
                 .flex()
                 .items_center()
                 .justify_center()
+                .on_hover(move |hovered, _window, cx| {
+                    let changed = {
+                        let mut runtime = hover_state.borrow_mut();
+                        if *hovered {
+                            if runtime.hovered_stage_block != Some(block_id) {
+                                runtime.hovered_stage_block = Some(block_id);
+                                true
+                            } else {
+                                false
+                            }
+                        } else if runtime.hovered_stage_block == Some(block_id) {
+                            runtime.hovered_stage_block = None;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if changed && let Some(view) = hover_parent.upgrade() {
+                        view.update(cx, |_, cx| cx.notify());
+                    }
+                })
                 .child(diagram_stage)
+                .when(stage_hovered, |container| {
+                    let trigger_state = Rc::clone(&open_state);
+                    let trigger_parent = open_parent.clone();
+                    let trigger_source = fallback_source.clone();
+                    let trigger_caption = fallback_caption.clone();
+                    container.child(
+                        div()
+                            .absolute()
+                            .right(px(pt_to_px(8.0, zoom)))
+                            .bottom(px(pt_to_px(8.0, zoom)))
+                            .child(build_zoom_trigger_button(
+                                ("mermaid-zoom-open", block_id.0),
+                                zoom,
+                                theme,
+                                move |_window, cx| {
+                                    open_mermaid_zoom_overlay(
+                                        block_id,
+                                        label,
+                                        trigger_source.clone(),
+                                        trigger_caption.clone(),
+                                        fallback_intrinsic,
+                                        Rc::clone(&trigger_state),
+                                        trigger_parent.clone(),
+                                        cx,
+                                    );
+                                },
+                            )),
+                    )
+                })
                 .into_any_element()
         }
         DiagramVisual::Loading => div()
@@ -329,6 +398,129 @@ pub(super) fn build_diagram_body(
             )
         })
         .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_mermaid_zoom_overlay(
+    block_id: BlockId,
+    label: &'static str,
+    fallback_source: String,
+    fallback_caption: Option<String>,
+    fallback_intrinsic: (f32, f32),
+    runtime_state: Rc<RefCell<MermaidRuntimeState>>,
+    parent_view: WeakEntity<RichDocumentView>,
+    cx: &mut App,
+) {
+    {
+        let mut runtime = runtime_state.borrow_mut();
+        if runtime.hovered_stage_block == Some(block_id) {
+            runtime.hovered_stage_block = None;
+        }
+    }
+    let Some(view) = parent_view.upgrade() else {
+        return;
+    };
+    let overlay_state = Rc::new(RefCell::new(ZoomOverlayState::default()));
+    let render_runtime = Rc::clone(&runtime_state);
+    let render_overlay_state = Rc::clone(&overlay_state);
+    let render_parent = parent_view.clone();
+    let dismiss_noop: Rc<dyn Fn()> = Rc::new(|| {});
+
+    view.update(cx, |view, cx| {
+        register_media_zoom_overlay(
+            view,
+            move |overlay_ctx, window, cx| {
+                let (source, caption) = overlay_ctx
+                    .view
+                    .read(cx)
+                    .document()
+                    .find_block(block_id)
+                    .and_then(|block| read_diagram_data(&block.kind))
+                    .map(|data| {
+                        let clean_cap = data
+                            .caption
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|text| !text.is_empty())
+                            .map(str::to_owned);
+                        (data.source.clone(), clean_cap)
+                    })
+                    .unwrap_or_else(|| (fallback_source.clone(), fallback_caption.clone()));
+
+                let palette = palette_from_rich_theme(overlay_ctx.theme);
+                let (stage_w, stage_h) = overlay_stage_size(overlay_ctx.viewport_bounds);
+                let initial_intrinsic = {
+                    let runtime = render_runtime.borrow();
+                    let compile_key = CompileKey {
+                        source_hash: hash_mermaid_source(&source),
+                        theme_hash: palette.fingerprint(),
+                    };
+                    match runtime.peek_compiled(compile_key) {
+                        Some(CompiledDiagram::Ready {
+                            intrinsic_width,
+                            intrinsic_height,
+                            ..
+                        }) => (*intrinsic_width, *intrinsic_height),
+                        _ => runtime
+                            .last_valid_diagram
+                            .get(&block_id)
+                            .map(|last| (last.intrinsic_width, last.intrinsic_height))
+                            .unwrap_or(fallback_intrinsic),
+                    }
+                };
+
+                let effective_scale = render_overlay_state.borrow().effective_scale(
+                    initial_intrinsic.0,
+                    initial_intrinsic.1,
+                    stage_w,
+                    stage_h,
+                );
+                let display_w = (initial_intrinsic.0 * effective_scale).max(16.0);
+                let display_h = (initial_intrinsic.1 * effective_scale).max(16.0);
+                let scale_factor = window.scale_factor().max(1.0);
+
+                let (intrinsic_size, image) = prepare_overlay_diagram_image(
+                    &render_runtime,
+                    block_id,
+                    &source,
+                    palette,
+                    display_w,
+                    display_h,
+                    scale_factor,
+                    cx,
+                );
+
+                let close_parent = render_parent.clone();
+                let on_close: OverlayCloseCallback = Rc::new(move |_window, cx| {
+                    if let Some(view) = close_parent.upgrade() {
+                        view.update(cx, |view, cx| {
+                            view.remove_overlay(&OverlayId::new(MEDIA_ZOOM_OVERLAY_ID), cx);
+                        });
+                    }
+                });
+                let notify_parent = render_parent.clone();
+                let on_notify: OverlayNotifyCallback = Rc::new(move |cx| {
+                    if let Some(view) = notify_parent.upgrade() {
+                        view.update(cx, |_, cx| cx.notify());
+                    }
+                });
+
+                build_zoom_overlay_element(
+                    SharedString::from(label),
+                    caption.map(SharedString::from),
+                    intrinsic_size,
+                    image,
+                    overlay_ctx.viewport_bounds,
+                    overlay_ctx.theme,
+                    Rc::clone(&render_overlay_state),
+                    on_close,
+                    on_notify,
+                )
+            },
+            dismiss_noop,
+            cx,
+        );
+    });
 }
 
 pub(super) fn fit_diagram_size(

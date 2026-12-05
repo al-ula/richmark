@@ -354,6 +354,162 @@ fn run_background_compile_and_raster(
     }
 }
 
+const MAX_OVERLAY_RASTER_EDGE: f32 = 4096.0;
+const MAX_OVERLAY_RASTER_PIXELS: f32 = 16_777_216.0;
+
+fn capped_overlay_raster_size(
+    display_width: f32,
+    display_height: f32,
+    scale_factor: f32,
+) -> (u32, u32) {
+    let raw_w = (display_width * scale_factor).max(16.0);
+    let raw_h = (display_height * scale_factor).max(16.0);
+    let edge_scale = (MAX_OVERLAY_RASTER_EDGE / raw_w.max(raw_h)).min(1.0);
+    let mut scaled_w = raw_w * edge_scale;
+    let mut scaled_h = raw_h * edge_scale;
+    let area = scaled_w * scaled_h;
+    if area > MAX_OVERLAY_RASTER_PIXELS {
+        let area_scale = (MAX_OVERLAY_RASTER_PIXELS / area).sqrt();
+        scaled_w *= area_scale;
+        scaled_h *= area_scale;
+    }
+    let target_w = quantize_device_px(scaled_w).min(MAX_OVERLAY_RASTER_EDGE as u32);
+    let target_h = ((target_w as f32) * (scaled_h / scaled_w.max(1.0)))
+        .round()
+        .clamp(16.0, MAX_OVERLAY_RASTER_EDGE) as u32;
+    (target_w, target_h)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn prepare_overlay_diagram_image(
+    state: &Rc<RefCell<MermaidRuntimeState>>,
+    block_id: BlockId,
+    source: &str,
+    palette: MermaidThemePalette,
+    display_width: f32,
+    display_height: f32,
+    scale_factor: f32,
+    cx: &mut App,
+) -> ((f32, f32), Option<Arc<RenderImage>>) {
+    let source_hash = hash_mermaid_source(source);
+    let theme_hash = palette.fingerprint();
+    let compile_key = CompileKey {
+        source_hash,
+        theme_hash,
+    };
+    let mut runtime = state.borrow_mut();
+
+    let (intrinsic_size, compiled_parsed) = match runtime.lookup_compiled(compile_key) {
+        Some(CompiledDiagram::Ready {
+            intrinsic_width,
+            intrinsic_height,
+            view_box,
+            labels,
+            parsed_svg,
+        }) => (
+            (*intrinsic_width, *intrinsic_height),
+            Some((
+                Arc::clone(parsed_svg),
+                *intrinsic_width,
+                *intrinsic_height,
+                *view_box,
+                labels.clone(),
+            )),
+        ),
+        _ => {
+            if let Some(last_valid) = runtime.last_valid_diagram.get(&block_id) {
+                (
+                    (last_valid.intrinsic_width, last_valid.intrinsic_height),
+                    None,
+                )
+            } else {
+                return ((display_width.max(16.0), display_height.max(16.0)), None);
+            }
+        }
+    };
+
+    let (target_width_dev, target_height_dev) =
+        capped_overlay_raster_size(display_width, display_height, scale_factor);
+    let raster_key = RasterKey {
+        source_hash,
+        theme_hash,
+        target_width_dev,
+        target_height_dev,
+    };
+
+    if let Some(image) = runtime.lookup_raster(raster_key) {
+        return (intrinsic_size, Some(image));
+    }
+
+    let stale = runtime
+        .stale_raster_for(source_hash, theme_hash)
+        .or_else(|| {
+            runtime
+                .last_valid_diagram
+                .get(&block_id)
+                .map(|last| Arc::clone(&last.image))
+        });
+
+    let already_in_flight = runtime
+        .in_flight
+        .get(&block_id)
+        .is_some_and(|(active_key, _)| *active_key == raster_key);
+    if !already_in_flight
+        && let Some((parsed_svg, intrinsic_w, intrinsic_h, view_box, labels)) = compiled_parsed
+    {
+        let svg_renderer = runtime.svg_renderer.clone();
+        let state_weak = Rc::downgrade(state);
+        let parent_view = runtime.parent_view.clone();
+        let task = cx.spawn(async move |async_app: &mut AsyncApp| {
+            let outcome = async_app
+                .background_executor()
+                .spawn(async move {
+                    let device_size = GpuiSize {
+                        width: DevicePixels(target_width_dev.min(i32::MAX as u32) as i32),
+                        height: DevicePixels(target_height_dev.min(i32::MAX as u32) as i32),
+                    };
+                    match svg_renderer.render_parsed(&parsed_svg, SvgSize::ExactSize(device_size)) {
+                        Ok(image) => BackgroundRenderOutcome::Ready {
+                            compile_key,
+                            raster_key,
+                            intrinsic_width: intrinsic_w,
+                            intrinsic_height: intrinsic_h,
+                            view_box,
+                            labels,
+                            parsed_svg,
+                            image,
+                        },
+                        Err(error) => BackgroundRenderOutcome::Error {
+                            compile_key,
+                            error: MermaidRenderError::new(format!(
+                                "Failed to rasterize Mermaid SVG: {error}"
+                            )),
+                        },
+                    }
+                })
+                .await;
+            async_app.update(|cx| {
+                if let Some(state_rc) = state_weak.upgrade() {
+                    let mut runtime = state_rc.borrow_mut();
+                    runtime.in_flight.remove(&block_id);
+                    if let BackgroundRenderOutcome::Ready {
+                        raster_key, image, ..
+                    } = outcome
+                    {
+                        runtime.insert_raster(raster_key, image);
+                    }
+                }
+                if let Some(view) = parent_view.upgrade() {
+                    view.update(cx, |_, cx| cx.notify());
+                }
+            });
+        });
+        runtime.in_flight.insert(block_id, (raster_key, task));
+    }
+
+    (intrinsic_size, stale)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn style_header_button(
     id: (&'static str, u64),
