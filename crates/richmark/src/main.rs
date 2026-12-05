@@ -45,20 +45,41 @@ fn main() {
         .run(move |context: &mut App| {
             gpui_kit::init(context);
             richmark::register_bundled_themes(context);
+            let initial_settings = richmark::app::persistence::load_settings();
+            let initial_state = richmark::app::persistence::load_state();
+            richmark::app::persistence::apply_persisted_themes_and_settings(
+                &initial_settings,
+                context,
+            );
             Theme::set_scrollbar_mode(ScrollbarMode::Hover, context);
             register_default_keybindings(context);
             richmark::register_keybindings(context);
 
-            let bounds = Bounds::centered(None, size(px(1080.0), px(780.0)), context);
+            let window_bounds = initial_state
+                .window
+                .and_then(richmark::app::persistence::WindowState::to_window_bounds)
+                .unwrap_or_else(|| {
+                    WindowBounds::Windowed(Bounds::centered(
+                        None,
+                        size(px(1080.0), px(780.0)),
+                        context,
+                    ))
+                });
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(window_bounds),
                 ..TitleBar::window_options()
             };
 
             let config = launch_config.take().unwrap_or_default();
             match gpui_kit::open_window(options, context, |window, context| {
                 context.new(|view_context| {
-                    RichmarkApp::from_launch_config(config, window, view_context)
+                    RichmarkApp::from_launch_config_with_persistence(
+                        config,
+                        initial_settings,
+                        initial_state,
+                        window,
+                        view_context,
+                    )
                 })
             }) {
                 Ok(_) => context.activate(true),

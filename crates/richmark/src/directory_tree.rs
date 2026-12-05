@@ -101,6 +101,31 @@ impl OpenDirectory {
         directories
     }
 
+    /// Returns all currently expanded subdirectory paths in sorted order.
+    pub fn expanded_directories(&self) -> Vec<PathBuf> {
+        let mut expanded: Vec<PathBuf> = self.expanded.iter().cloned().collect();
+        expanded.sort();
+        expanded
+    }
+
+    /// Restores previously expanded subdirectories that still exist under the open root.
+    pub fn expand_directories(&mut self, paths: &[PathBuf]) {
+        let mut changed = false;
+        for path in paths {
+            let canonical = normalize_path(path);
+            if canonical == self.root || !canonical.starts_with(&self.root) || !canonical.is_dir() {
+                continue;
+            }
+            if let Ok(children) = read_directory_children(&canonical) {
+                self.entries_by_dir.insert(canonical.clone(), children);
+                changed |= self.expanded.insert(canonical);
+            }
+        }
+        if changed {
+            self.rebuild_visible_rows();
+        }
+    }
+
     /// Toggles expansion of a subdirectory inside the tree, lazy-loading its children on expand.
     ///
     /// Returns `true` if the visible tree changed.

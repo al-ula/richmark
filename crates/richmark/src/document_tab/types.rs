@@ -94,7 +94,8 @@ impl Default for DocumentStats {
 }
 
 /// Which document metric is shown in the footer status bar.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StatusMetric {
     /// Show whitespace-delimited word count.
     #[default]

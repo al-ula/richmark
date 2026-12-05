@@ -8,6 +8,7 @@ mod directory;
 mod files;
 #[cfg(not(target_family = "wasm"))]
 mod launch;
+pub mod persistence;
 pub(crate) mod syntax_theme;
 pub(crate) mod theme_settings;
 mod window;
@@ -53,6 +54,14 @@ pub struct RichmarkApp {
     soft_breaks_visible: bool,
     hard_break_markers_visible: bool,
     status_metric: StatusMetric,
+    pub(super) persistence_enabled: bool,
+    pub(super) state_save_generation: u64,
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) last_window_state: Option<persistence::WindowState>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) recent_files: Vec<PathBuf>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) recent_directories: Vec<PathBuf>,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) file_watcher: Option<FileWatcher>,
     #[cfg(not(target_family = "wasm"))]
@@ -61,14 +70,40 @@ pub struct RichmarkApp {
     pub(crate) directory_watcher: Option<DirectoryWatcher>,
     #[cfg(not(target_family = "wasm"))]
     _directory_watch_task: Option<Task<()>>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) _window_bounds_subscription: Option<Subscription>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) _app_quit_subscription: Option<Subscription>,
     _theme_subscription: Subscription,
     _appearance_subscription: Subscription,
 }
 
 impl RichmarkApp {
-    /// Creates a new [`RichmarkApp`] initialized with a single empty `"Untitled"` tab.
+    /// Creates a new [`RichmarkApp`] initialized from persisted settings and session state.
     pub fn new(window: &mut Window, context: &mut Context<Self>) -> Self {
-        Self::from_source(String::new(), window, context)
+        let settings = persistence::load_settings();
+        let state = persistence::load_state();
+        theme_settings::load_persisted_themes_and_settings(&settings, context);
+        Self::new_persisted(settings, state, window, context)
+    }
+
+    /// Creates a new [`RichmarkApp`] using preloaded `settings` and `state` with persistence active.
+    pub fn new_persisted(
+        settings: persistence::AppSettings,
+        state: persistence::AppState,
+        window: &mut Window,
+        context: &mut Context<Self>,
+    ) -> Self {
+        let mut app = Self::from_source(String::new(), window, context);
+        app.initialize_persistence(
+            settings,
+            state,
+            #[cfg(not(target_family = "wasm"))]
+            true,
+            window,
+            context,
+        );
+        app
     }
 
     /// Creates a new [`RichmarkApp`] initialized with a single tab containing exact UTF-8 `source`.
@@ -140,6 +175,14 @@ impl RichmarkApp {
             soft_breaks_visible: false,
             hard_break_markers_visible: false,
             status_metric: StatusMetric::default(),
+            persistence_enabled: false,
+            state_save_generation: 0,
+            #[cfg(not(target_family = "wasm"))]
+            last_window_state: None,
+            #[cfg(not(target_family = "wasm"))]
+            recent_files: Vec::new(),
+            #[cfg(not(target_family = "wasm"))]
+            recent_directories: Vec::new(),
             #[cfg(not(target_family = "wasm"))]
             file_watcher,
             #[cfg(not(target_family = "wasm"))]
@@ -148,6 +191,10 @@ impl RichmarkApp {
             directory_watcher,
             #[cfg(not(target_family = "wasm"))]
             _directory_watch_task: directory_watch_task,
+            #[cfg(not(target_family = "wasm"))]
+            _window_bounds_subscription: None,
+            #[cfg(not(target_family = "wasm"))]
+            _app_quit_subscription: None,
             _theme_subscription: theme_subscription,
             _appearance_subscription: appearance_subscription,
         }
@@ -155,6 +202,66 @@ impl RichmarkApp {
 
     /// Executes an app action, preserving the editor's outcome for delegated commands.
     pub fn dispatch_command(
+        &mut self,
+        command: AppCommand,
+        context: &mut Context<Self>,
+    ) -> CommandOutcome {
+        let persist_settings = matches!(
+            command,
+            AppCommand::AssignTheme { .. }
+                | AppCommand::SetThemeSelection(_)
+                | AppCommand::SetFooterVisible(_)
+                | AppCommand::SetSoftBreaksVisible(_)
+                | AppCommand::SetHardBreakMarkersVisible(_)
+                | AppCommand::CycleStatusMetric
+        );
+        let persist_state = matches!(
+            command,
+            AppCommand::SetSourceRevealed(_)
+                | AppCommand::SetReadOnly(_)
+                | AppCommand::NewTab
+                | AppCommand::OpenDocument { .. }
+                | AppCommand::OpenBinaryNotice { .. }
+                | AppCommand::SaveDocument
+                | AppCommand::ReloadFromDisk(_)
+                | AppCommand::SelectTab(_)
+                | AppCommand::CloseTab(_)
+                | AppCommand::PromotePreviewTab(_)
+                | AppCommand::SetSidebarOpen(_)
+                | AppCommand::SetSidebarPanel(_)
+        ) || {
+            #[cfg(not(target_family = "wasm"))]
+            {
+                matches!(
+                    command,
+                    AppCommand::OpenDirectory(_)
+                        | AppCommand::CloseDirectory
+                        | AppCommand::ToggleDirectoryEntry(_)
+                        | AppCommand::OpenFilePath { .. }
+                )
+            }
+            #[cfg(target_family = "wasm")]
+            {
+                false
+            }
+        };
+        let is_editor_command = matches!(command, AppCommand::Editor(_));
+
+        let outcome = self.execute_command(command, context);
+        if outcome == CommandOutcome::Executed {
+            if persist_settings {
+                self.persist_settings_now(context);
+            }
+            if persist_state {
+                self.persist_state_now(context);
+            } else if is_editor_command {
+                self.schedule_state_save(context);
+            }
+        }
+        outcome
+    }
+
+    fn execute_command(
         &mut self,
         command: AppCommand,
         context: &mut Context<Self>,
@@ -599,7 +706,7 @@ impl RichmarkApp {
         title: impl Into<SharedString>,
         context: &mut Context<Self>,
     ) -> DocumentTab {
-        let tab = DocumentTab::new_untitled(
+        let mut tab = DocumentTab::new_untitled(
             self.allocate_tab_id(),
             title,
             String::new(),
@@ -607,6 +714,7 @@ impl RichmarkApp {
             context,
         );
         tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
+        self.attach_tab_persistence(&mut tab, context);
         tab
     }
 

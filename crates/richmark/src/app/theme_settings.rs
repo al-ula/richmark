@@ -180,6 +180,57 @@ pub fn register_bundled_themes(context: &mut App) {
     context.set_global(preferences);
 }
 
+pub(crate) fn load_persisted_themes_and_settings(
+    settings: &super::persistence::AppSettings,
+    context: &mut App,
+) {
+    for json in super::persistence::load_imported_themes() {
+        match serde_json::from_str::<ThemeSet>(&json) {
+            Ok(themes) => {
+                context.global_mut::<ThemeCatalog>().import(themes);
+            }
+            Err(error) => {
+                #[cfg(target_family = "wasm")]
+                log::warn!("richmark: failed to load persisted theme: {error}");
+                #[cfg(not(target_family = "wasm"))]
+                eprintln!("richmark: failed to load persisted theme: {error}");
+            }
+        }
+    }
+
+    let light_name = settings.light_theme.as_deref().and_then(|name| {
+        context
+            .global::<ThemeCatalog>()
+            .resolve(name)
+            .map(|(canonical, _)| canonical.clone())
+    });
+    let dark_name = settings.dark_theme.as_deref().and_then(|name| {
+        context
+            .global::<ThemeCatalog>()
+            .resolve(name)
+            .map(|(canonical, _)| canonical.clone())
+    });
+
+    let preferences = context.global_mut::<ThemePreferences>();
+    preferences.selection = settings.theme_selection;
+    if let Some(light_name) = light_name {
+        preferences.light = light_name;
+    }
+    if let Some(dark_name) = dark_name {
+        preferences.dark = dark_name;
+    }
+    refresh_theme(context);
+}
+
+pub(crate) fn current_preferences(context: &App) -> (ThemeSelection, String, String) {
+    let preferences = context.global::<ThemePreferences>();
+    (
+        preferences.selection,
+        preferences.light.to_string(),
+        preferences.dark.to_string(),
+    )
+}
+
 pub(crate) fn follow_appearance(appearance: WindowAppearance, context: &mut App) {
     let mode = ThemeMode::from(appearance);
     if context.global::<ThemePreferences>().system_mode != mode {
@@ -189,7 +240,7 @@ pub(crate) fn follow_appearance(appearance: WindowAppearance, context: &mut App)
 }
 
 pub(crate) fn import(json: &str, context: &mut App) -> CommandOutcome {
-    let themes = match serde_json::from_str(json) {
+    let themes: ThemeSet = match serde_json::from_str(json) {
         Ok(themes) => themes,
         Err(error) => {
             #[cfg(target_family = "wasm")]
@@ -200,7 +251,14 @@ pub(crate) fn import(json: &str, context: &mut App) -> CommandOutcome {
         }
     };
 
+    let name_hint = themes
+        .themes
+        .first()
+        .map(|config| config.name.to_string())
+        .unwrap_or_else(|| "imported-theme".to_owned());
+
     if context.global_mut::<ThemeCatalog>().import(themes) {
+        super::persistence::save_imported_theme(&name_hint, json);
         refresh_theme(context);
         CommandOutcome::Executed
     } else {

@@ -220,6 +220,25 @@ fn show_error_overlay(message: &str) {
     }
 }
 
+fn install_beforeunload_flush() {
+    let Some(browser_window) = web_sys::window() else {
+        return;
+    };
+    let closure = Closure::<dyn FnMut()>::new(|| {
+        if let Ok((mut context, window, app)) = web_app()
+            && let Err(error) = context.update_window(window, |_, _, context| {
+                app.update(context, |app, context| {
+                    app.persist_state_now(context);
+                });
+            })
+        {
+            log::warn!("richmark: failed to flush workspace state before unload: {error}");
+        }
+    });
+    browser_window.set_onbeforeunload(Some(closure.as_ref().unchecked_ref()));
+    closure.forget();
+}
+
 /// Starts the Richmark web application using font binaries fetched by the host page.
 ///
 /// The `fonts` array must contain `Uint8Array` entries starting with `IBM Plex Sans`, which
@@ -265,6 +284,9 @@ pub fn start(fonts: js_sys::Array) -> Result<(), JsValue> {
     application.run(move |context: &mut App| {
         gpui_kit::init(context);
         crate::register_bundled_themes(context);
+        let initial_settings = crate::app::persistence::load_settings();
+        let initial_state = crate::app::persistence::load_state();
+        crate::app::persistence::apply_persisted_themes_and_settings(&initial_settings, context);
         Theme::set_scrollbar_mode(ScrollbarMode::Hover, context);
         register_default_keybindings(context);
         crate::register_keybindings(context);
@@ -275,10 +297,13 @@ pub fn start(fonts: js_sys::Array) -> Result<(), JsValue> {
         clear_font_resolution_cache();
 
         match gpui_kit::open_window(TitleBar::window_options(), context, |window, context| {
-            context.new(|view_context| RichmarkApp::new(window, view_context))
+            context.new(|view_context| {
+                RichmarkApp::new_persisted(initial_settings, initial_state, window, view_context)
+            })
         }) {
             Ok((window, app)) => {
                 WEB_APP.with(|state| *state.borrow_mut() = Some((context.to_async(), window, app)));
+                install_beforeunload_flush();
                 hide_loading_overlay();
                 context.activate(true);
             }

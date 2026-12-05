@@ -2,6 +2,7 @@
 
 use super::commands::{AppCommand, SidebarPanel, ThemeSelection};
 use super::files::io::is_path_read_only;
+use super::persistence::{self, AppSettings, AppState};
 use super::theme_settings;
 use crate::RichmarkApp;
 use crate::cli::{
@@ -38,7 +39,23 @@ impl RichmarkApp {
         window: &mut Window,
         context: &mut Context<Self>,
     ) -> Self {
-        let mut app = Self::new(window, context);
+        let settings = persistence::load_settings();
+        let state = persistence::load_state();
+        theme_settings::load_persisted_themes_and_settings(&settings, context);
+        Self::from_launch_config_with_persistence(config, settings, state, window, context)
+    }
+
+    /// Creates a new [`RichmarkApp`] using preloaded `settings` and `state`, then applies `config`.
+    pub fn from_launch_config_with_persistence(
+        config: LaunchConfig,
+        settings: AppSettings,
+        state: AppState,
+        window: &mut Window,
+        context: &mut Context<Self>,
+    ) -> Self {
+        let restore_directory = config.directory.is_none();
+        let mut app = Self::from_source(String::new(), window, context);
+        app.initialize_persistence(settings, state, restore_directory, window, context);
         app.apply_launch_config(config, window, context);
         app
     }
@@ -142,7 +159,7 @@ impl RichmarkApp {
         window: &mut Window,
         context: &mut Context<Self>,
     ) {
-        let mut opened_any = false;
+        let mut first_opened_index: Option<usize> = None;
 
         for target in targets {
             match target {
@@ -171,7 +188,7 @@ impl RichmarkApp {
                             context,
                         );
                     }
-                    opened_any = true;
+                    first_opened_index.get_or_insert(self.active_tab_index);
                     self.apply_launch_tab_overrides(view_mode, force_read_only, location, context);
                 }
                 LoadedLaunchTarget::FileBinary { path } => {
@@ -184,9 +201,10 @@ impl RichmarkApp {
                         self.active_tab_index = index;
                     } else {
                         let title = file_title_for_path(&path);
-                        self.open_binary_tab(title, Some(path), false, context);
+                        self.open_binary_tab(title, Some(path.clone()), false, context);
+                        self.record_recent_file(path);
                     }
-                    opened_any = true;
+                    first_opened_index.get_or_insert(self.active_tab_index);
                 }
                 LoadedLaunchTarget::FileError { path, message } => {
                     let error = format!("Could not open {}: {message}", path.display());
@@ -202,14 +220,15 @@ impl RichmarkApp {
                         force_read_only,
                         context,
                     );
-                    opened_any = true;
+                    first_opened_index.get_or_insert(self.active_tab_index);
                     self.apply_launch_tab_overrides(view_mode, force_read_only, None, context);
                 }
             }
         }
 
-        if opened_any {
-            self.dispatch_command_in_window(AppCommand::SelectTab(0), window, context);
+        if let Some(target_index) = first_opened_index {
+            self.dispatch_command_in_window(AppCommand::SelectTab(target_index), window, context);
+            self.persist_state_now(context);
         }
     }
 

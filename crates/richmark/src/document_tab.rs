@@ -24,6 +24,7 @@ struct EditorTabState {
     document_view: Entity<RichDocumentView>,
     hard_break_markers: Rc<Cell<bool>>,
     _observer: Subscription,
+    _change_observer: Option<Subscription>,
     _link_subscription: Subscription,
 }
 
@@ -39,6 +40,8 @@ pub struct DocumentTab {
     path: Option<PathBuf>,
     is_untitled: bool,
     is_preview: Cell<bool>,
+    #[cfg(not(target_family = "wasm"))]
+    recovery_id: Option<String>,
     content: TabContent,
 }
 
@@ -115,6 +118,8 @@ impl DocumentTab {
             path,
             is_untitled: false,
             is_preview: Cell::new(false),
+            #[cfg(not(target_family = "wasm"))]
+            recovery_id: None,
             content: TabContent::Editor(EditorTabState {
                 saved_source,
                 #[cfg(not(target_family = "wasm"))]
@@ -125,6 +130,7 @@ impl DocumentTab {
                 document_view,
                 hard_break_markers,
                 _observer: observer,
+                _change_observer: None,
                 _link_subscription: link_subscription,
             }),
         }
@@ -138,6 +144,8 @@ impl DocumentTab {
             path,
             is_untitled: false,
             is_preview: Cell::new(false),
+            #[cfg(not(target_family = "wasm"))]
+            recovery_id: None,
             content: TabContent::Binary,
         }
     }
@@ -152,6 +160,39 @@ impl DocumentTab {
         let mut tab = Self::new(id, title, None, source, show_soft_breaks, context);
         tab.is_untitled = true;
         tab
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_restored<V: 'static>(
+        id: u64,
+        title: impl Into<SharedString>,
+        path: Option<PathBuf>,
+        source: String,
+        saved_source: String,
+        is_untitled: bool,
+        show_soft_breaks: bool,
+        context: &mut Context<V>,
+    ) -> Self {
+        let mut tab = Self::new(id, title, path, source, show_soft_breaks, context);
+        tab.is_untitled = is_untitled;
+        if let Some(state) = tab.editor_state_mut() {
+            state.saved_source = saved_source;
+        }
+        tab
+    }
+
+    pub(crate) fn set_change_observer<V: 'static>(
+        &mut self,
+        context: &mut Context<V>,
+        callback: impl Fn(&mut V, &mut Context<V>) + 'static,
+    ) {
+        let Some(state) = self.editor_state_mut() else {
+            return;
+        };
+        let subscription = context.observe(&state.document_view, move |app, _view, app_context| {
+            callback(app, app_context);
+        });
+        state._change_observer = Some(subscription);
     }
 
     fn editor_state(&self) -> Option<&EditorTabState> {
@@ -173,8 +214,33 @@ impl DocumentTab {
         matches!(self.content, TabContent::Binary)
     }
 
+    pub(crate) fn is_untitled(&self) -> bool {
+        self.is_untitled
+    }
+
     pub(crate) fn is_empty_untitled(&self, context: &App) -> bool {
         self.is_untitled && self.source(context).is_some_and(str::is_empty)
+    }
+
+    pub(crate) fn is_source_revealed(&self, context: &App) -> bool {
+        self.editor_state()
+            .and_then(|state| state.document_view.read(context).source_syntax_revealed())
+            .unwrap_or(false)
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn saved_source(&self) -> Option<&str> {
+        self.editor_state().map(|state| state.saved_source.as_str())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn recovery_id(&self) -> Option<&str> {
+        self.recovery_id.as_deref()
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn set_recovery_id(&mut self, id: Option<String>) {
+        self.recovery_id = id;
     }
 
     /// Returns whether this tab is currently a preview tab, automatically promoting it

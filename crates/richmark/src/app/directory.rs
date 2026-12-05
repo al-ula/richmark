@@ -132,12 +132,14 @@ impl RichmarkApp {
             }
         };
 
+        let root = directory.root().to_path_buf();
         if let Some(watcher) = self.directory_watcher.as_mut() {
             watcher.sync_directories(&directory.watched_directories());
         }
         self.open_directory = Some(directory);
         self.sidebar_open = true;
         self.sidebar_panel = SidebarPanel::Files;
+        self.record_recent_directory(root);
         context.notify();
         CommandOutcome::Executed
     }
@@ -260,9 +262,11 @@ impl RichmarkApp {
                             );
                         }
                         None => {
-                            app.open_binary_tab(title, Some(path), preview, context);
+                            app.open_binary_tab(title, Some(path.clone()), preview, context);
+                            app.record_recent_file(path);
                         }
                     }
+                    app.persist_state_now(context);
                 }) {
                     eprintln!("richmark: could not apply opened file: {error}");
                 }
@@ -293,6 +297,10 @@ impl RichmarkApp {
         tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
         tab.set_read_only(read_only, context);
         tab.set_preview(preview);
+        self.attach_tab_persistence(&mut tab, context);
+        if let Some(tab_path) = tab.path().map(std::path::Path::to_path_buf) {
+            self.record_recent_file(tab_path);
+        }
 
         if preview
             && let Some(preview_index) = self

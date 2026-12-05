@@ -38,9 +38,8 @@ pub fn register_keybindings(context: &mut App) {
 }
 
 /// Which panel is active inside the collapsible sidebar.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(target_family = "wasm", derive(serde::Deserialize, serde::Serialize))]
-#[cfg_attr(target_family = "wasm", serde(rename_all = "snake_case"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SidebarPanel {
     /// Active document's heading outline.
     #[default]
@@ -350,9 +349,8 @@ pub struct ThemeSettingsSnapshot {
 }
 
 /// Which appearance slot to use.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(target_family = "wasm", derive(serde::Deserialize, serde::Serialize))]
-#[cfg_attr(target_family = "wasm", serde(rename_all = "snake_case"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ThemeSelection {
     #[default]
     Auto,

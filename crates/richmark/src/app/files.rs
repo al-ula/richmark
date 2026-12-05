@@ -243,8 +243,10 @@ impl RichmarkApp {
                                 path.display()
                             );
                         }
-                        tab.record_saved_path(path, source, context);
+                        tab.record_saved_path(path.clone(), source, context);
                         tab.set_read_only(false, context);
+                        app.record_recent_file(path);
+                        app.persist_state_now(context);
                         context.notify();
                     }
                     SaveDiskOutcome::ExternalConflict(disk_source) => {
@@ -369,11 +371,13 @@ impl RichmarkApp {
         }
         let mut tab = DocumentTab::new(id, title, path, source, self.soft_breaks_visible, context);
         tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
+        self.attach_tab_persistence(&mut tab, context);
         #[cfg(not(target_family = "wasm"))]
-        if let Some(tab_path) = tab.path().map(Path::to_path_buf)
-            && io::is_path_read_only(&tab_path)
-        {
-            tab.set_read_only(true, context);
+        if let Some(tab_path) = tab.path().map(Path::to_path_buf) {
+            if io::is_path_read_only(&tab_path) {
+                tab.set_read_only(true, context);
+            }
+            self.record_recent_file(tab_path);
         }
         if let [existing] = self.tabs.as_mut_slice()
             && existing.is_empty_untitled(context)
