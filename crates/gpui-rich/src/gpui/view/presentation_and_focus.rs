@@ -402,6 +402,12 @@ impl RichDocumentView {
         if !policy.can_open_links() {
             self.pending_link = None;
         }
+        if !policy.can_collapse_headings() && !self.flow.heading_collapse_overrides().is_empty() {
+            let anchor = self.flow.capture_anchor(self.scroll_y);
+            self.flow.clear_heading_collapsed_overrides();
+            self.resync_layout_with_anchor(anchor);
+            self.refresh_search_matches();
+        }
         if !policy.can_copy_code() {
             self.copied_code_block = None;
         }

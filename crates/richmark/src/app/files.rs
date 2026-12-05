@@ -371,6 +371,7 @@ impl RichmarkApp {
         }
         let mut tab = DocumentTab::new(id, title, path, source, self.soft_breaks_visible, context);
         tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
+        tab.set_collapsible_headings(self.collapsible_headings, context);
         self.attach_tab_persistence(&mut tab, context);
         #[cfg(not(target_family = "wasm"))]
         if let Some(tab_path) = tab.path().map(Path::to_path_buf) {

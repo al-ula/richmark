@@ -78,10 +78,12 @@ impl RichmarkApp {
         self.footer_visible = settings.footer_visible;
         self.soft_breaks_visible = settings.soft_breaks_visible;
         self.hard_break_markers_visible = settings.hard_break_markers_visible;
+        self.collapsible_headings = settings.collapsible_headings;
         self.status_metric = settings.status_metric;
-        for tab in &self.tabs {
+        for tab in &mut self.tabs {
             tab.set_soft_breaks_visible(self.soft_breaks_visible, context);
             tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
+            tab.set_collapsible_headings(self.collapsible_headings, context);
         }
     }
 
@@ -208,6 +210,7 @@ impl RichmarkApp {
                                 self.hard_break_markers_visible,
                                 context,
                             );
+                            tab.set_collapsible_headings(self.collapsible_headings, context);
                             if entry.is_preview {
                                 tab.set_preview(true);
                             }
@@ -249,6 +252,7 @@ impl RichmarkApp {
                     );
                     tab.set_recovery_id(Some(snapshot.id));
                     tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
+                    tab.set_collapsible_headings(self.collapsible_headings, context);
                     if entry.source_revealed {
                         tab.set_source_revealed(true, context);
                     }
@@ -271,6 +275,7 @@ impl RichmarkApp {
             );
             tab.set_recovery_id(Some(snapshot.id));
             tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
+            tab.set_collapsible_headings(self.collapsible_headings, context);
             if entry.source_revealed {
                 tab.set_source_revealed(true, context);
             }
@@ -312,6 +317,7 @@ impl RichmarkApp {
                     context,
                 );
                 tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
+                tab.set_collapsible_headings(self.collapsible_headings, context);
                 if entry.source_revealed {
                     tab.set_source_revealed(true, context);
                 }
@@ -388,6 +394,7 @@ impl RichmarkApp {
             footer_visible: self.footer_visible,
             soft_breaks_visible: self.soft_breaks_visible,
             hard_break_markers_visible: self.hard_break_markers_visible,
+            collapsible_headings: self.collapsible_headings,
             status_metric: self.status_metric,
         };
         save_settings(&settings);

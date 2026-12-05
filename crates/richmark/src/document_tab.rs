@@ -19,6 +19,7 @@ struct EditorTabState {
     #[cfg(not(target_family = "wasm"))]
     save_generation: u64,
     read_only: bool,
+    collapsible_headings: bool,
     pending_external_source: Option<String>,
     dismissed_external_source: Option<String>,
     document_view: Entity<RichDocumentView>,
@@ -125,6 +126,7 @@ impl DocumentTab {
                 #[cfg(not(target_family = "wasm"))]
                 save_generation: 0,
                 read_only: false,
+                collapsible_headings: true,
                 pending_external_source: None,
                 dismissed_external_source: None,
                 document_view,
@@ -397,11 +399,7 @@ impl DocumentTab {
             return false;
         }
         state.read_only = read_only;
-        let policy = if read_only {
-            InteractionPolicy::viewer()
-        } else {
-            InteractionPolicy::editable()
-        };
+        let policy = interaction_policy(state.read_only, state.collapsible_headings);
         state.document_view.update(context, |view, view_context| {
             view.configure(
                 ViewConfigPatch::new().with_policy(ConfigChange::Set(policy)),
@@ -409,6 +407,27 @@ impl DocumentTab {
             );
         });
         true
+    }
+
+    pub(crate) fn set_collapsible_headings<V: 'static>(
+        &mut self,
+        enabled: bool,
+        context: &mut Context<V>,
+    ) {
+        let Some(state) = self.editor_state_mut() else {
+            return;
+        };
+        if state.collapsible_headings == enabled {
+            return;
+        }
+        state.collapsible_headings = enabled;
+        let policy = interaction_policy(state.read_only, state.collapsible_headings);
+        state.document_view.update(context, |view, view_context| {
+            view.configure(
+                ViewConfigPatch::new().with_policy(ConfigChange::Set(policy)),
+                view_context,
+            );
+        });
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -603,6 +622,16 @@ impl DocumentTab {
             .map(|range| range.end)
             .unwrap_or(0)
     }
+}
+
+fn interaction_policy(read_only: bool, collapsible_headings: bool) -> InteractionPolicy {
+    let mut policy = if read_only {
+        InteractionPolicy::viewer()
+    } else {
+        InteractionPolicy::editable()
+    };
+    policy.reading.heading_collapse = collapsible_headings;
+    policy
 }
 
 mod file_kind;

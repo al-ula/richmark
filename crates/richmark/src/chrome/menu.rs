@@ -2,8 +2,9 @@
 
 use crate::RichmarkApp;
 use crate::app::commands::{
-    ActiveTabIsBinary, ActiveTabIsReadOnly, AppCommand, CloseTab, FooterVisible, NewTab, OpenFile,
-    OpenSettings, Save, SidebarOpen, SourceRevealed, ToggleSidebar, ToggleSourceMode,
+    ActiveTabIsBinary, ActiveTabIsReadOnly, AppCommand, CloseTab, CollapsibleHeadings,
+    FooterVisible, NewTab, OpenFile, OpenSettings, Save, SidebarOpen, SourceRevealed,
+    ToggleSidebar, ToggleSourceMode,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::app::commands::{OpenDirectoryPath, RecentDirectories, RecentFiles, SaveAs};
@@ -24,6 +25,7 @@ use std::path::{Path, PathBuf};
 pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> AnyElement {
     let sidebar_open = app.query(SidebarOpen, context);
     let source_revealed = app.query(SourceRevealed, context);
+    let collapsible_headings = app.query(CollapsibleHeadings, context);
     let footer_visible = app.query(FooterVisible, context);
     let active_is_binary = app.query(ActiveTabIsBinary, context);
     let active_read_only = app.query(ActiveTabIsReadOnly, context);
@@ -176,6 +178,12 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
                 };
                 menu.action_context(view_focus.clone())
                     .item(source_mode_item)
+                    .item(
+                        command_item("Collapsible Headings", &view_app, move || {
+                            AppCommand::SetCollapsibleHeadings(!collapsible_headings)
+                        })
+                        .checked(collapsible_headings),
+                    )
                     .separator()
                     .item(
                         PopupMenuItem::new("Sidebar")

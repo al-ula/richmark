@@ -83,6 +83,8 @@ pub enum AppCommand {
     SetSoftBreaksVisible(bool),
     /// Show a marker at Markdown hard line breaks in Rich mode.
     SetHardBreakMarkersVisible(bool),
+    /// Enable or disable collapsible heading chevrons in Rich mode.
+    SetCollapsibleHeadings(bool),
     /// Open a fresh empty document tab and make it active.
     NewTab,
     /// Open a document with `title`, optional filesystem `path`, and exact UTF-8 `source` in a new tab.
@@ -216,6 +218,17 @@ impl AppQuery for HardBreakMarkersVisible {
 
     fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
         app.hard_break_markers_visible()
+    }
+}
+
+/// Whether headings can be collapsed in Rich mode.
+pub struct CollapsibleHeadings;
+
+impl AppQuery for CollapsibleHeadings {
+    type Output = bool;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.collapsible_headings()
     }
 }
 

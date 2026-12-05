@@ -410,6 +410,7 @@ mod tests {
             footer_visible: false,
             soft_breaks_visible: true,
             hard_break_markers_visible: false,
+            collapsible_headings: false,
             status_metric: StatusMetric::Characters,
         };
         save_settings_to(&dirs, &settings);

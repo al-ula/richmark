@@ -45,6 +45,8 @@ pub struct AppSettings {
     pub soft_breaks_visible: bool,
     /// Whether Markdown hard line break markers display in Rich mode.
     pub hard_break_markers_visible: bool,
+    /// Whether headings can be collapsed in Rich mode.
+    pub collapsible_headings: bool,
     /// Active document metric shown in the footer status bar.
     pub status_metric: StatusMetric,
 }
@@ -59,6 +61,7 @@ impl Default for AppSettings {
             footer_visible: true,
             soft_breaks_visible: false,
             hard_break_markers_visible: false,
+            collapsible_headings: true,
             status_metric: StatusMetric::default(),
         }
     }
@@ -372,6 +375,7 @@ mod tests {
             footer_visible: false,
             soft_breaks_visible: true,
             hard_break_markers_visible: true,
+            collapsible_headings: false,
             status_metric: StatusMetric::WordsAndCharacters,
         };
         let encoded = serde_json::to_string(&custom).expect("serialize settings");

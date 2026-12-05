@@ -55,6 +55,7 @@ pub struct RichmarkApp {
     footer_visible: bool,
     soft_breaks_visible: bool,
     hard_break_markers_visible: bool,
+    collapsible_headings: bool,
     status_metric: StatusMetric,
     pub(super) persistence_enabled: bool,
     pub(super) state_save_generation: u64,
@@ -195,6 +196,7 @@ impl RichmarkApp {
             footer_visible: true,
             soft_breaks_visible: false,
             hard_break_markers_visible: false,
+            collapsible_headings: true,
             status_metric: StatusMetric::default(),
             persistence_enabled: false,
             state_save_generation: 0,
@@ -238,6 +240,7 @@ impl RichmarkApp {
                 | AppCommand::SetFooterVisible(_)
                 | AppCommand::SetSoftBreaksVisible(_)
                 | AppCommand::SetHardBreakMarkersVisible(_)
+                | AppCommand::SetCollapsibleHeadings(_)
                 | AppCommand::SetStatusMetric(_)
                 | AppCommand::CycleStatusMetric
         );
@@ -527,6 +530,17 @@ impl RichmarkApp {
                 context.notify();
                 CommandOutcome::Executed
             }
+            AppCommand::SetCollapsibleHeadings(enabled) => {
+                if self.collapsible_headings == enabled {
+                    return CommandOutcome::NoOp;
+                }
+                self.collapsible_headings = enabled;
+                for tab in &mut self.tabs {
+                    tab.set_collapsible_headings(enabled, context);
+                }
+                context.notify();
+                CommandOutcome::Executed
+            }
             AppCommand::SetStatusMetric(metric) => {
                 if self.status_metric == metric {
                     return CommandOutcome::NoOp;
@@ -707,6 +721,10 @@ impl RichmarkApp {
         self.hard_break_markers_visible
     }
 
+    pub(crate) fn collapsible_headings(&self) -> bool {
+        self.collapsible_headings
+    }
+
     pub(crate) fn status_metric(&self) -> StatusMetric {
         self.status_metric
     }
@@ -781,6 +799,7 @@ impl RichmarkApp {
             context,
         );
         tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
+        tab.set_collapsible_headings(self.collapsible_headings, context);
         self.attach_tab_persistence(&mut tab, context);
         tab
     }
