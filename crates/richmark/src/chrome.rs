@@ -1,6 +1,7 @@
 //! Application chrome rendering: title bar, app menu, settings dialog, tab strip, sidebar, and status bar.
 
 mod close_confirm;
+mod command_launcher;
 mod menu;
 mod panes;
 mod settings;
@@ -9,6 +10,7 @@ mod sidebar;
 pub use self::close_confirm::{
     UnsavedDocumentEntry, open_multi_close_dialog, open_single_close_dialog,
 };
+pub use self::command_launcher::open_command_launcher;
 use self::menu::render_app_menu;
 #[cfg(not(target_family = "wasm"))]
 use self::menu::{append_open_recent_menu, command_item};
@@ -40,6 +42,7 @@ icon_assets!(
     [
         Check,
         ChevronDown,
+        ChevronLeft,
         ChevronRight,
         Close,
         Code,
@@ -47,16 +50,23 @@ icon_assets!(
         FilePlus,
         Folder,
         FolderOpen,
+        Hash,
         Lock,
         Menu,
         Minus,
+        Monitor,
+        Moon,
+        Palette,
         PanelLeft,
         PanelLeftClose,
         PanelLeftOpen,
         Plus,
+        Redo2,
         RefreshCw,
         Save,
         Search,
+        Settings,
+        Sun,
         Trash,
         TriangleAlert,
         Undo2,

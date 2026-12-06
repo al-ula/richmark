@@ -1,8 +1,8 @@
 #[cfg(not(target_family = "wasm"))]
 use super::commands::SaveAs;
 use super::commands::{
-    AppCommand, CloseTab, NewTab, OpenFile, OpenSettings, RICHMARK_KEY_CONTEXT, Save, SidebarOpen,
-    SourceRevealed, ToggleSidebar, ToggleSourceMode,
+    AppCommand, CloseTab, NewTab, OpenCommandLauncher, OpenFile, OpenSettings,
+    RICHMARK_KEY_CONTEXT, Save, SidebarOpen, SourceRevealed, ToggleSidebar, ToggleSourceMode,
 };
 use crate::RichmarkApp;
 use crate::chrome::{
@@ -67,7 +67,12 @@ impl Render for RichmarkApp {
             )
             .on_action(context.listener(|this, _: &OpenSettings, window, context| {
                 this.open_settings(window, context);
-            }));
+            }))
+            .on_action(
+                context.listener(|this, _: &OpenCommandLauncher, window, context| {
+                    this.open_command_launcher(window, context);
+                }),
+            );
         #[cfg(not(target_family = "wasm"))]
         let root = root.on_action(context.listener(|this, _: &SaveAs, _window, context| {
             this.dispatch_command(AppCommand::SaveDocumentAs, context);

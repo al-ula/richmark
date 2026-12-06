@@ -22,6 +22,7 @@ gpui_kit::actions!(
         ToggleSourceMode,
         ToggleSidebar,
         OpenSettings,
+        OpenCommandLauncher,
     ]
 );
 #[cfg(not(target_family = "wasm"))]
@@ -42,6 +43,7 @@ pub fn register_keybindings(context: &mut App) {
             KeyBinding::new("cmd-/", ToggleSourceMode, key_context),
             KeyBinding::new("cmd-shift-b", ToggleSidebar, key_context),
             KeyBinding::new("cmd-,", OpenSettings, key_context),
+            KeyBinding::new("cmd-shift-p", OpenCommandLauncher, key_context),
         ]
     } else {
         vec![
@@ -54,6 +56,7 @@ pub fn register_keybindings(context: &mut App) {
             KeyBinding::new("ctrl-/", ToggleSourceMode, key_context),
             KeyBinding::new("ctrl-shift-b", ToggleSidebar, key_context),
             KeyBinding::new("ctrl-,", OpenSettings, key_context),
+            KeyBinding::new("ctrl-shift-p", OpenCommandLauncher, key_context),
         ]
     };
 

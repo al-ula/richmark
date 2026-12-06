@@ -730,6 +730,11 @@ impl RichmarkApp {
         crate::chrome::open_settings_dialog(context.entity().downgrade(), window, context);
     }
 
+    /// Opens the modal command launcher palette.
+    pub fn open_command_launcher(&mut self, window: &mut Window, context: &mut Context<Self>) {
+        crate::chrome::open_command_launcher(context.entity().downgrade(), window, context);
+    }
+
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn sync_theme_directory_watcher(&mut self) {
         if let Some(watcher) = self.theme_directory_watcher.as_mut() {

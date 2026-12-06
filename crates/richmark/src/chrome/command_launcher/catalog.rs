@@ -1,0 +1,559 @@
+//! Root command catalog construction and hybrid multi-level query resolution.
+
+use super::actions::{EDITOR_COMMANDS, LauncherAction, SubcommandId};
+use super::subcommands::{
+    build_subcommand_page, matches_all_tokens, resolve_inline_argument_entries,
+    resolve_subcommand_children_for_root,
+};
+use crate::RichmarkApp;
+use crate::app::commands::{
+    ActiveExternalChangePending, ActiveOutlineHeadings, ActiveSidebarPanel, ActiveTabIsBinary,
+    ActiveTabIsReadOnly, CloseTab, CollapsibleHeadings, FooterVisible, HardBreakMarkersVisible,
+    NewTab, OpenFile, OpenSettings, Save, SidebarOpen, SidebarPanel, SoftBreaksVisible,
+    SourceRevealed, ToggleSidebar, ToggleSourceMode,
+};
+#[cfg(not(target_family = "wasm"))]
+use crate::app::commands::{OpenDirectoryPath, RecentDirectories, RecentFiles, SaveAs};
+use gpui_kit::App;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::Disableable as _;
+use gpui_kit::component::command::{CommandGroup, CommandItem};
+use gpui_rich::gpui::view::{ZoomIn, ZoomOut, ZoomReset};
+use gpui_rich::model::command::RichCommand;
+
+/// Active page inside the command launcher modal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum LauncherPage {
+    #[default]
+    Root,
+    Subcommand(SubcommandId),
+}
+
+/// Rendered command groups paired 1-to-1 with executable actions by `(section, row)`.
+pub(super) struct LauncherCatalog {
+    pub groups: Vec<CommandGroup>,
+    pub actions: Vec<Vec<LauncherAction>>,
+}
+
+struct RootItem {
+    item: CommandItem,
+    label: String,
+    terms: Vec<String>,
+    action: LauncherAction,
+}
+
+struct RootGroupBuilder {
+    label: &'static str,
+    items: Vec<RootItem>,
+}
+
+impl RootGroupBuilder {
+    fn new(label: &'static str) -> Self {
+        Self {
+            label,
+            items: Vec::new(),
+        }
+    }
+
+    fn push(
+        &mut self,
+        label: impl Into<String>,
+        item: CommandItem,
+        terms: &[&str],
+        action: LauncherAction,
+    ) {
+        self.items.push(RootItem {
+            item,
+            label: label.into(),
+            terms: terms.iter().map(|term| (*term).to_string()).collect(),
+            action,
+        });
+    }
+
+    fn push_subcommand(
+        &mut self,
+        subcommand: SubcommandId,
+        icon: IconName,
+        disabled: bool,
+        extra_terms: &[&str],
+    ) {
+        let label = format!("{}…", subcommand.title());
+        let mut terms: Vec<String> = subcommand
+            .parent_aliases()
+            .iter()
+            .map(|alias| (*alias).to_string())
+            .collect();
+        terms.extend(extra_terms.iter().map(|term| (*term).to_string()));
+        self.items.push(RootItem {
+            item: CommandItem::new()
+                .label(label.clone())
+                .icon(icon)
+                .disabled(disabled),
+            label,
+            terms,
+            action: LauncherAction::OpenSubcommand(subcommand),
+        });
+    }
+
+    fn finish(self, query: &str, catalog: &mut LauncherCatalog) {
+        let mut group = CommandGroup::new().label(self.label);
+        let mut actions = Vec::new();
+        for entry in self.items {
+            if matches_all_tokens(query, &entry.label, &entry.terms) {
+                group = group.item(entry.item);
+                actions.push(entry.action);
+            }
+        }
+        if !actions.is_empty() {
+            catalog.groups.push(group);
+            catalog.actions.push(actions);
+        }
+    }
+}
+
+/// Builds the launcher catalog for `page` and the live search `query`.
+pub(super) fn build_catalog(
+    page: LauncherPage,
+    app: &RichmarkApp,
+    query: &str,
+    context: &App,
+) -> LauncherCatalog {
+    match page {
+        LauncherPage::Root => build_root_catalog(app, query, context),
+        LauncherPage::Subcommand(subcommand) => {
+            let (groups, actions) = build_subcommand_page(subcommand, app, query, context);
+            LauncherCatalog { groups, actions }
+        }
+    }
+}
+
+fn build_root_catalog(app: &RichmarkApp, query: &str, context: &App) -> LauncherCatalog {
+    let mut catalog = LauncherCatalog {
+        groups: Vec::new(),
+        actions: Vec::new(),
+    };
+    let trimmed = query.trim();
+
+    if !trimmed.is_empty() {
+        let inline_args = resolve_inline_argument_entries(app, trimmed, context);
+        append_resolved_group("Quick Actions", inline_args, &mut catalog);
+    }
+
+    append_file_group(&mut catalog, app, trimmed, context);
+    append_view_group(&mut catalog, app, trimmed, context);
+    append_appearance_group(&mut catalog, trimmed);
+    append_edit_format_group(&mut catalog, app, trimmed, context);
+    append_navigation_group(&mut catalog, app, trimmed, context);
+
+    if !trimmed.is_empty() {
+        let children = resolve_subcommand_children_for_root(app, trimmed, context);
+        append_resolved_group("Matching Subcommands", children, &mut catalog);
+    }
+
+    catalog
+}
+
+fn append_resolved_group(
+    heading: &'static str,
+    entries: Vec<(SubcommandId, super::subcommands::SubcommandEntry)>,
+    catalog: &mut LauncherCatalog,
+) {
+    if entries.is_empty() {
+        return;
+    }
+    let mut group = CommandGroup::new().label(heading);
+    let mut actions = Vec::with_capacity(entries.len());
+    for (subcommand, entry) in entries {
+        group = group.item(entry.to_command_item(Some(subcommand.title())));
+        actions.push(entry.action);
+    }
+    catalog.groups.push(group);
+    catalog.actions.push(actions);
+}
+
+fn append_file_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &str, context: &App) {
+    let active_is_binary = app.query(ActiveTabIsBinary, context);
+    let active_read_only = app.query(ActiveTabIsReadOnly, context);
+    let external_change_pending = app.query(ActiveExternalChangePending, context);
+    let active_tab_id = app.active_tab_id();
+    #[cfg(not(target_family = "wasm"))]
+    let has_open_directory = app.query(OpenDirectoryPath, context).is_some();
+
+    let mut group = RootGroupBuilder::new("File");
+
+    group.push(
+        "New Tab",
+        CommandItem::new()
+            .label("New Tab")
+            .icon(IconName::FilePlus)
+            .action(Box::new(NewTab)),
+        &["file", "create", "document", "untitled"],
+        LauncherAction::NewTab,
+    );
+
+    #[cfg(target_family = "wasm")]
+    group.push(
+        "Upload Document…",
+        CommandItem::new()
+            .label("Upload Document…")
+            .icon(IconName::Upload)
+            .action(Box::new(OpenFile)),
+        &["open", "file", "import", "load"],
+        LauncherAction::OpenFile,
+    );
+
+    #[cfg(not(target_family = "wasm"))]
+    group.push(
+        "Open File…",
+        CommandItem::new()
+            .label("Open File…")
+            .icon(IconName::FolderOpen)
+            .action(Box::new(OpenFile)),
+        &["file", "load", "import"],
+        LauncherAction::OpenFile,
+    );
+
+    #[cfg(not(target_family = "wasm"))]
+    group.push(
+        "Open Folder…",
+        CommandItem::new()
+            .label("Open Folder…")
+            .icon(IconName::FolderOpen),
+        &["directory", "workspace", "project"],
+        LauncherAction::OpenDirectory,
+    );
+
+    #[cfg(target_family = "wasm")]
+    let save_label = "Download Markdown";
+    #[cfg(not(target_family = "wasm"))]
+    let save_label = "Save";
+
+    group.push(
+        save_label,
+        CommandItem::new()
+            .label(save_label)
+            .icon(IconName::Save)
+            .action(Box::new(Save))
+            .disabled(active_is_binary),
+        &["file", "write", "export"],
+        LauncherAction::SaveDocument,
+    );
+
+    #[cfg(not(target_family = "wasm"))]
+    group.push(
+        "Save As…",
+        CommandItem::new()
+            .label("Save As…")
+            .icon(IconName::Save)
+            .action(Box::new(SaveAs))
+            .disabled(active_is_binary),
+        &["file", "export", "copy"],
+        LauncherAction::SaveDocumentAs,
+    );
+
+    group.push(
+        "Toggle Read-Only",
+        CommandItem::new()
+            .label("Toggle Read-Only")
+            .icon(IconName::Lock)
+            .checked(active_read_only)
+            .disabled(active_is_binary),
+        &["lock", "unlock", "edit", "protect"],
+        LauncherAction::SetReadOnly(!active_read_only),
+    );
+
+    if external_change_pending && let Some(tab_id) = active_tab_id {
+        group.push(
+            "Reload from Disk",
+            CommandItem::new()
+                .label("Reload from Disk")
+                .icon(IconName::RefreshCw),
+            &["refresh", "revert", "external", "disk"],
+            LauncherAction::ReloadFromDisk(tab_id),
+        );
+    }
+
+    if let Some(tab_id) = active_tab_id {
+        group.push(
+            "Close Tab",
+            CommandItem::new()
+                .label("Close Tab")
+                .icon(IconName::X)
+                .action(Box::new(CloseTab)),
+            &["file", "document"],
+            LauncherAction::CloseTab(tab_id),
+        );
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    if has_open_directory {
+        group.push(
+            "Close Folder",
+            CommandItem::new()
+                .label("Close Folder")
+                .icon(IconName::Folder),
+            &["directory", "workspace"],
+            LauncherAction::CloseDirectory,
+        );
+    }
+
+    group.finish(query, catalog);
+}
+
+fn append_view_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &str, context: &App) {
+    let source_revealed = app.query(SourceRevealed, context);
+    let sidebar_open = app.query(SidebarOpen, context);
+    let sidebar_panel = app.query(ActiveSidebarPanel, context);
+    let footer_visible = app.query(FooterVisible, context);
+    let collapsible_headings = app.query(CollapsibleHeadings, context);
+    let soft_breaks_visible = app.query(SoftBreaksVisible, context);
+    let hard_break_markers_visible = app.query(HardBreakMarkersVisible, context);
+    let active_is_binary = app.query(ActiveTabIsBinary, context);
+
+    let mut group = RootGroupBuilder::new("View");
+
+    group.push(
+        "Toggle Source Mode",
+        CommandItem::new()
+            .label("Toggle Source Mode")
+            .icon(IconName::Code)
+            .action(Box::new(ToggleSourceMode))
+            .disabled(source_revealed.is_none()),
+        &["markdown", "raw", "rich", "syntax", "preview"],
+        LauncherAction::SetSourceRevealed(!source_revealed.unwrap_or(false)),
+    );
+
+    group.push(
+        "Toggle Sidebar",
+        CommandItem::new()
+            .label("Toggle Sidebar")
+            .icon(if sidebar_open {
+                IconName::PanelLeftClose
+            } else {
+                IconName::PanelLeftOpen
+            })
+            .action(Box::new(ToggleSidebar)),
+        &["outline", "files", "panel", "drawer"],
+        LauncherAction::SetSidebarOpen(!sidebar_open),
+    );
+
+    group.push(
+        "Show Outline Panel",
+        CommandItem::new()
+            .label("Show Outline Panel")
+            .icon(IconName::PanelLeft)
+            .checked(sidebar_open && sidebar_panel == SidebarPanel::Outline),
+        &["headings", "toc", "sidebar", "navigation"],
+        LauncherAction::ShowSidebarPanel(SidebarPanel::Outline),
+    );
+
+    group.push(
+        "Show Files Panel",
+        CommandItem::new()
+            .label("Show Files Panel")
+            .icon(IconName::Folder)
+            .checked(sidebar_open && sidebar_panel == SidebarPanel::Files),
+        &["directory", "tree", "sidebar", "explorer"],
+        LauncherAction::ShowSidebarPanel(SidebarPanel::Files),
+    );
+
+    group.push(
+        "Toggle Status Bar",
+        CommandItem::new()
+            .label("Toggle Status Bar")
+            .icon(IconName::Minus)
+            .checked(footer_visible),
+        &["footer", "word count", "metrics"],
+        LauncherAction::SetFooterVisible(!footer_visible),
+    );
+
+    group.push(
+        "Cycle Status Bar Metric",
+        CommandItem::new()
+            .label("Cycle Status Bar Metric")
+            .icon(IconName::Search),
+        &["words", "characters", "lines", "reading time", "footer"],
+        LauncherAction::CycleStatusMetric,
+    );
+
+    group.push(
+        "Toggle Collapsible Headings",
+        CommandItem::new()
+            .label("Toggle Collapsible Headings")
+            .icon(IconName::ChevronDown)
+            .checked(collapsible_headings),
+        &["fold", "collapse", "headings"],
+        LauncherAction::SetCollapsibleHeadings(!collapsible_headings),
+    );
+
+    group.push(
+        "Toggle Soft Breaks",
+        CommandItem::new()
+            .label("Toggle Soft Breaks")
+            .icon(IconName::Check)
+            .checked(soft_breaks_visible),
+        &["line breaks", "wrap", "newline"],
+        LauncherAction::SetSoftBreaksVisible(!soft_breaks_visible),
+    );
+
+    group.push(
+        "Toggle Hard Break Markers",
+        CommandItem::new()
+            .label("Toggle Hard Break Markers")
+            .icon(IconName::Check)
+            .checked(hard_break_markers_visible),
+        &["line breaks", "markers", "whitespace"],
+        LauncherAction::SetHardBreakMarkersVisible(!hard_break_markers_visible),
+    );
+
+    group.push(
+        "Zoom In",
+        CommandItem::new()
+            .label("Zoom In")
+            .icon(IconName::Plus)
+            .action(Box::new(ZoomIn))
+            .disabled(active_is_binary),
+        &["scale", "font", "larger", "magnify"],
+        LauncherAction::Editor(RichCommand::AdjustZoom(0.1)),
+    );
+
+    group.push(
+        "Zoom Out",
+        CommandItem::new()
+            .label("Zoom Out")
+            .icon(IconName::Minus)
+            .action(Box::new(ZoomOut))
+            .disabled(active_is_binary),
+        &["scale", "font", "smaller"],
+        LauncherAction::Editor(RichCommand::AdjustZoom(-0.1)),
+    );
+
+    group.push(
+        "Reset Zoom",
+        CommandItem::new()
+            .label("Reset Zoom")
+            .icon(IconName::RefreshCw)
+            .action(Box::new(ZoomReset))
+            .disabled(active_is_binary),
+        &["scale", "100%", "default"],
+        LauncherAction::Editor(RichCommand::ResetZoom),
+    );
+
+    group.finish(query, catalog);
+}
+
+fn append_appearance_group(catalog: &mut LauncherCatalog, query: &str) {
+    let mut group = RootGroupBuilder::new("Appearance");
+
+    group.push_subcommand(SubcommandId::SwitchTheme, IconName::Palette, false, &[]);
+
+    group.push(
+        "Open Settings…",
+        CommandItem::new()
+            .label("Open Settings…")
+            .icon(IconName::Settings)
+            .action(Box::new(OpenSettings)),
+        &["preferences", "config", "theme", "options"],
+        LauncherAction::OpenSettings,
+    );
+
+    #[cfg(not(target_family = "wasm"))]
+    group.push(
+        "Open Themes Folder",
+        CommandItem::new()
+            .label("Open Themes Folder")
+            .icon(IconName::FolderOpen),
+        &["custom", "json", "directory", "appearance", "theme"],
+        LauncherAction::OpenThemeDirectory,
+    );
+
+    group.finish(query, catalog);
+}
+
+fn append_edit_format_group(
+    catalog: &mut LauncherCatalog,
+    app: &RichmarkApp,
+    query: &str,
+    context: &App,
+) {
+    let active_is_binary = app.query(ActiveTabIsBinary, context);
+    let active_read_only = app.query(ActiveTabIsReadOnly, context);
+    let edit_disabled = active_is_binary || active_read_only;
+
+    let mut group = RootGroupBuilder::new("Edit & Format");
+    group.push_subcommand(
+        SubcommandId::InsertTable,
+        IconName::Plus,
+        edit_disabled,
+        &["rows", "columns"],
+    );
+    group.push_subcommand(
+        SubcommandId::InsertCodeBlock,
+        IconName::Code,
+        edit_disabled,
+        &["language", "syntax", "pre"],
+    );
+
+    for entry in EDITOR_COMMANDS {
+        let disabled = if entry.requires_writable {
+            edit_disabled
+        } else {
+            active_is_binary
+        };
+        let mut item = CommandItem::new()
+            .label(entry.label)
+            .action((entry.binding)())
+            .disabled(disabled);
+        if let Some(icon) = entry.icon {
+            item = item.icon(icon);
+        }
+        group.push(
+            entry.label,
+            item,
+            entry.keywords,
+            LauncherAction::Editor((entry.command)()),
+        );
+    }
+    group.finish(query, catalog);
+}
+
+fn append_navigation_group(
+    catalog: &mut LauncherCatalog,
+    app: &RichmarkApp,
+    query: &str,
+    context: &App,
+) {
+    let mut group = RootGroupBuilder::new("Navigation");
+
+    if app.tabs().len() > 1 {
+        group.push_subcommand(
+            SubcommandId::SwitchTab,
+            IconName::File,
+            false,
+            &["document"],
+        );
+    }
+
+    if !app.query(ActiveOutlineHeadings, context).is_empty() {
+        group.push_subcommand(
+            SubcommandId::GoToHeading,
+            IconName::Hash,
+            false,
+            &["section"],
+        );
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    if !app.query(RecentFiles, context).is_empty()
+        || !app.query(RecentDirectories, context).is_empty()
+    {
+        group.push_subcommand(
+            SubcommandId::OpenRecent,
+            IconName::FolderOpen,
+            false,
+            &["file", "folder"],
+        );
+    }
+
+    group.finish(query, catalog);
+}

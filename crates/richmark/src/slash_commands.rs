@@ -34,7 +34,7 @@ use gpui_rich::model::{
 };
 use std::rc::Rc;
 
-const COMMON_CODE_LANGUAGES: &[(&str, &str)] = &[
+pub(crate) const COMMON_CODE_LANGUAGES: &[(&str, &str)] = &[
     ("rust", "Rust"),
     ("typescript", "TypeScript"),
     ("javascript", "JavaScript"),

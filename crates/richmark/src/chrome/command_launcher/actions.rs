@@ -1,0 +1,406 @@
+//! Typed command launcher subcommands, actions, and dispatch against [`RichmarkApp`].
+
+use crate::RichmarkApp;
+use crate::app::commands::{AppCommand, SidebarPanel, ThemeSelection};
+use crate::slash_commands::InsertCodeBlock;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::ThemeMode;
+use gpui_kit::{Action, App, WeakEntity, Window};
+use gpui_rich::gpui::view::{
+    ClearFormatting, InsertHorizontalRule, Redo, SelectAll, SetHeading1, SetHeading2, SetHeading3,
+    SetParagraph, ToggleBlockquote, ToggleBulletList, ToggleChecklist, ToggleOrderedList, Undo,
+};
+use gpui_rich::model::block::{ListKind, NumberStyle};
+use gpui_rich::model::command::RichCommand;
+#[cfg(not(target_family = "wasm"))]
+use std::path::PathBuf;
+
+/// Identifiers for nested command launcher sub-pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SubcommandId {
+    SwitchTheme,
+    InsertTable,
+    InsertCodeBlock,
+    SwitchTab,
+    GoToHeading,
+    #[cfg(not(target_family = "wasm"))]
+    OpenRecent,
+}
+
+impl SubcommandId {
+    pub(super) const fn title(self) -> &'static str {
+        match self {
+            Self::SwitchTheme => "Switch Theme",
+            Self::InsertTable => "Insert Table",
+            Self::InsertCodeBlock => "Insert Code Block",
+            Self::SwitchTab => "Switch Tab",
+            Self::GoToHeading => "Go to Heading",
+            #[cfg(not(target_family = "wasm"))]
+            Self::OpenRecent => "Open Recent",
+        }
+    }
+
+    pub(super) const fn placeholder(self) -> &'static str {
+        match self {
+            Self::SwitchTheme => "Choose a theme or mode…",
+            Self::InsertTable => "Rows x Columns (e.g. 3x4) or pick a preset…",
+            Self::InsertCodeBlock => "Filter language or type any tag…",
+            Self::SwitchTab => "Switch to an open tab…",
+            Self::GoToHeading => "Jump to a heading…",
+            #[cfg(not(target_family = "wasm"))]
+            Self::OpenRecent => "Open a recent file or folder…",
+        }
+    }
+
+    /// Search aliases that match this subcommand as a parent prefix in root queries.
+    pub(super) const fn parent_aliases(self) -> &'static [&'static str] {
+        match self {
+            Self::SwitchTheme => &["theme", "themes", "appearance", "mode", "color"],
+            Self::InsertTable => &["table", "grid", "insert"],
+            Self::InsertCodeBlock => &["code", "fence", "snippet", "block", "insert"],
+            Self::SwitchTab => &["tab", "tabs", "switch", "window"],
+            Self::GoToHeading => &["heading", "headings", "outline", "toc", "jump", "goto", "#"],
+            #[cfg(not(target_family = "wasm"))]
+            Self::OpenRecent => &["recent", "open", "history"],
+        }
+    }
+}
+
+/// Static specification for an editor formatting or history command in the root launcher.
+pub(super) struct EditorCommandSpec {
+    pub label: &'static str,
+    pub icon: Option<IconName>,
+    pub binding: fn() -> Box<dyn Action>,
+    pub requires_writable: bool,
+    pub keywords: &'static [&'static str],
+    pub command: fn() -> RichCommand,
+}
+
+pub(super) const EDITOR_COMMANDS: &[EditorCommandSpec] = &[
+    EditorCommandSpec {
+        label: "Undo",
+        icon: Some(IconName::Undo2),
+        binding: || Box::new(Undo),
+        requires_writable: true,
+        keywords: &["history", "revert"],
+        command: || RichCommand::Undo,
+    },
+    EditorCommandSpec {
+        label: "Redo",
+        icon: Some(IconName::Redo2),
+        binding: || Box::new(Redo),
+        requires_writable: true,
+        keywords: &["history"],
+        command: || RichCommand::Redo,
+    },
+    EditorCommandSpec {
+        label: "Select All",
+        icon: None,
+        binding: || Box::new(SelectAll),
+        requires_writable: false,
+        keywords: &["selection", "document"],
+        command: || RichCommand::SelectAll,
+    },
+    EditorCommandSpec {
+        label: "Clear Formatting",
+        icon: None,
+        binding: || Box::new(ClearFormatting),
+        requires_writable: true,
+        keywords: &["reset", "plain", "style", "format"],
+        command: || RichCommand::ClearFormatting,
+    },
+    EditorCommandSpec {
+        label: "Heading 1",
+        icon: None,
+        binding: || Box::new(SetHeading1),
+        requires_writable: true,
+        keywords: &["h1", "title", "format"],
+        command: || RichCommand::SetHeading(Some(1)),
+    },
+    EditorCommandSpec {
+        label: "Heading 2",
+        icon: None,
+        binding: || Box::new(SetHeading2),
+        requires_writable: true,
+        keywords: &["h2", "subtitle", "format"],
+        command: || RichCommand::SetHeading(Some(2)),
+    },
+    EditorCommandSpec {
+        label: "Heading 3",
+        icon: None,
+        binding: || Box::new(SetHeading3),
+        requires_writable: true,
+        keywords: &["h3", "format"],
+        command: || RichCommand::SetHeading(Some(3)),
+    },
+    EditorCommandSpec {
+        label: "Paragraph",
+        icon: None,
+        binding: || Box::new(SetParagraph),
+        requires_writable: true,
+        keywords: &["normal", "body", "text", "format"],
+        command: || RichCommand::SetHeading(None),
+    },
+    EditorCommandSpec {
+        label: "Bullet List",
+        icon: None,
+        binding: || Box::new(ToggleBulletList),
+        requires_writable: true,
+        keywords: &["unordered", "ul", "list", "format"],
+        command: || RichCommand::ToggleList(ListKind::Bullet),
+    },
+    EditorCommandSpec {
+        label: "Ordered List",
+        icon: None,
+        binding: || Box::new(ToggleOrderedList),
+        requires_writable: true,
+        keywords: &["numbered", "ol", "list", "format"],
+        command: || RichCommand::ToggleList(ListKind::Ordered(NumberStyle::Decimal)),
+    },
+    EditorCommandSpec {
+        label: "Checklist",
+        icon: None,
+        binding: || Box::new(ToggleChecklist),
+        requires_writable: true,
+        keywords: &["todo", "task", "checkbox", "list", "format"],
+        command: || RichCommand::ToggleList(ListKind::Checklist),
+    },
+    EditorCommandSpec {
+        label: "Blockquote",
+        icon: None,
+        binding: || Box::new(ToggleBlockquote),
+        requires_writable: true,
+        keywords: &["quote", "callout", "format"],
+        command: || RichCommand::ToggleBlockquote,
+    },
+    EditorCommandSpec {
+        label: "Horizontal Rule",
+        icon: Some(IconName::Minus),
+        binding: || Box::new(InsertHorizontalRule),
+        requires_writable: true,
+        keywords: &["divider", "separator", "hr", "insert"],
+        command: || RichCommand::InsertHorizontalRule,
+    },
+];
+
+/// Typed action triggered when a command launcher item is confirmed.
+#[derive(Clone, Debug)]
+pub(super) enum LauncherAction {
+    OpenSubcommand(SubcommandId),
+    NewTab,
+    OpenFile,
+    #[cfg(not(target_family = "wasm"))]
+    OpenDirectory,
+    SaveDocument,
+    #[cfg(not(target_family = "wasm"))]
+    SaveDocumentAs,
+    SetReadOnly(bool),
+    ReloadFromDisk(u64),
+    CloseTab(u64),
+    #[cfg(not(target_family = "wasm"))]
+    CloseDirectory,
+    SetSourceRevealed(bool),
+    SetSidebarOpen(bool),
+    ShowSidebarPanel(SidebarPanel),
+    SetFooterVisible(bool),
+    CycleStatusMetric,
+    SetCollapsibleHeadings(bool),
+    SetSoftBreaksVisible(bool),
+    SetHardBreakMarkersVisible(bool),
+    OpenSettings,
+    SetThemeSelection(ThemeSelection),
+    ApplyTheme {
+        mode: ThemeMode,
+        name: String,
+        switch_selection: bool,
+    },
+    #[cfg(not(target_family = "wasm"))]
+    OpenThemeDirectory,
+    Editor(RichCommand),
+    InsertTable {
+        rows: usize,
+        columns: usize,
+    },
+    InsertCodeBlock(Option<String>),
+    SelectTab(usize),
+    JumpToOffset(usize),
+    #[cfg(not(target_family = "wasm"))]
+    OpenRecentFile(PathBuf),
+    #[cfg(not(target_family = "wasm"))]
+    OpenRecentDirectory(PathBuf),
+}
+
+/// Dispatches a confirmed leaf launcher action against `app`.
+pub(super) fn execute_action(
+    action: LauncherAction,
+    app: &WeakEntity<RichmarkApp>,
+    window: &mut Window,
+    context: &mut App,
+) {
+    let Some(entity) = app.upgrade() else {
+        return;
+    };
+
+    entity.update(context, |app, app_context| match action {
+        LauncherAction::OpenSubcommand(_) => {}
+        LauncherAction::NewTab => {
+            app.dispatch_command_in_window(AppCommand::NewTab, window, app_context);
+        }
+        LauncherAction::OpenFile => {
+            app.prompt_open_document(window, app_context);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        LauncherAction::OpenDirectory => {
+            app.prompt_open_directory(window, app_context);
+        }
+        LauncherAction::SaveDocument => {
+            app.dispatch_command(AppCommand::SaveDocument, app_context);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        LauncherAction::SaveDocumentAs => {
+            app.dispatch_command(AppCommand::SaveDocumentAs, app_context);
+        }
+        LauncherAction::SetReadOnly(read_only) => {
+            app.dispatch_command_in_window(AppCommand::SetReadOnly(read_only), window, app_context);
+        }
+        LauncherAction::ReloadFromDisk(tab_id) => {
+            app.dispatch_command_in_window(AppCommand::ReloadFromDisk(tab_id), window, app_context);
+        }
+        LauncherAction::CloseTab(tab_id) => {
+            app.dispatch_command_in_window(AppCommand::CloseTab(tab_id), window, app_context);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        LauncherAction::CloseDirectory => {
+            app.dispatch_command_in_window(AppCommand::CloseDirectory, window, app_context);
+        }
+        LauncherAction::SetSourceRevealed(revealed) => {
+            app.dispatch_command_in_window(
+                AppCommand::SetSourceRevealed(revealed),
+                window,
+                app_context,
+            );
+        }
+        LauncherAction::SetSidebarOpen(open) => {
+            app.dispatch_command_in_window(AppCommand::SetSidebarOpen(open), window, app_context);
+        }
+        LauncherAction::ShowSidebarPanel(panel) => {
+            app.dispatch_command_in_window(AppCommand::SetSidebarPanel(panel), window, app_context);
+            if !app.sidebar_open() {
+                app.dispatch_command_in_window(
+                    AppCommand::SetSidebarOpen(true),
+                    window,
+                    app_context,
+                );
+            }
+        }
+        LauncherAction::SetFooterVisible(visible) => {
+            app.dispatch_command_in_window(
+                AppCommand::SetFooterVisible(visible),
+                window,
+                app_context,
+            );
+        }
+        LauncherAction::CycleStatusMetric => {
+            app.dispatch_command_in_window(AppCommand::CycleStatusMetric, window, app_context);
+        }
+        LauncherAction::SetCollapsibleHeadings(enabled) => {
+            app.dispatch_command_in_window(
+                AppCommand::SetCollapsibleHeadings(enabled),
+                window,
+                app_context,
+            );
+        }
+        LauncherAction::SetSoftBreaksVisible(visible) => {
+            app.dispatch_command_in_window(
+                AppCommand::SetSoftBreaksVisible(visible),
+                window,
+                app_context,
+            );
+        }
+        LauncherAction::SetHardBreakMarkersVisible(visible) => {
+            app.dispatch_command_in_window(
+                AppCommand::SetHardBreakMarkersVisible(visible),
+                window,
+                app_context,
+            );
+        }
+        LauncherAction::OpenSettings => {
+            app.open_settings(window, app_context);
+        }
+        LauncherAction::SetThemeSelection(selection) => {
+            app.dispatch_command_in_window(
+                AppCommand::SetThemeSelection(selection),
+                window,
+                app_context,
+            );
+        }
+        LauncherAction::ApplyTheme {
+            mode,
+            name,
+            switch_selection,
+        } => {
+            app.dispatch_command_in_window(
+                AppCommand::AssignTheme { mode, name },
+                window,
+                app_context,
+            );
+            if switch_selection {
+                let selection = match mode {
+                    ThemeMode::Light => ThemeSelection::Light,
+                    ThemeMode::Dark => ThemeSelection::Dark,
+                };
+                app.dispatch_command_in_window(
+                    AppCommand::SetThemeSelection(selection),
+                    window,
+                    app_context,
+                );
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        LauncherAction::OpenThemeDirectory => {
+            app.dispatch_command_in_window(AppCommand::OpenThemeDirectory, window, app_context);
+        }
+        LauncherAction::Editor(command) => {
+            app.dispatch_command_in_window(AppCommand::Editor(command), window, app_context);
+        }
+        LauncherAction::InsertTable { rows, columns } => {
+            app.dispatch_command_in_window(
+                AppCommand::Editor(RichCommand::InsertTable {
+                    rows,
+                    columns,
+                    with_header: true,
+                }),
+                window,
+                app_context,
+            );
+        }
+        LauncherAction::InsertCodeBlock(language) => {
+            app.dispatch_command_in_window(
+                AppCommand::Editor(RichCommand::extension(InsertCodeBlock::new(language))),
+                window,
+                app_context,
+            );
+        }
+        LauncherAction::SelectTab(index) => {
+            app.dispatch_command_in_window(AppCommand::SelectTab(index), window, app_context);
+        }
+        LauncherAction::JumpToOffset(offset) => {
+            app.dispatch_command_in_window(AppCommand::JumpToOffset(offset), window, app_context);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        LauncherAction::OpenRecentFile(path) => {
+            app.dispatch_command_in_window(
+                AppCommand::OpenFilePath {
+                    path,
+                    preview: false,
+                },
+                window,
+                app_context,
+            );
+        }
+        #[cfg(not(target_family = "wasm"))]
+        LauncherAction::OpenRecentDirectory(path) => {
+            app.dispatch_command_in_window(AppCommand::OpenDirectory(path), window, app_context);
+        }
+    });
+}
