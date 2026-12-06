@@ -62,7 +62,7 @@ pub fn open_command_launcher(app: WeakEntity<RichmarkApp>, window: &mut Window, 
             .clamp(LIST_MIN_HEIGHT, LIST_MAX_HEIGHT);
 
         let placeholder = match page {
-            LauncherPage::Root => "Type a command, theme, heading, or \"table 3x4\"…",
+            LauncherPage::Root => "Search commands…",
             LauncherPage::Subcommand(subcommand) => subcommand.placeholder(),
         };
 

@@ -42,13 +42,13 @@ impl SubcommandId {
 
     pub(super) const fn placeholder(self) -> &'static str {
         match self {
-            Self::SwitchTheme => "Choose a theme or mode…",
-            Self::InsertTable => "Rows x Columns (e.g. 3x4) or pick a preset…",
-            Self::InsertCodeBlock => "Filter language or type any tag…",
-            Self::SwitchTab => "Switch to an open tab…",
-            Self::GoToHeading => "Jump to a heading…",
+            Self::SwitchTheme => "Search themes…",
+            Self::InsertTable => "Rows x Columns (e.g. 3x4)…",
+            Self::InsertCodeBlock => "Language…",
+            Self::SwitchTab => "Search tabs…",
+            Self::GoToHeading => "Search headings…",
             #[cfg(not(target_family = "wasm"))]
-            Self::OpenRecent => "Open a recent file or folder…",
+            Self::OpenRecent => "Search recent…",
         }
     }
 
