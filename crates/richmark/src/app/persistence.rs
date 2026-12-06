@@ -11,6 +11,7 @@ mod session;
 mod web;
 
 use super::commands::{SidebarPanel, ThemeSelection};
+use super::presentation::PresentationSettings;
 use crate::document_tab::StatusMetric;
 use gpui_kit::{Bounds, Point, Size, WindowBounds, px};
 use serde::{Deserialize, Serialize};
@@ -29,7 +30,7 @@ const MIN_WINDOW_WIDTH: f32 = 320.0;
 const MIN_WINDOW_HEIGHT: f32 = 240.0;
 
 /// User-editable application preferences stored in `settings.json` (or `localStorage` on web).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
     /// Schema version for forward compatibility.
@@ -50,6 +51,8 @@ pub struct AppSettings {
     pub collapsible_headings: bool,
     /// Active document metric shown in the footer status bar.
     pub status_metric: StatusMetric,
+    /// Document layout, margins, typography, and font preferences.
+    pub presentation: PresentationSettings,
 }
 
 impl Default for AppSettings {
@@ -64,6 +67,7 @@ impl Default for AppSettings {
             hard_break_markers_visible: false,
             collapsible_headings: true,
             status_metric: StatusMetric::default(),
+            presentation: PresentationSettings::default(),
         }
     }
 }
@@ -432,6 +436,7 @@ mod tests {
             hard_break_markers_visible: true,
             collapsible_headings: false,
             status_metric: StatusMetric::WordsAndCharacters,
+            presentation: PresentationSettings::default(),
         };
         let encoded = serde_json::to_string(&custom).expect("serialize settings");
         let decoded: AppSettings = serde_json::from_str(&encoded).expect("deserialize settings");

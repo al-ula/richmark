@@ -2,6 +2,7 @@
 
 use super::keymap::{KeymapSnapshot, init_keymap};
 use super::persistence::KeymapConfig;
+use super::presentation::{DocumentLayoutMode, PageSizePreset, PresentationSettings};
 use crate::RichmarkApp;
 use crate::document_tab::{DocumentStats, OutlineHeading, StatusMetric};
 use gpui_kit::component::ThemeMode;
@@ -9,6 +10,7 @@ use gpui_kit::{App, SharedString};
 use gpui_rich::gpui::view::{ExtensionRequest, ViewQuery};
 use gpui_rich::model::command::RichCommand;
 use gpui_rich::model::extensions::syntax::SyntaxHighlightStatusQuery;
+use gpui_rich::model::style::{Edges, TextAlign};
 use std::path::PathBuf;
 
 /// GPUI key context active across the Richmark application shell.
@@ -166,6 +168,28 @@ pub enum AppCommand {
     AssignTheme { mode: ThemeMode, name: String },
     /// Follow system appearance, or always use the light or dark slot.
     SetThemeSelection(ThemeSelection),
+    /// Set the Rich-mode horizontal/pagination layout mode.
+    SetLayoutMode(DocumentLayoutMode),
+    /// Set the paper size preset used in continuous and paged paper modes.
+    SetPageSize(PageSizePreset),
+    /// Set document margins in typographic points for Rich mode.
+    SetMargins(Edges),
+    /// Set paragraph line-height multiplier for Rich mode.
+    SetLineSpacing(f32),
+    /// Set spacing after paragraphs in typographic points for Rich mode.
+    SetParagraphSpacing(f32),
+    /// Set default paragraph alignment for Rich mode.
+    SetParagraphAlign(TextAlign),
+    /// Set paragraph font size in typographic points for Rich mode.
+    SetParagraphFontSize(f32),
+    /// Set a single heading level's font size (`level` in `1..=6`) in typographic points.
+    SetHeadingFontSize { level: u8, size_pt: f32 },
+    /// Set the Rich-mode editor font family (`None` restores the system default).
+    SetEditorFontFamily(Option<String>),
+    /// Set the application chrome UI font family (`None` restores the theme default).
+    SetUiFontFamily(Option<String>),
+    /// Set the application chrome UI font size in logical pixels (`None` restores the theme default).
+    SetUiFontSize(Option<f32>),
     /// Reset all user-editable settings back to their default values.
     ResetSettings,
     /// Override keystroke bindings for `action_id` (empty list unbinds the action).
@@ -499,6 +523,17 @@ impl AppQuery for ActiveStatusNotice {
         } else {
             None
         }
+    }
+}
+
+/// Active document layout, margin, typography, and font presentation settings.
+pub struct ActivePresentationSettings;
+
+impl AppQuery for ActivePresentationSettings {
+    type Output = PresentationSettings;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.presentation().clone()
     }
 }
 

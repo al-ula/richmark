@@ -296,6 +296,7 @@ impl RichmarkApp {
         let mut tab = DocumentTab::new(id, title, path, source, self.soft_breaks_visible, context);
         tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
         tab.set_collapsible_headings(self.collapsible_headings, context);
+        tab.apply_presentation(&self.presentation, context);
         tab.set_read_only(read_only, context);
         tab.set_preview(preview);
         self.attach_tab_persistence(&mut tab, context);

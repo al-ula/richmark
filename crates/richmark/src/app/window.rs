@@ -19,7 +19,10 @@ use gpui_kit::{
 use gpui_rich::gpui::view::RichEditor;
 
 impl Render for RichmarkApp {
-    fn render(&mut self, _window: &mut Window, context: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, context: &mut Context<Self>) -> impl IntoElement {
+        let font_family = context.theme().font_family.clone();
+        let font_size = context.theme().font_size;
+        window.set_rem_size(font_size);
         let title_bar = render_title_bar(self, context);
         let tab_bar = render_tab_bar(self, context);
         let sidebar = render_sidebar(self, context);
@@ -86,8 +89,9 @@ impl Render for RichmarkApp {
             .size_full()
             .bg(background)
             .text_color(foreground)
+            .font_family(font_family)
+            .text_size(font_size)
             .child(title_bar)
-            .when_some(tab_bar, |container, bar| container.child(bar))
             .child(
                 div()
                     .flex_1()
@@ -102,7 +106,17 @@ impl Render for RichmarkApp {
                             .min_w_0()
                             .min_h_0()
                             .size_full()
-                            .children(active_pane),
+                            .flex()
+                            .flex_col()
+                            .when_some(tab_bar, |column, bar| column.child(bar))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .w_full()
+                                    .children(active_pane),
+                            ),
                     ),
             )
             .when_some(external_change_ribbon, |container, ribbon| {

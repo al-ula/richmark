@@ -59,11 +59,11 @@ pub(crate) fn compute_formatting_snapshot(
             .collect()
     };
 
-    let text_align = uniform_or_mixed(
-        selected_block_ids
-            .iter()
-            .filter_map(|id| document.find_block(*id).map(|block| block.style.align)),
-    );
+    let text_align = uniform_or_mixed(selected_block_ids.iter().filter_map(|id| {
+        document
+            .find_block(*id)
+            .map(|block| block.style.resolved_align(&document.stylesheet))
+    }));
     let heading_level = uniform_or_mixed(selected_block_ids.iter().filter_map(|id| {
         document
             .find_block(*id)

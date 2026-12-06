@@ -43,6 +43,7 @@ fn build_source_document(source: &str, single_line: bool, mono_font_family: &str
             space_before_pt: 0.0,
             space_after_pt: 0.0,
             line_height: LineHeight::Multiplier(1.4),
+            align: None,
         },
     );
     if single_line {

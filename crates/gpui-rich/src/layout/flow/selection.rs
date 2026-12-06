@@ -14,7 +14,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
         let top_id = pos.top_level_block_id()?;
         let top_index = doc.top_level_index(top_id)?;
         let top_block = doc.blocks.get(top_index)?;
-        let layout = self.cache.get_latest(top_id)?;
+        let layout = self.effective_block_layout(top_id, self.cache.get_latest(top_id)?);
         let (block_x, _) =
             resolve_block_horizontal_span(viewport_width, &doc.config, top_block.width_mode, zoom);
         let block_y = self.block_y(top_index);
@@ -302,7 +302,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
         let leaf_id = pos.leaf_block_id()?;
         let top_index = doc.top_level_index(top_id)?;
         let top_block = doc.blocks.get(top_index)?;
-        let layout = self.cache.get_latest(top_id)?;
+        let layout = self.effective_block_layout(top_id, self.cache.get_latest(top_id)?);
         let (block_x, _) =
             resolve_block_horizontal_span(viewport_width, &doc.config, top_block.width_mode, zoom);
         let block_y = self.block_y(top_index);
@@ -329,7 +329,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
     ) -> Option<(usize, Affinity)> {
         let top_id = pos.top_level_block_id()?;
         let leaf_id = pos.leaf_block_id()?;
-        let layout = self.cache.get_latest(top_id)?;
+        let layout = self.effective_block_layout(top_id, self.cache.get_latest(top_id)?);
         let mut leaf_paragraphs = Vec::new();
         collect_leaf_paragraphs(&layout, 0.0, 0.0, &mut leaf_paragraphs);
         let target = leaf_paragraphs

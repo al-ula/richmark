@@ -280,7 +280,7 @@ fn encode_markdown_table(
                     let align = cell
                         .blocks
                         .first()
-                        .map(|block| block.style().align)
+                        .and_then(|block| block.style().align)
                         .unwrap_or(TextAlign::Left);
                     let joined: Vec<String> = cell
                         .blocks

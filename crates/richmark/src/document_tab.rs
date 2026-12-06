@@ -303,13 +303,42 @@ impl DocumentTab {
         }
     }
 
-    pub(crate) fn set_source_revealed<V: 'static>(&self, revealed: bool, context: &mut Context<V>) {
+    pub(crate) fn apply_presentation<V: 'static>(
+        &self,
+        presentation: &crate::app::presentation::PresentationSettings,
+        context: &mut Context<V>,
+    ) {
+        let Some(state) = self.editor_state() else {
+            return;
+        };
+        state.document_view.update(context, |view, view_context| {
+            let revealed = view.source_syntax_revealed().unwrap_or(false);
+            crate::app::presentation::apply_editor_presentation(
+                view,
+                presentation,
+                revealed,
+                view_context,
+            );
+        });
+    }
+
+    pub(crate) fn set_source_revealed<V: 'static>(
+        &self,
+        revealed: bool,
+        presentation: &crate::app::presentation::PresentationSettings,
+        context: &mut Context<V>,
+    ) {
         let Some(state) = self.editor_state() else {
             return;
         };
         state.document_view.update(context, |view, view_context| {
             view.reveal_source(revealed, view_context);
-            crate::app::syntax_theme::apply_source_mode_presentation(view, revealed, view_context);
+            crate::app::presentation::apply_editor_presentation(
+                view,
+                presentation,
+                revealed,
+                view_context,
+            );
         });
     }
 

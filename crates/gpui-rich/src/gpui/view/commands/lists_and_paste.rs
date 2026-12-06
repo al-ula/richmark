@@ -66,13 +66,15 @@ impl RichDocumentView {
             let (next_kind, next_style) = if all_already_target {
                 (
                     BlockKind::paragraph(content),
-                    BlockStyle::default().with_align(align),
+                    BlockStyle {
+                        align,
+                        ..BlockStyle::default()
+                    },
                 )
             } else {
                 let indent = 24.0 * (f32::from(existing_indent) + 1.0);
-                let mut style = BlockStyle::default()
-                    .with_indent(indent, 0.0)
-                    .with_align(align);
+                let mut style = BlockStyle::default().with_indent(indent, 0.0);
+                style.align = align;
                 style.space_after_pt = Some(4.0);
                 let checked = match target_kind {
                     ListKind::Checklist => Some(existing_checked.unwrap_or(false)),

@@ -38,6 +38,7 @@ pub(crate) fn apply_source_mode_presentation(
             space_before_pt: 0.0,
             space_after_pt: 0.0,
             line_height: LineHeight::Multiplier(1.5),
+            align: None,
         });
         let mut metrics = BlockChromeMetrics::default();
         metrics.decoration_gutter_pt = SOURCE_GUTTER_WIDTH_PT;

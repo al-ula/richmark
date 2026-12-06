@@ -184,16 +184,63 @@ impl PaperSheetGeometry {
     }
 }
 
-/// Resolved horizontal metrics separating viewport-filling reflow from infinite-length paper layout.
+/// Canvas-space geometry of discrete print pages in [`HorizontalLayout::Paged`] mode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PagedSheetGeometry {
+    pub x: f32,
+    pub top_y: f32,
+    pub width: f32,
+    pub page_height: f32,
+    pub margin_left: f32,
+    pub margin_right: f32,
+    pub margin_top: f32,
+    pub margin_bottom: f32,
+    pub page_gap: f32,
+    pub desk_margin: f32,
+}
+
+impl PagedSheetGeometry {
+    /// Vertical distance from the top of one page sheet to the top of the next.
+    pub fn page_stride(&self) -> f32 {
+        self.page_height + self.page_gap
+    }
+
+    /// Printable vertical content height inside a single page sheet.
+    pub fn content_height(&self) -> f32 {
+        (self.page_height - self.margin_top - self.margin_bottom).max(40.0)
+    }
+
+    /// Canvas Y coordinate of the top edge of `page_index` (0-based).
+    pub fn page_top_y(&self, page_index: usize) -> f32 {
+        self.top_y + (page_index as f32) * self.page_stride()
+    }
+
+    /// Resolves the number of discrete pages needed to cover `total_height`.
+    pub fn page_count_for_height(&self, total_height: f32) -> usize {
+        let stride = self.page_stride();
+        if stride <= 0.0 {
+            return 1;
+        }
+        let body = (total_height - self.top_y - self.desk_margin).max(0.0);
+        if body <= self.page_height + 0.5 {
+            1
+        } else {
+            ((body + self.page_gap) / stride).ceil().max(1.0) as usize
+        }
+    }
+}
+
+/// Resolved horizontal metrics separating viewport-filling reflow from continuous and paged paper layouts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HorizontalMetrics {
     pub canvas_width: f32,
     pub paper_sheet: Option<PaperSheetGeometry>,
+    pub paged_sheet: Option<PagedSheetGeometry>,
     pub column_x: f32,
     pub column_width: f32,
 }
 
-/// Computes horizontal canvas geometry for `Fill` or `Paper` mode.
+/// Computes horizontal canvas geometry for `Fill`, `Paper`, or `Paged` mode.
 pub fn resolve_horizontal_metrics(
     viewport_width: f32,
     config: &DocumentLayoutConfig,
@@ -214,6 +261,7 @@ pub fn resolve_horizontal_metrics(
             HorizontalMetrics {
                 canvas_width: viewport_width.max(column_width + margin_left + margin_right),
                 paper_sheet: None,
+                paged_sheet: None,
                 column_x: margin_left,
                 column_width,
             }
@@ -255,6 +303,52 @@ pub fn resolve_horizontal_metrics(
                     desk_margin,
                     min_height,
                 }),
+                paged_sheet: None,
+                column_x: sheet_x + margin_left,
+                column_width,
+            }
+        }
+        HorizontalLayout::Paged(spec) => {
+            let desk_margin = pt_to_px(spec.desk_margin_pt.max(0.0), zoom);
+            let paper_width = pt_to_px(spec.width_pt, zoom).max(200.0);
+            let page_height = pt_to_px(spec.height_pt, zoom).max(200.0);
+            let page_gap = pt_to_px(spec.page_gap_pt.max(0.0), zoom);
+            let mut margin_left = pt_to_px(spec.margins_pt.left.max(0.0), zoom);
+            let mut margin_right = pt_to_px(spec.margins_pt.right.max(0.0), zoom);
+            let mut margin_top = pt_to_px(spec.margins_pt.top.max(0.0), zoom);
+            let mut margin_bottom = pt_to_px(spec.margins_pt.bottom.max(0.0), zoom);
+            let max_horizontal = (paper_width - 120.0).max(0.0);
+            let total_horizontal = margin_left + margin_right;
+            if total_horizontal > max_horizontal && total_horizontal > 0.0 {
+                let scale = max_horizontal / total_horizontal;
+                margin_left *= scale;
+                margin_right *= scale;
+            }
+            let max_vertical = (page_height - 80.0).max(0.0);
+            let total_vertical = margin_top + margin_bottom;
+            if total_vertical > max_vertical && total_vertical > 0.0 {
+                let scale = max_vertical / total_vertical;
+                margin_top *= scale;
+                margin_bottom *= scale;
+            }
+            let canvas_width = viewport_width.max(paper_width + 2.0 * desk_margin);
+            let sheet_x = ((canvas_width - paper_width) * 0.5).max(desk_margin);
+            let column_width = (paper_width - margin_left - margin_right).max(120.0);
+            HorizontalMetrics {
+                canvas_width,
+                paper_sheet: None,
+                paged_sheet: Some(PagedSheetGeometry {
+                    x: sheet_x,
+                    top_y: desk_margin,
+                    width: paper_width,
+                    page_height,
+                    margin_left,
+                    margin_right,
+                    margin_top,
+                    margin_bottom,
+                    page_gap,
+                    desk_margin,
+                }),
                 column_x: sheet_x + margin_left,
                 column_width,
             }
@@ -270,23 +364,31 @@ pub fn resolve_block_horizontal_span(
     zoom: f32,
 ) -> (f32, f32) {
     let metrics = resolve_horizontal_metrics(viewport_width, config, zoom);
-    match metrics.paper_sheet {
-        Some(sheet) => match width_mode {
+    let sheet_bounds = metrics
+        .paper_sheet
+        .map(|s| (s.x, s.width, s.margin_left, s.margin_right))
+        .or_else(|| {
+            metrics
+                .paged_sheet
+                .map(|s| (s.x, s.width, s.margin_left, s.margin_right))
+        });
+    match sheet_bounds {
+        Some((sheet_x, sheet_width, margin_left, margin_right)) => match width_mode {
             BlockWidth::Column => (metrics.column_x, metrics.column_width),
             BlockWidth::Wide => {
-                let left_inset = sheet.margin_left * 0.5;
-                let right_inset = sheet.margin_right * 0.5;
+                let left_inset = margin_left * 0.5;
+                let right_inset = margin_right * 0.5;
                 (
-                    sheet.x + left_inset,
-                    (sheet.width - left_inset - right_inset).max(120.0),
+                    sheet_x + left_inset,
+                    (sheet_width - left_inset - right_inset).max(120.0),
                 )
             }
             BlockWidth::Full => {
-                let left_inset = sheet.margin_left * 0.25;
-                let right_inset = sheet.margin_right * 0.25;
+                let left_inset = margin_left * 0.25;
+                let right_inset = margin_right * 0.25;
                 (
-                    sheet.x + left_inset,
-                    (sheet.width - left_inset - right_inset).max(120.0),
+                    sheet_x + left_inset,
+                    (sheet_width - left_inset - right_inset).max(120.0),
                 )
             }
         },
@@ -353,6 +455,10 @@ pub struct FlowLayout<B: GlyphBackend> {
     top_padding_px: f32,
     bottom_padding_px: f32,
     min_total_height_px: f32,
+    paged_sheet: Option<PagedSheetGeometry>,
+    paged_total_height_px: f32,
+    block_flags: Vec<pagination::PaginationBlockFlags>,
+    paginated_layouts: HashMap<BlockId, (i32, Arc<BlockLayout<B>>)>,
     last_column_width: f32,
     last_zoom: f32,
     last_horizontal_layout: HorizontalLayout,
@@ -376,6 +482,10 @@ impl<B: GlyphBackend> Default for FlowLayout<B> {
             top_padding_px: 0.0,
             bottom_padding_px: 0.0,
             min_total_height_px: 0.0,
+            paged_sheet: None,
+            paged_total_height_px: 0.0,
+            block_flags: Vec::new(),
+            paginated_layouts: HashMap::new(),
             last_column_width: 0.0,
             last_zoom: 1.0,
             last_horizontal_layout: HorizontalLayout::default(),
@@ -392,6 +502,7 @@ pub use hit_targets::{
     HitTarget, HitTargetKind, HoverTarget, TableBoundaryKind, VisibleLeafParagraph,
     collect_visible_leaf_paragraphs, collect_visible_leaf_paragraphs_in_y_range,
 };
+mod pagination;
 mod selection;
 mod viewport;
 impl<B: GlyphBackend> FlowLayout<B> {
@@ -491,6 +602,9 @@ impl<B: GlyphBackend> FlowLayout<B> {
     }
 
     pub fn total_height(&self) -> f32 {
+        if self.paged_sheet.is_some() {
+            return self.paged_total_height_px;
+        }
         (self.top_padding_px + self.height_index.total_height() + self.bottom_padding_px)
             .max(self.min_total_height_px)
     }

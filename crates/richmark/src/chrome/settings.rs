@@ -1,6 +1,8 @@
 //! Zed-style two-column modal settings dialog with live per-item search and inline reset controls.
 
 mod catalog;
+mod controls;
+mod widgets;
 
 use self::catalog::{
     SETTING_ITEMS, SettingsCategory, SettingsSection, SettingsSnapshot, count_category_matches,
@@ -33,8 +35,37 @@ struct SettingsDialogState {
     active_section: Option<SettingsSection>,
     appearance_expanded: bool,
     editor_expanded: bool,
+    available_fonts: Vec<SharedString>,
     search_input: Entity<InputState>,
     _search_subscription: Subscription,
+}
+
+fn collect_available_fonts(window: &Window) -> Vec<SharedString> {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let mut names = window.text_system().all_font_names();
+        names.sort_by_cached_key(|name| name.to_lowercase());
+        names.dedup();
+        names.into_iter().map(SharedString::from).collect()
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = window;
+        [
+            "Inter",
+            "IBM Plex Sans",
+            "Noto Sans",
+            "Georgia",
+            "Noto Serif",
+            "JetBrains Mono",
+            "sans-serif",
+            "serif",
+            "monospace",
+        ]
+        .into_iter()
+        .map(SharedString::from)
+        .collect()
+    }
 }
 
 impl SettingsDialogState {
@@ -65,6 +96,7 @@ pub fn open_settings_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, c
     let search_focus = search_input.read(context).focus_handle(context);
     window.focus(&search_focus, context);
 
+    let available_fonts = collect_available_fonts(window);
     let state = context.new(|state_context| {
         let search_subscription =
             state_context.subscribe_in(&search_input, window, |_, _, event, window, _| {
@@ -77,6 +109,7 @@ pub fn open_settings_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, c
             active_section: Some(SettingsSection::Theme),
             appearance_expanded: true,
             editor_expanded: false,
+            available_fonts,
             search_input: search_input.clone(),
             _search_subscription: search_subscription,
         }
@@ -93,6 +126,7 @@ pub fn open_settings_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, c
         let active_section = dialog_state.active_section;
         let appearance_expanded = dialog_state.appearance_expanded;
         let editor_expanded = dialog_state.editor_expanded;
+        let available_fonts = dialog_state.available_fonts.clone();
         let search_input = dialog_state.search_input.clone();
         let query = search_input.read(context).value().to_string();
         let searching = !query.trim().is_empty();
@@ -154,6 +188,7 @@ pub fn open_settings_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, c
         let content_pane = render_content_pane(
             &app,
             &snapshot,
+            &available_fonts,
             active_category,
             active_section,
             &query,
@@ -426,6 +461,7 @@ fn render_sidebar(
 fn render_content_pane(
     app: &WeakEntity<RichmarkApp>,
     snapshot: &SettingsSnapshot,
+    available_fonts: &[SharedString],
     active_category: SettingsCategory,
     active_section: Option<SettingsSection>,
     query: &str,
@@ -501,7 +537,13 @@ fn render_content_pane(
                 if index > 0 {
                     list_box = list_box.child(Separator::horizontal());
                 }
-                list_box = list_box.child(render_setting_item_row(item, snapshot, app, context));
+                list_box = list_box.child(render_setting_item_row(
+                    item,
+                    snapshot,
+                    available_fonts,
+                    app,
+                    context,
+                ));
             }
 
             let section_block = div()

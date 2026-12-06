@@ -2,12 +2,13 @@
 
 use crate::RichmarkApp;
 use crate::app::commands::{
-    ActiveTabIsBinary, ActiveTabIsReadOnly, AppCommand, CloseTab, CollapsibleHeadings,
-    FooterVisible, NewTab, OpenCommandLauncher, OpenFile, OpenKeymap, OpenSettings, Save,
-    SidebarOpen, SourceRevealed, ToggleSidebar, ToggleSourceMode,
+    ActivePresentationSettings, ActiveTabIsBinary, ActiveTabIsReadOnly, AppCommand, CloseTab,
+    CollapsibleHeadings, FooterVisible, NewTab, OpenCommandLauncher, OpenFile, OpenKeymap,
+    OpenSettings, Save, SidebarOpen, SourceRevealed, ToggleSidebar, ToggleSourceMode,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::app::commands::{OpenDirectoryPath, RecentDirectories, RecentFiles, SaveAs};
+use crate::app::presentation::{DocumentLayoutMode, PageSizePreset};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -21,12 +22,15 @@ use gpui_rich::gpui::view::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 #[cfg(not(target_family = "wasm"))]
 use std::path::{Path, PathBuf};
 
-/// Renders the top-right application hamburger menu button and its dropdown tree.
+/// Renders the top-left application hamburger menu button and its dropdown tree.
 pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> AnyElement {
     let sidebar_open = app.query(SidebarOpen, context);
     let source_revealed = app.query(SourceRevealed, context);
     let collapsible_headings = app.query(CollapsibleHeadings, context);
     let footer_visible = app.query(FooterVisible, context);
+    let presentation = app.query(ActivePresentationSettings, context);
+    let layout_mode = presentation.layout_mode;
+    let page_size = presentation.page_size;
     let active_is_binary = app.query(ActiveTabIsBinary, context);
     let active_read_only = app.query(ActiveTabIsReadOnly, context);
     let active_tab_id = app.active_tab_id();
@@ -47,7 +51,7 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
         .small()
         .icon(IconName::Menu)
         .tooltip("Menu")
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, context| {
+        .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, context| {
             let file_app = app_entity.clone();
             let file_focus = app_focus.clone();
             let view_app = app_entity.clone();
@@ -169,15 +173,47 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
                 menu.item(PopupMenuItem::new("Edit").disabled(true))
             };
 
-            menu.submenu("View", window, context, move |menu, _, _| {
+            menu.submenu("View", window, context, move |menu, window, context| {
                 let source_mode_item = match source_revealed {
                     Some(revealed) => PopupMenuItem::new("Source Mode")
                         .action(Box::new(ToggleSourceMode))
                         .checked(revealed),
                     None => PopupMenuItem::new("Source Mode").disabled(true),
                 };
+                let layout_app = view_app.clone();
                 menu.action_context(view_focus.clone())
                     .item(source_mode_item)
+                    .submenu("Layout", window, context, move |menu, _, _| {
+                        let is_fill = layout_mode == DocumentLayoutMode::Fill;
+                        let menu = [
+                            DocumentLayoutMode::Fill,
+                            DocumentLayoutMode::PaperContinuous,
+                            DocumentLayoutMode::PaperPaged,
+                        ]
+                        .into_iter()
+                        .fold(menu, |menu, mode| {
+                            menu.item(
+                                command_item(mode.label(), &layout_app, move || {
+                                    AppCommand::SetLayoutMode(mode)
+                                })
+                                .checked(layout_mode == mode),
+                            )
+                        })
+                        .separator();
+                        PageSizePreset::ALL.into_iter().fold(menu, |menu, preset| {
+                            let item = if is_fill {
+                                PopupMenuItem::new(preset.label())
+                                    .checked(page_size == preset)
+                                    .disabled(true)
+                            } else {
+                                command_item(preset.label(), &layout_app, move || {
+                                    AppCommand::SetPageSize(preset)
+                                })
+                                .checked(page_size == preset)
+                            };
+                            menu.item(item)
+                        })
+                    })
                     .item(
                         command_item("Collapsible Headings", &view_app, move || {
                             AppCommand::SetCollapsibleHeadings(!collapsible_headings)

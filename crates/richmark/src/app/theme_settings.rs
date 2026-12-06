@@ -154,6 +154,8 @@ struct ThemePreferences {
     system_mode: ThemeMode,
     light: SharedString,
     dark: SharedString,
+    ui_font_family: Option<SharedString>,
+    ui_font_size_px: Option<f32>,
 }
 
 impl Global for ThemePreferences {}
@@ -182,6 +184,8 @@ pub fn register_bundled_themes(context: &mut App) {
         system_mode: ThemeMode::Light,
         light: registry.default_light_theme().name.clone(),
         dark: registry.default_dark_theme().name.clone(),
+        ui_font_family: None,
+        ui_font_size_px: None,
     };
     for json in [
         include_str!("../../themes/adventure.json"),
@@ -258,6 +262,7 @@ pub(crate) fn load_persisted_themes_and_settings(
             .map(|(canonical, _)| canonical.clone())
     });
 
+    let presentation = settings.presentation.clone().normalized();
     let preferences = context.global_mut::<ThemePreferences>();
     preferences.selection = settings.theme_selection;
     if let Some(light_name) = light_name {
@@ -266,6 +271,23 @@ pub(crate) fn load_persisted_themes_and_settings(
     if let Some(dark_name) = dark_name {
         preferences.dark = dark_name;
     }
+    preferences.ui_font_family = presentation.ui_font_family.map(SharedString::from);
+    preferences.ui_font_size_px = presentation.ui_font_size_px;
+    refresh_theme(context);
+}
+
+pub(crate) fn set_ui_font_overrides(
+    family: Option<String>,
+    size_px: Option<f32>,
+    context: &mut App,
+) {
+    let next_family = family.map(SharedString::from);
+    let preferences = context.global_mut::<ThemePreferences>();
+    if preferences.ui_font_family == next_family && preferences.ui_font_size_px == size_px {
+        return;
+    }
+    preferences.ui_font_family = next_family;
+    preferences.ui_font_size_px = size_px;
     refresh_theme(context);
 }
 
@@ -462,6 +484,13 @@ fn apply_theme(config: &Rc<ThemeConfig>, context: &mut App) {
         ThemeMode::Light => registry.default_light_theme(),
         ThemeMode::Dark => registry.default_dark_theme(),
     });
+    let (ui_font_family, ui_font_size_px) = {
+        let preferences = context.global::<ThemePreferences>();
+        (
+            preferences.ui_font_family.clone(),
+            preferences.ui_font_size_px,
+        )
+    };
     Theme::update(context, |theme| {
         // Kit applies optional fields on top of the current theme. Start with the
         // destination defaults so a sparse file doesn't inherit the previous theme.
@@ -478,6 +507,12 @@ fn apply_theme(config: &Rc<ThemeConfig>, context: &mut App) {
         theme.apply_config(&default);
         if !Rc::ptr_eq(config, &default) {
             theme.apply_config(config);
+        }
+        if let Some(family) = ui_font_family {
+            theme.font_family = family;
+        }
+        if let Some(size_px) = ui_font_size_px {
+            theme.font_size = gpui_kit::px(size_px);
         }
     });
 }

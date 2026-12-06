@@ -39,6 +39,7 @@ fn build_source_document(source: &str, mono_font_family: &str) -> Document {
             space_before_pt: 0.0,
             space_after_pt: 0.0,
             line_height: LineHeight::Multiplier(1.45),
+            align: None,
         },
     );
     for line in source.split('\n') {
@@ -66,6 +67,7 @@ fn build_label_document(text: &str) -> Document {
             space_before_pt: 0.0,
             space_after_pt: 0.0,
             line_height: LineHeight::Multiplier(1.25),
+            align: None,
         },
     );
     let single_line = text.replace("\r\n", "\n").replace('\n', " ");

@@ -303,10 +303,11 @@ pub(crate) fn layout_paragraph_for_block<S: TextShaper>(
             reorder_visual_line_fragments(&mut fragments, &content.text, &bidi);
         }
 
-        let effective_align = if bidi.base_rtl && block_style.align == TextAlign::Left {
+        let resolved_align = block_style.resolved_align(sheet);
+        let effective_align = if bidi.base_rtl && resolved_align == TextAlign::Left {
             TextAlign::Right
         } else {
-            block_style.align
+            resolved_align
         };
 
         let x_offset = match effective_align {

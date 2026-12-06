@@ -383,10 +383,10 @@ impl RichDocumentView {
         let mut steps = Vec::new();
         for block_id in block_ids {
             if let Some(block) = self.document.find_block(block_id)
-                && block.style.align != align
+                && block.style.align != Some(align)
             {
                 let mut next_style = block.style.clone();
-                next_style.align = align;
+                next_style.align = Some(align);
                 steps.push(Step::SetBlockStyle {
                     block_id,
                     style: next_style,
@@ -480,20 +480,27 @@ impl RichDocumentView {
             }
 
             let (next_kind, next_style) = match clamped_level {
-                Some(level) => (
-                    BlockKind::heading(
-                        level,
-                        block
-                            .kind
-                            .heading_data()
-                            .is_some_and(|heading| heading.collapsed),
-                        content,
-                    ),
-                    BlockStyle::named(StyleId::heading(level)).with_align(align),
-                ),
+                Some(level) => {
+                    let mut style = BlockStyle::named(StyleId::heading(level));
+                    style.align = align;
+                    (
+                        BlockKind::heading(
+                            level,
+                            block
+                                .kind
+                                .heading_data()
+                                .is_some_and(|heading| heading.collapsed),
+                            content,
+                        ),
+                        style,
+                    )
+                }
                 None => (
                     BlockKind::paragraph(content),
-                    BlockStyle::default().with_align(align),
+                    BlockStyle {
+                        align,
+                        ..BlockStyle::default()
+                    },
                 ),
             };
             steps.push(Step::SetBlockKind {

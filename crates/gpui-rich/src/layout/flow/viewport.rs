@@ -55,6 +55,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
     /// Synchronizes structural metadata and height estimates with `doc`.
     pub fn sync_document(&mut self, doc: &Document, viewport_width: f32, zoom: f32) {
         let horizontal = resolve_horizontal_metrics(viewport_width, &doc.config, zoom);
+        self.paged_sheet = horizontal.paged_sheet;
         if let Some(sheet) = horizontal.paper_sheet {
             self.top_padding_px = sheet.top_y + sheet.margin_top;
             self.bottom_padding_px = sheet.margin_bottom + sheet.desk_margin;
@@ -64,6 +65,10 @@ impl<B: GlyphBackend> FlowLayout<B> {
                 }
                 ResolvedPaperMinHeight::Content | ResolvedPaperMinHeight::Viewport => 0.0,
             };
+        } else if let Some(paged) = horizontal.paged_sheet {
+            self.top_padding_px = paged.top_y + paged.margin_top;
+            self.bottom_padding_px = paged.margin_bottom + paged.desk_margin;
+            self.min_total_height_px = paged.top_y + paged.page_height + paged.desk_margin;
         } else {
             self.top_padding_px = pt_to_px(doc.config.fill_margins_pt.top.max(0.0), zoom);
             self.bottom_padding_px = pt_to_px(doc.config.fill_margins_pt.bottom.max(0.0), zoom);
@@ -100,6 +105,11 @@ impl<B: GlyphBackend> FlowLayout<B> {
         self.cache.sync_ordered_markers(doc);
         self.list_markers = compute_list_markers(doc);
         self.block_ids = doc.blocks.iter().map(|b| b.id).collect();
+        self.block_flags = doc
+            .blocks
+            .iter()
+            .map(pagination::PaginationBlockFlags::from_block)
+            .collect();
         self.id_to_index.clear();
         for (i, id) in self.block_ids.iter().copied().enumerate() {
             self.id_to_index.insert(id, i);
@@ -210,6 +220,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
         let mut measured_indices = Vec::new();
         let effective_sheet = self.effective_stylesheet(&doc.stylesheet);
 
+        let mut any_changed_for_pagination = false;
         while idx < doc.blocks.len() {
             let y_rel = self.height_index.prefix_sum(idx);
             if y_rel > end_y && !measured_indices.is_empty() {
@@ -242,21 +253,33 @@ impl<B: GlyphBackend> FlowLayout<B> {
                         space_after: layout.space_after_px,
                         measured: true,
                     };
-                    self.update_slot_and_prev_neighbor(idx);
+                    if self.paged_sheet.is_some() {
+                        any_changed_for_pagination = true;
+                    } else {
+                        self.update_slot_and_prev_neighbor(idx);
+                    }
                 }
                 measured_indices.push((idx, x, layout));
             }
             idx += 1;
         }
 
+        if any_changed_for_pagination {
+            self.rebuild_height_index();
+        }
+
         measured_indices
             .into_iter()
-            .map(|(block_index, x, layout)| VisibleBlock {
-                block_index,
-                id: doc.blocks[block_index].id,
-                x,
-                y: self.block_y(block_index),
-                layout,
+            .map(|(block_index, x, layout)| {
+                let id = doc.blocks[block_index].id;
+                let effective_layout = self.effective_block_layout(id, layout);
+                VisibleBlock {
+                    block_index,
+                    id,
+                    x,
+                    y: self.block_y(block_index),
+                    layout: effective_layout,
+                }
             })
             .collect()
     }
@@ -326,6 +349,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
             measured: true,
         };
         self.update_slot_and_prev_neighbor(idx);
+        let layout = self.effective_block_layout(block.id, layout);
         let (paragraph, origin) =
             find_leaf_paragraph(&layout, leaf_id, Point::new(block_x, self.block_y(idx)))?;
         Some(
@@ -360,6 +384,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
             zoom,
             shaper,
         );
+        let layout = self.effective_block_layout(block.id, layout);
         let local = Point::new(canvas_point.x - bx, canvas_point.y - by);
 
         // Check interactive block chrome hit targets (heading chevron, checklist box, code copy button).

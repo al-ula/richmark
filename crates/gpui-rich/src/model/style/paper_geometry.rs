@@ -68,7 +68,64 @@ impl PaperSpec {
     }
 }
 
-/// Separates fluid viewport-filling layout from fixed-width infinite-length paper layout.
+/// Physical geometry of a discrete print page in [`HorizontalLayout::Paged`] mode (in typographic points).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PageSpec {
+    pub width_pt: f32,
+    pub height_pt: f32,
+    pub margins_pt: Edges,
+    pub page_gap_pt: f32,
+    pub desk_margin_pt: f32,
+}
+
+impl PageSpec {
+    /// US Letter (8.5 × 11 in = 612 × 792 pt) with standard 1 in margins.
+    pub const LETTER: Self = Self {
+        width_pt: 612.0,
+        height_pt: 792.0,
+        margins_pt: Edges::MARGINS_NORMAL,
+        page_gap_pt: 20.0,
+        desk_margin_pt: 24.0,
+    };
+
+    /// ISO A4 (210 × 297 mm ≈ 595.28 × 841.89 pt) with standard 1 in margins.
+    pub const A4: Self = Self {
+        width_pt: 595.28,
+        height_pt: 841.89,
+        margins_pt: Edges::MARGINS_NORMAL,
+        page_gap_pt: 20.0,
+        desk_margin_pt: 24.0,
+    };
+
+    /// US Legal (8.5 × 14 in = 612 × 1008 pt) with standard 1 in margins.
+    pub const LEGAL: Self = Self {
+        width_pt: 612.0,
+        height_pt: 1008.0,
+        margins_pt: Edges::MARGINS_NORMAL,
+        page_gap_pt: 20.0,
+        desk_margin_pt: 24.0,
+    };
+
+    /// Returns a copy of this page specification with updated page `margins_pt`.
+    pub const fn with_margins(mut self, margins_pt: Edges) -> Self {
+        self.margins_pt = margins_pt;
+        self
+    }
+
+    /// Returns a copy of this page specification with updated vertical gap between pages.
+    pub const fn with_page_gap(mut self, page_gap_pt: f32) -> Self {
+        self.page_gap_pt = page_gap_pt;
+        self
+    }
+
+    /// Returns a copy of this page specification with updated desk spacing in typographic points.
+    pub const fn with_desk_margin(mut self, desk_margin_pt: f32) -> Self {
+        self.desk_margin_pt = desk_margin_pt;
+        self
+    }
+}
+
+/// Separates fluid viewport-filling layout from continuous paper and discrete paged print layouts.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum HorizontalLayout {
     /// Edge-to-edge fluid canvas that reflows dynamically to the viewport width.
@@ -76,6 +133,8 @@ pub enum HorizontalLayout {
     /// Continuous infinite-length paper sheet with fixed typographic width.
     /// Centers inside wider viewports and scrolls horizontally when narrower or zoomed in.
     Paper(PaperSpec),
+    /// Discrete print pages with fixed width and height separated by vertical page gaps.
+    Paged(PageSpec),
 }
 
 impl Default for HorizontalLayout {
@@ -121,6 +180,7 @@ impl DocumentLayoutConfig {
         match self.horizontal_layout {
             HorizontalLayout::Fill => self.fill_margins_pt,
             HorizontalLayout::Paper(spec) => spec.margins_pt,
+            HorizontalLayout::Paged(spec) => spec.margins_pt,
         }
     }
 
@@ -130,6 +190,7 @@ impl DocumentLayoutConfig {
         match &mut self.horizontal_layout {
             HorizontalLayout::Fill => self.fill_margins_pt = clamped,
             HorizontalLayout::Paper(spec) => spec.margins_pt = clamped,
+            HorizontalLayout::Paged(spec) => spec.margins_pt = clamped,
         }
     }
 }

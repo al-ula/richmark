@@ -163,7 +163,7 @@ pub(super) fn extract_partial_node(
 }
 
 fn clipboard_text_block(block: &BlockNode, content: InlineContent) -> ClipboardBlock {
-    let align = block.style.align;
+    let align = block.style.align.unwrap_or_default();
     if block.kind.is_paragraph() {
         ClipboardBlock::Paragraph { content, align }
     } else if let Some(heading) = block.kind.heading_data() {

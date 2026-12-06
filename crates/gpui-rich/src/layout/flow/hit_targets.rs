@@ -430,6 +430,11 @@ fn hit_test_target_recursive<B: GlyphBackend>(
 
 impl<B: GlyphBackend> FlowLayout<B> {
     pub(super) fn rebuild_height_index(&mut self) {
+        if let Some(sheet) = self.paged_sheet {
+            self.rebuild_paged_height_index(sheet);
+            return;
+        }
+        self.paginated_layouts.clear();
         self.height_index = HeightIndex::new(self.metrics.len());
         for i in 0..self.metrics.len() {
             let slot = self.compute_slot_height(i);
@@ -438,6 +443,10 @@ impl<B: GlyphBackend> FlowLayout<B> {
     }
 
     pub(super) fn update_slot_and_prev_neighbor(&mut self, idx: usize) {
+        if let Some(sheet) = self.paged_sheet {
+            self.rebuild_paged_height_index(sheet);
+            return;
+        }
         let slot = self.compute_slot_height(idx);
         self.height_index.set_slot(idx, slot);
         if let Some(prev) = self.prev_visible(idx) {

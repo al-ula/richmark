@@ -11,6 +11,7 @@ pub mod keymap;
 #[cfg(not(target_family = "wasm"))]
 mod launch;
 pub mod persistence;
+pub mod presentation;
 pub mod rpc;
 pub(crate) mod syntax_theme;
 pub(crate) mod theme_settings;
@@ -62,6 +63,7 @@ pub struct RichmarkApp {
     hard_break_markers_visible: bool,
     collapsible_headings: bool,
     status_metric: StatusMetric,
+    presentation: presentation::PresentationSettings,
     pub(super) persistence_enabled: bool,
     pub(super) state_save_generation: u64,
     pending_close: Option<close::PendingCloseSequence>,
@@ -209,6 +211,7 @@ impl RichmarkApp {
             hard_break_markers_visible: false,
             collapsible_headings: true,
             status_metric: StatusMetric::default(),
+            presentation: presentation::PresentationSettings::default(),
             persistence_enabled: false,
             state_save_generation: 0,
             pending_close: None,
@@ -267,6 +270,17 @@ impl RichmarkApp {
                 | AppCommand::SetCollapsibleHeadings(_)
                 | AppCommand::SetStatusMetric(_)
                 | AppCommand::CycleStatusMetric
+                | AppCommand::SetLayoutMode(_)
+                | AppCommand::SetPageSize(_)
+                | AppCommand::SetMargins(_)
+                | AppCommand::SetLineSpacing(_)
+                | AppCommand::SetParagraphSpacing(_)
+                | AppCommand::SetParagraphAlign(_)
+                | AppCommand::SetParagraphFontSize(_)
+                | AppCommand::SetHeadingFontSize { .. }
+                | AppCommand::SetEditorFontFamily(_)
+                | AppCommand::SetUiFontFamily(_)
+                | AppCommand::SetUiFontSize(_)
                 | AppCommand::ResetSettings
         );
         let persist_keymap = matches!(
@@ -404,6 +418,18 @@ impl RichmarkApp {
                     self.status_metric = defaults.status_metric;
                     changed = true;
                 }
+                if self.presentation != defaults.presentation {
+                    self.presentation = defaults.presentation;
+                    theme_settings::set_ui_font_overrides(
+                        self.presentation.ui_font_family.clone(),
+                        self.presentation.ui_font_size_px,
+                        context,
+                    );
+                    for tab in &self.tabs {
+                        tab.apply_presentation(&self.presentation, context);
+                    }
+                    changed = true;
+                }
 
                 if changed {
                     context.notify();
@@ -451,10 +477,10 @@ impl RichmarkApp {
                 None => CommandOutcome::Unsupported,
                 Some(current) if current == revealed => CommandOutcome::NoOp,
                 Some(_) => {
-                    let Some(tab) = self.active_tab() else {
+                    let Some(tab) = self.tabs.get(self.active_tab_index) else {
                         return CommandOutcome::Unsupported;
                     };
-                    tab.set_source_revealed(revealed, context);
+                    tab.set_source_revealed(revealed, &self.presentation, context);
                     context.notify();
                     CommandOutcome::Executed
                 }
@@ -651,6 +677,44 @@ impl RichmarkApp {
                 self.status_metric = self.status_metric.next();
                 context.notify();
                 CommandOutcome::Executed
+            }
+            AppCommand::SetLayoutMode(mode) => {
+                self.update_presentation(context, |p| p.layout_mode = mode)
+            }
+            AppCommand::SetPageSize(page_size) => {
+                self.update_presentation(context, |p| p.page_size = page_size)
+            }
+            AppCommand::SetMargins(margins) => {
+                self.update_presentation(context, |p| p.margins_pt = margins)
+            }
+            AppCommand::SetLineSpacing(spacing) => {
+                self.update_presentation(context, |p| p.line_spacing = spacing)
+            }
+            AppCommand::SetParagraphSpacing(spacing_pt) => {
+                self.update_presentation(context, |p| p.paragraph_spacing_pt = spacing_pt)
+            }
+            AppCommand::SetParagraphAlign(align) => {
+                self.update_presentation(context, |p| p.paragraph_align = align)
+            }
+            AppCommand::SetParagraphFontSize(size_pt) => {
+                self.update_presentation(context, |p| p.paragraph_font_size_pt = size_pt)
+            }
+            AppCommand::SetHeadingFontSize { level, size_pt } => {
+                if !(1..=6).contains(&level) {
+                    return CommandOutcome::RejectedByPolicy;
+                }
+                self.update_presentation(context, |p| {
+                    p.heading_sizes_pt[usize::from(level - 1)] = size_pt;
+                })
+            }
+            AppCommand::SetEditorFontFamily(family) => {
+                self.update_presentation(context, |p| p.editor_font_family = family)
+            }
+            AppCommand::SetUiFontFamily(family) => {
+                self.update_presentation(context, |p| p.ui_font_family = family)
+            }
+            AppCommand::SetUiFontSize(size_px) => {
+                self.update_presentation(context, |p| p.ui_font_size_px = size_px)
             }
             AppCommand::JumpToOffset(offset) => {
                 let Some(view) = self.active_tab().and_then(DocumentTab::document_view) else {
@@ -883,6 +947,38 @@ impl RichmarkApp {
         self.status_metric
     }
 
+    pub(crate) fn presentation(&self) -> &presentation::PresentationSettings {
+        &self.presentation
+    }
+
+    fn update_presentation(
+        &mut self,
+        context: &mut Context<Self>,
+        mutate: impl FnOnce(&mut presentation::PresentationSettings),
+    ) -> CommandOutcome {
+        let mut next = self.presentation.clone();
+        mutate(&mut next);
+        let next = next.normalized();
+        if next == self.presentation {
+            return CommandOutcome::NoOp;
+        }
+        let ui_font_changed = next.ui_font_family != self.presentation.ui_font_family
+            || next.ui_font_size_px != self.presentation.ui_font_size_px;
+        self.presentation = next;
+        if ui_font_changed {
+            theme_settings::set_ui_font_overrides(
+                self.presentation.ui_font_family.clone(),
+                self.presentation.ui_font_size_px,
+                context,
+            );
+        }
+        for tab in &self.tabs {
+            tab.apply_presentation(&self.presentation, context);
+        }
+        context.notify();
+        CommandOutcome::Executed
+    }
+
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn recent_files(&self) -> &[PathBuf] {
         &self.recent_files
@@ -954,6 +1050,7 @@ impl RichmarkApp {
         );
         tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
         tab.set_collapsible_headings(self.collapsible_headings, context);
+        tab.apply_presentation(&self.presentation, context);
         self.attach_tab_persistence(&mut tab, context);
         tab
     }

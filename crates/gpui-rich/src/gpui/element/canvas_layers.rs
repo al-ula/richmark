@@ -71,8 +71,46 @@ impl RichDocumentElement {
         let theme = &prepaint.theme;
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            // Layer 0: Fluid canvas backdrop or desk + infinite-length continuous paper sheet.
-            if let Some(sheet) = prepaint.horizontal.paper_sheet {
+            // Layer 0: Fluid canvas backdrop, continuous paper sheet, or discrete print pages.
+            if let Some(paged) = prepaint.horizontal.paged_sheet {
+                if theme.canvas.desk_background.a > 0.0 {
+                    window.paint_quad(fill(bounds, theme.canvas.desk_background));
+                }
+                let page_count = paged.page_count_for_height(prepaint.total_height);
+                let stride = paged.page_stride().max(1.0);
+                let first_visible = ((prepaint.scroll_y - paged.top_y) / stride)
+                    .floor()
+                    .max(0.0) as usize;
+                let last_visible = (((prepaint.scroll_y + viewport_height - paged.top_y) / stride)
+                    .floor()
+                    .max(0.0) as usize)
+                    .min(page_count.saturating_sub(1));
+                let sheet_radius = Corners::all(px(theme.paper.radius.max(0.0)));
+                let border_width = theme.paper.border_width.max(0.0);
+                let border_color = if border_width > 0.0 {
+                    theme.paper.border
+                } else {
+                    gpui_kit::transparent_black()
+                };
+                for page_index in first_visible..=last_visible {
+                    let sheet_origin = canvas_to_window(paged.x, paged.page_top_y(page_index));
+                    let sheet_bounds =
+                        Bounds::new(sheet_origin, size(px(paged.width), px(paged.page_height)));
+                    if !theme.paper.shadow.is_empty() {
+                        window.paint_drop_shadows(sheet_bounds, sheet_radius, &theme.paper.shadow);
+                    }
+                    if theme.canvas.surface_background.a > 0.0 || border_width > 0.0 {
+                        window.paint_quad(quad(
+                            sheet_bounds,
+                            sheet_radius,
+                            theme.canvas.surface_background,
+                            Edges::all(px(border_width)),
+                            border_color,
+                            BorderStyle::Solid,
+                        ));
+                    }
+                }
+            } else if let Some(sheet) = prepaint.horizontal.paper_sheet {
                 if theme.canvas.desk_background.a > 0.0 {
                     window.paint_quad(fill(bounds, theme.canvas.desk_background));
                 }

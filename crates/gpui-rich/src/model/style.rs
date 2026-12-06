@@ -97,6 +97,16 @@ pub struct NamedStyle {
     pub space_before_pt: f32,
     pub space_after_pt: f32,
     pub line_height: LineHeight,
+    #[serde(default)]
+    pub align: Option<TextAlign>,
+}
+
+impl NamedStyle {
+    /// Returns a copy of this named style with an explicit default paragraph alignment.
+    pub fn with_align(mut self, align: TextAlign) -> Self {
+        self.align = Some(align);
+        self
+    }
 }
 
 /// Collection of [`NamedStyle`] definitions keyed by [`StyleId`].
@@ -121,6 +131,7 @@ impl Default for StyleSheet {
                 space_before_pt: 0.0,
                 space_after_pt: 8.0,
                 line_height: LineHeight::Multiplier(1.38),
+                align: None,
             },
         );
         insert(
@@ -134,6 +145,7 @@ impl Default for StyleSheet {
                 space_before_pt: 0.0,
                 space_after_pt: 4.0,
                 line_height: LineHeight::Multiplier(1.2),
+                align: None,
             },
         );
         insert(
@@ -147,6 +159,7 @@ impl Default for StyleSheet {
                 space_before_pt: 0.0,
                 space_after_pt: 14.0,
                 line_height: LineHeight::Multiplier(1.3),
+                align: None,
             },
         );
         for (level, size, before, after) in [
@@ -168,6 +181,7 @@ impl Default for StyleSheet {
                     space_before_pt: before,
                     space_after_pt: after,
                     line_height: LineHeight::Multiplier(1.25),
+                    align: None,
                 },
             );
         }
@@ -182,6 +196,7 @@ impl Default for StyleSheet {
                 space_before_pt: 8.0,
                 space_after_pt: 10.0,
                 line_height: LineHeight::Multiplier(1.45),
+                align: None,
             },
         );
 
@@ -223,7 +238,8 @@ impl StyleSheet {
 #[non_exhaustive]
 pub struct BlockStyle {
     pub named_style: Option<StyleId>,
-    pub align: TextAlign,
+    #[serde(default)]
+    pub align: Option<TextAlign>,
     pub direction: TextDirection,
     pub indent_start_pt: f32,
     pub indent_end_pt: f32,
@@ -238,7 +254,7 @@ impl Default for BlockStyle {
     fn default() -> Self {
         Self {
             named_style: Some(StyleId::NORMAL),
-            align: TextAlign::Left,
+            align: None,
             direction: TextDirection::Auto,
             indent_start_pt: 0.0,
             indent_end_pt: 0.0,
@@ -260,7 +276,7 @@ impl BlockStyle {
     }
 
     pub fn with_align(mut self, align: TextAlign) -> Self {
-        self.align = align;
+        self.align = Some(align);
         self
     }
 
@@ -289,6 +305,15 @@ impl BlockStyle {
     pub fn with_tab_stops(mut self, tab_stops: Vec<TabStop>) -> Self {
         self.tab_stops = tab_stops;
         self
+    }
+
+    pub fn resolved_align(&self, sheet: &StyleSheet) -> TextAlign {
+        self.align.unwrap_or_else(|| {
+            self.named_style
+                .and_then(|id| sheet.get(id))
+                .and_then(|s| s.align)
+                .unwrap_or(TextAlign::Left)
+        })
     }
 
     pub fn resolved_line_height(&self, sheet: &StyleSheet) -> LineHeight {
@@ -333,5 +358,5 @@ impl BlockStyle {
 
 mod paper_geometry;
 pub use paper_geometry::{
-    BlockWidth, DocumentLayoutConfig, Edges, HorizontalLayout, PaperMinHeight, PaperSpec,
+    BlockWidth, DocumentLayoutConfig, Edges, HorizontalLayout, PageSpec, PaperMinHeight, PaperSpec,
 };

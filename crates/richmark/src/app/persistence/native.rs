@@ -469,6 +469,7 @@ mod tests {
             hard_break_markers_visible: false,
             collapsible_headings: false,
             status_metric: StatusMetric::Characters,
+            presentation: Default::default(),
         };
         save_settings_to(&dirs, &settings);
         assert_eq!(load_settings_from(&dirs), settings);

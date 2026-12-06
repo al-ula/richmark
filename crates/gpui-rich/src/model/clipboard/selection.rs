@@ -211,7 +211,7 @@ impl Document {
                         inline.len()
                     };
                     let sliced = inline.slice(slice_start..slice_end);
-                    let align = block.style.align;
+                    let align = block.style.align.unwrap_or_default();
                     let clipboard_block = if block.kind.is_paragraph() {
                         ClipboardBlock::Paragraph {
                             content: sliced,
@@ -285,7 +285,7 @@ impl Document {
 }
 
 pub(super) fn block_node_to_clipboard_block(block: &BlockNode) -> ClipboardBlock {
-    let align = block.style.align;
+    let align = block.style.align.unwrap_or_default();
     match &block.kind {
         BlockKind::Text {
             kind,

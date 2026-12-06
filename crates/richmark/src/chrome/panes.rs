@@ -272,7 +272,7 @@ pub fn render_footer_bar(
     )
 }
 
-/// Renders the auto-hiding document tab strip when more than one tab is open.
+/// Renders the auto-hiding document tab strip and new-tab button when more than one tab is open.
 pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> Option<AnyElement> {
     if app.tabs().len() <= 1 {
         return None;
@@ -357,21 +357,36 @@ pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
             .bg(theme.background)
             .px_2()
             .py_1()
+            .flex()
+            .items_center()
+            .gap_1()
             .child(
-                TabBar::new("document-tabs")
-                    .segmented()
+                div().min_w_0().child(
+                    TabBar::new("document-tabs")
+                        .segmented()
+                        .small()
+                        .max_width(px(200.0))
+                        .track_scroll(app.tab_scroll_handle())
+                        .selected_index(active_index)
+                        .on_click(context.listener(|this, index: &usize, window, context| {
+                            this.dispatch_command_in_window(
+                                AppCommand::SelectTab(*index),
+                                window,
+                                context,
+                            );
+                        }))
+                        .children(tabs),
+                ),
+            )
+            .child(
+                Button::new("new-tab")
+                    .ghost()
                     .small()
-                    .max_width(px(200.0))
-                    .track_scroll(app.tab_scroll_handle())
-                    .selected_index(active_index)
-                    .on_click(context.listener(|this, index: &usize, window, context| {
-                        this.dispatch_command_in_window(
-                            AppCommand::SelectTab(*index),
-                            window,
-                            context,
-                        );
-                    }))
-                    .children(tabs),
+                    .icon(IconName::Plus)
+                    .tooltip("New tab")
+                    .on_click(context.listener(|this, _event, window, context| {
+                        this.dispatch_command_in_window(AppCommand::NewTab, window, context);
+                    })),
             )
             .into_any_element(),
     )

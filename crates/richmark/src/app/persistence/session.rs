@@ -80,10 +80,17 @@ impl RichmarkApp {
         self.hard_break_markers_visible = settings.hard_break_markers_visible;
         self.collapsible_headings = settings.collapsible_headings;
         self.status_metric = settings.status_metric;
+        self.presentation = settings.presentation.normalized();
+        theme_settings::set_ui_font_overrides(
+            self.presentation.ui_font_family.clone(),
+            self.presentation.ui_font_size_px,
+            context,
+        );
         for tab in &mut self.tabs {
             tab.set_soft_breaks_visible(self.soft_breaks_visible, context);
             tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
             tab.set_collapsible_headings(self.collapsible_headings, context);
+            tab.apply_presentation(&self.presentation, context);
         }
     }
 
@@ -211,11 +218,12 @@ impl RichmarkApp {
                                 context,
                             );
                             tab.set_collapsible_headings(self.collapsible_headings, context);
+                            tab.apply_presentation(&self.presentation, context);
                             if entry.is_preview {
                                 tab.set_preview(true);
                             }
                             if entry.source_revealed {
-                                tab.set_source_revealed(true, context);
+                                tab.set_source_revealed(true, &self.presentation, context);
                             }
                             if file_read_only {
                                 tab.set_read_only(true, context);
@@ -253,8 +261,9 @@ impl RichmarkApp {
                     tab.set_recovery_id(Some(snapshot.id));
                     tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
                     tab.set_collapsible_headings(self.collapsible_headings, context);
+                    tab.apply_presentation(&self.presentation, context);
                     if entry.source_revealed {
-                        tab.set_source_revealed(true, context);
+                        tab.set_source_revealed(true, &self.presentation, context);
                     }
                     Some(tab)
                 }
@@ -276,8 +285,9 @@ impl RichmarkApp {
             tab.set_recovery_id(Some(snapshot.id));
             tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
             tab.set_collapsible_headings(self.collapsible_headings, context);
+            tab.apply_presentation(&self.presentation, context);
             if entry.source_revealed {
-                tab.set_source_revealed(true, context);
+                tab.set_source_revealed(true, &self.presentation, context);
             }
             Some(tab)
         }
@@ -318,8 +328,9 @@ impl RichmarkApp {
                 );
                 tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
                 tab.set_collapsible_headings(self.collapsible_headings, context);
+                tab.apply_presentation(&self.presentation, context);
                 if entry.source_revealed {
-                    tab.set_source_revealed(true, context);
+                    tab.set_source_revealed(true, &self.presentation, context);
                 }
                 if entry.read_only {
                     tab.set_read_only(true, context);
@@ -396,6 +407,7 @@ impl RichmarkApp {
             hard_break_markers_visible: self.hard_break_markers_visible,
             collapsible_headings: self.collapsible_headings,
             status_metric: self.status_metric,
+            presentation: self.presentation.clone(),
         };
         save_settings(&settings);
     }

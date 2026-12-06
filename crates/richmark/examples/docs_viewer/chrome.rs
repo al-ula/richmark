@@ -233,7 +233,7 @@ pub fn render_header_bar(
     let is_fill = matches!(horizontal_layout, HorizontalLayout::Fill);
     let active_paper = match horizontal_layout {
         HorizontalLayout::Paper(spec) => Some(spec),
-        HorizontalLayout::Fill => None,
+        HorizontalLayout::Fill | HorizontalLayout::Paged(_) => None,
     };
 
     let margins_button_label = format!(
@@ -319,6 +319,7 @@ pub fn render_header_bar(
                                                 gpui_rich::model::style::LineHeight::Multiplier(
                                                     1.5,
                                                 ),
+                                            align: None,
                                         },
                                     ),
                                 )
