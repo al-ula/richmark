@@ -43,7 +43,7 @@ On Linux, `gpui-kit` transitively uses `yeslogic-fontconfig-sys`, which queries 
 
 ## UI Design Guidelines
 
-* **Keep UI copy minimal**: Use concise labels, icons, tooltips, and direct visual cues. Omit explanatory prose, helper paragraphs, and redundant descriptions unless necessary for understanding or action.
+* **Keep UI copy minimal**: Use concise labels, icons, and direct visual cues. Omit tooltips, subtitles, explanatory prose, helper paragraphs, and redundant descriptions wherever the control or state is already obvious.
 * **Use a simple, functional style**: Keep interfaces clean, understated, and focused on the user's task. Avoid decorative chrome, visual clutter, unnecessary borders, and superfluous animations.
 * **Follow core design principles**:
   * **Visual hierarchy**: Differentiate primary actions, secondary controls, and supporting metadata through scale, weight, contrast, and spacing.

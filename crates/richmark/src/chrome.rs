@@ -112,11 +112,6 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
                                     .bg(theme.secondary)
                                     .text_color(theme.secondary_foreground)
                             })
-                            .tooltip(if sidebar_open {
-                                "Hide sidebar"
-                            } else {
-                                "Show sidebar"
-                            })
                             .on_click(context.listener(move |this, _event, _window, context| {
                                 this.dispatch_command(
                                     AppCommand::SetSidebarOpen(!sidebar_open),
@@ -158,7 +153,7 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
                                     .xsmall()
                                     .icon(IconName::Lock)
                                     .label("Read-only")
-                                    .tooltip("Click to unlock for editing")
+                                    .tooltip("Unlock")
                                     .on_click(context.listener(|this, _, _, context| {
                                         this.dispatch_command(
                                             AppCommand::SetReadOnly(false),

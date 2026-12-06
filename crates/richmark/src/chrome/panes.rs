@@ -106,7 +106,6 @@ pub fn render_external_change_ribbon(
                     .xsmall()
                     .icon(IconName::RefreshCw)
                     .label("Reload")
-                    .tooltip("Discard edits and reload")
                     .on_click(context.listener(move |this, _event, window, context| {
                         this.dispatch_command_in_window(
                             AppCommand::ReloadFromDisk(tab_id),
@@ -120,7 +119,6 @@ pub fn render_external_change_ribbon(
                     .ghost()
                     .xsmall()
                     .label("Keep")
-                    .tooltip("Keep local edits")
                     .on_click(context.listener(move |this, _event, _window, context| {
                         this.dispatch_command(AppCommand::DismissExternalChange(tab_id), context);
                     })),
@@ -164,7 +162,6 @@ pub fn render_footer_bar(
                     .xsmall()
                     .icon(IconName::Code)
                     .label(if source_revealed { "Source" } else { "Rich" })
-                    .tooltip("Toggle source mode")
                     .when(source_revealed, |button| {
                         button
                             .bg(theme.secondary)
@@ -207,7 +204,7 @@ pub fn render_footer_bar(
                         .xsmall()
                         .icon(IconName::Lock)
                         .label("Read-only")
-                        .tooltip("Click to unlock for editing")
+                        .tooltip("Unlock")
                         .on_click(context.listener(|this, _event, _window, context| {
                             this.dispatch_command(AppCommand::SetReadOnly(false), context);
                         })),
@@ -226,7 +223,6 @@ pub fn render_footer_bar(
                             .ghost()
                             .xsmall()
                             .icon(IconName::Minus)
-                            .tooltip("Zoom out")
                             .disabled(zoom <= ZOOM_MIN + ZOOM_EPSILON)
                             .on_click(context.listener(|this, _event, _window, context| {
                                 this.dispatch_command(
@@ -241,11 +237,7 @@ pub fn render_footer_bar(
                             .xsmall()
                             .min_w(px(40.0))
                             .label(zoom_label)
-                            .tooltip(if is_default_zoom {
-                                "Zoom level"
-                            } else {
-                                "Reset zoom"
-                            })
+                            .when(!is_default_zoom, |button| button.tooltip("Reset zoom"))
                             .on_click(context.listener(|this, _event, _window, context| {
                                 this.dispatch_command(
                                     AppCommand::Editor(RichCommand::ResetZoom),
@@ -258,7 +250,6 @@ pub fn render_footer_bar(
                             .ghost()
                             .xsmall()
                             .icon(IconName::Plus)
-                            .tooltip("Zoom in")
                             .disabled(zoom >= ZOOM_MAX - ZOOM_EPSILON)
                             .on_click(context.listener(|this, _event, _window, context| {
                                 this.dispatch_command(
@@ -334,7 +325,6 @@ pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
                                 .ghost()
                                 .xsmall()
                                 .icon(IconName::X)
-                                .tooltip("Close tab")
                                 .on_click(context.listener(
                                     move |this, _event, window, context| {
                                         this.dispatch_command_in_window(
@@ -383,7 +373,6 @@ pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
                     .ghost()
                     .small()
                     .icon(IconName::Plus)
-                    .tooltip("New tab")
                     .on_click(context.listener(|this, _event, window, context| {
                         this.dispatch_command_in_window(AppCommand::NewTab, window, context);
                     })),

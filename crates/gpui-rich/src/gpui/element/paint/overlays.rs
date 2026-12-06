@@ -85,11 +85,11 @@ pub(in super::super) fn build_smart_chip_popover_element(
     height_px: f32,
 ) -> AnyElement {
     let chip_colors = theme.blocks.smart_chips.for_kind(popover.kind);
-    let (badge_label, subtitle) = match popover.kind {
-        ChipKind::Person => ("Person", "People mention"),
-        ChipKind::Date => ("Date", "Calendar date chip"),
-        ChipKind::Document => ("Document", "Linked workspace document"),
-        ChipKind::Tag => ("Tag", "Status or category tag"),
+    let badge_label = match popover.kind {
+        ChipKind::Person => "Person",
+        ChipKind::Date => "Date",
+        ChipKind::Document => "Document",
+        ChipKind::Tag => "Tag",
     };
     let label_for_copy = popover.label.clone();
     let view_for_copy = view.clone();
@@ -172,39 +172,27 @@ pub(in super::super) fn build_smart_chip_popover_element(
                 ),
         )
         .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(text_xs))
-                        .text_color(theme.canvas.muted_text)
-                        .child(subtitle),
-                )
-                .child(
-                    gpui_kit::base::Button::new("rich-chip-popover-copy")
-                        .focusable(false)
-                        .px(px(pad_sm))
-                        .py(px((pad_xs * 0.75).max(2.0)))
-                        .rounded(px(theme.ui.control_radius))
-                        .bg(theme.ui.control_background)
-                        .border_1()
-                        .border_color(theme.ui.control_border)
-                        .text_size(px(text_xs))
-                        .text_color(theme.canvas.text)
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(hover_bg))
-                        .on_click(move |_, _window, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                label_for_copy.clone(),
-                            ));
-                            view_for_copy.update(cx, |this, cx| {
-                                this.dismiss_chip_popover(cx);
-                            });
-                        })
-                        .child("Copy"),
-                ),
+            div().flex().items_center().justify_end().child(
+                gpui_kit::base::Button::new("rich-chip-popover-copy")
+                    .focusable(false)
+                    .px(px(pad_sm))
+                    .py(px((pad_xs * 0.75).max(2.0)))
+                    .rounded(px(theme.ui.control_radius))
+                    .bg(theme.ui.control_background)
+                    .border_1()
+                    .border_color(theme.ui.control_border)
+                    .text_size(px(text_xs))
+                    .text_color(theme.canvas.text)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover_bg))
+                    .on_click(move |_, _window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(label_for_copy.clone()));
+                        view_for_copy.update(cx, |this, cx| {
+                            this.dismiss_chip_popover(cx);
+                        });
+                    })
+                    .child("Copy"),
+            ),
         )
         .into_any_element()
 }

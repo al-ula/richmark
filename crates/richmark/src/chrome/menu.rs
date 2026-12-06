@@ -50,7 +50,6 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
         .ghost()
         .small()
         .icon(IconName::Menu)
-        .tooltip("Menu")
         .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, context| {
             let file_app = app_entity.clone();
             let file_focus = app_focus.clone();

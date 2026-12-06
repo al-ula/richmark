@@ -405,7 +405,6 @@ fn render_display_controls(
                 .ghost()
                 .xsmall()
                 .icon(IconName::X)
-                .tooltip("Unbind")
                 .on_click(move |_, window, application| {
                     dispatch_keymap_command(
                         &clear_app,

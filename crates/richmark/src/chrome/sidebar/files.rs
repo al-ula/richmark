@@ -325,7 +325,6 @@ pub(super) fn render_files_panel(
                                 .ghost()
                                 .xsmall()
                                 .icon(IconName::RefreshCw)
-                                .tooltip("Refresh folder")
                                 .on_click(context.listener(|this, _event, _window, context| {
                                     this.dispatch_command(AppCommand::RefreshDirectory, context);
                                 })),
@@ -335,7 +334,6 @@ pub(super) fn render_files_panel(
                                 .ghost()
                                 .xsmall()
                                 .icon(IconName::X)
-                                .tooltip("Close folder")
                                 .on_click(context.listener(|this, _event, _window, context| {
                                     this.dispatch_command(AppCommand::CloseDirectory, context);
                                 })),

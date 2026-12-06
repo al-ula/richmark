@@ -179,7 +179,6 @@ pub fn open_settings_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, c
                     .ghost()
                     .xsmall()
                     .icon(IconName::Close)
-                    .tooltip("Close")
                     .on_click(move |_, window, application| {
                         window.close_dialog(application);
                     }),
@@ -579,11 +578,7 @@ fn render_content_pane(
                 .child(
                     Label::new("No matching settings")
                         .text_sm()
-                        .font_weight(FontWeight::MEDIUM),
-                )
-                .child(
-                    Label::new("Try a different search term.")
-                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(muted_foreground),
                 ),
         );

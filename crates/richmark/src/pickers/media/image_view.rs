@@ -493,7 +493,6 @@ impl Render for ImagePickerView {
                 .outline()
                 .small()
                 .icon(IconName::FolderOpen)
-                .tooltip("Browse files")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.browse_local_image(window, cx);
                 })),
