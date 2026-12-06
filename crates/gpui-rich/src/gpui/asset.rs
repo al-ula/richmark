@@ -202,9 +202,8 @@ pub trait AssetProvider: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = Result<ImageAssetData, ImageAssetError>> + Send + 'static>>;
 }
 
-pub(crate) fn decode_bundled_image(
-    asset_id: &ImageAssetId,
-) -> Result<ImageAssetData, ImageAssetError> {
+/// Decodes an inline `data:image/...` bundled URI into raw [`ImageAssetData`].
+pub fn decode_bundled_image(asset_id: &ImageAssetId) -> Result<ImageAssetData, ImageAssetError> {
     const BASE64: GeneralPurpose = GeneralPurpose::new(
         &base64::alphabet::STANDARD,
         GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),

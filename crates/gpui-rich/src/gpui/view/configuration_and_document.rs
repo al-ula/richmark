@@ -207,6 +207,11 @@ impl RichDocumentView {
         self
     }
 
+    /// Returns the currently configured host [`AssetProvider`], if any.
+    pub fn asset_provider(&self) -> Option<Arc<dyn AssetProvider>> {
+        self.asset_provider.clone()
+    }
+
     /// Replaces or clears the [`AssetProvider`], clearing cached decoded images.
     pub fn set_asset_provider(
         &mut self,

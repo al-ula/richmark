@@ -3,6 +3,8 @@
 //! Opens interactive popovers when `/link` or `/image` is invoked without arguments, while
 //! keeping `/link <url> [text]` and `/image <url> [alt]` as single-step direct insertions.
 
+mod autocomplete;
+mod chrome;
 mod image_view;
 mod link_view;
 
@@ -21,6 +23,7 @@ use gpui_rich::gpui::{
 };
 use gpui_rich::model::command::{CommandOutcome, ExtensionCommand, ReadOnly, RichCommand};
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 /// Overlay identifier for Richmark's caret-anchored link picker.
@@ -93,14 +96,31 @@ pub fn fallback_image_alt(source: &str) -> String {
 }
 
 /// [`ExtensionPlugin`] installing [`OpenLinkPicker`], [`OpenImagePicker`], and their popovers.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MediaPickerExtension;
+#[derive(Clone, Debug, Default)]
+pub struct MediaPickerExtension {
+    document_path: Rc<RefCell<Option<PathBuf>>>,
+}
 
 impl MediaPickerExtension {
-    /// Creates a [`MediaPickerExtension`].
-    pub const fn new() -> Self {
-        Self
+    /// Creates a [`MediaPickerExtension`] without a document directory hint.
+    pub fn new() -> Self {
+        Self::default()
     }
+
+    /// Creates a [`MediaPickerExtension`] bound to a live document path handle for local path
+    /// autocomplete and relative browse formatting.
+    pub fn with_document_path(document_path: Rc<RefCell<Option<PathBuf>>>) -> Self {
+        Self { document_path }
+    }
+}
+
+fn base_dir_for_document(document_path: &RefCell<Option<PathBuf>>) -> Option<PathBuf> {
+    document_path
+        .borrow()
+        .as_deref()
+        .and_then(Path::parent)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(Path::to_path_buf)
 }
 
 impl ExtensionPlugin for MediaPickerExtension {
@@ -116,6 +136,7 @@ impl ExtensionPlugin for MediaPickerExtension {
             ReadCommandOutcome::Executed
         })?;
 
+        let document_path = self.document_path;
         view_context
             .subscribe_self(move |document_view, event, document_context| {
                 if let RichDocumentEvent::CommandExecuted {
@@ -126,18 +147,21 @@ impl ExtensionPlugin for MediaPickerExtension {
                     && *outcome == CommandOutcome::Executed
                     && document_view.policy().editing.enabled
                 {
+                    let base_dir = base_dir_for_document(&document_path);
                     if *command_id == OpenLinkPicker::ID {
                         let headings = document_view
                             .source_buffer()
                             .map(|buffer| collect_heading_anchors(buffer.text()))
                             .unwrap_or_default();
                         document_view.set_overlay(
-                            build_link_picker_overlay_spec(headings),
+                            build_link_picker_overlay_spec(headings, base_dir),
                             document_context,
                         );
                     } else if *command_id == OpenImagePicker::ID {
-                        document_view
-                            .set_overlay(build_image_picker_overlay_spec(), document_context);
+                        document_view.set_overlay(
+                            build_image_picker_overlay_spec(base_dir),
+                            document_context,
+                        );
                     }
                 }
             })
@@ -197,7 +221,10 @@ fn picker_dismiss_policy() -> OverlayDismissPolicy {
     policy
 }
 
-fn build_link_picker_overlay_spec(headings: Vec<HeadingAnchorCandidate>) -> OverlaySpec {
+fn build_link_picker_overlay_spec(
+    headings: Vec<HeadingAnchorCandidate>,
+    base_dir: Option<PathBuf>,
+) -> OverlaySpec {
     let picker_entity: Rc<RefCell<Option<Entity<LinkPickerView>>>> = Rc::new(RefCell::new(None));
     let render_entity = Rc::clone(&picker_entity);
     let key_entity = Rc::clone(&picker_entity);
@@ -211,7 +238,9 @@ fn build_link_picker_overlay_spec(headings: Vec<HeadingAnchorCandidate>) -> Over
                 .get_or_insert_with(|| {
                     let view_entity = overlay_context.view.clone();
                     let candidates = headings.clone();
-                    application.new(|cx| LinkPickerView::new(view_entity, candidates, window, cx))
+                    let dir = base_dir.clone();
+                    application
+                        .new(|cx| LinkPickerView::new(view_entity, candidates, dir, window, cx))
                 })
                 .clone();
             entity.into_any_element()
@@ -229,20 +258,24 @@ fn build_link_picker_overlay_spec(headings: Vec<HeadingAnchorCandidate>) -> Over
             }
             OverlayKeyAction::Up => {
                 if let Some(entity) = key_entity.borrow().as_ref() {
-                    entity.update(document_context, |picker, cx| picker.move_selection(-1, cx));
+                    entity.update(document_context, |picker, cx| {
+                        picker.move_selection(-1, window, cx)
+                    });
                 }
                 OverlayKeyResult::Handled
             }
             OverlayKeyAction::Down => {
                 if let Some(entity) = key_entity.borrow().as_ref() {
-                    entity.update(document_context, |picker, cx| picker.move_selection(1, cx));
+                    entity.update(document_context, |picker, cx| {
+                        picker.move_selection(1, window, cx)
+                    });
                 }
                 OverlayKeyResult::Handled
             }
             OverlayKeyAction::Enter => {
                 if let Some(entity) = key_entity.borrow().as_ref() {
                     entity.update(document_context, |picker, cx| {
-                        picker.confirm_selected(window, cx)
+                        picker.handle_enter(window, cx)
                     });
                 }
                 OverlayKeyResult::Handled
@@ -252,7 +285,7 @@ fn build_link_picker_overlay_spec(headings: Vec<HeadingAnchorCandidate>) -> Over
     )
 }
 
-fn build_image_picker_overlay_spec() -> OverlaySpec {
+fn build_image_picker_overlay_spec(base_dir: Option<PathBuf>) -> OverlaySpec {
     let picker_entity: Rc<RefCell<Option<Entity<ImagePickerView>>>> = Rc::new(RefCell::new(None));
     let render_entity = Rc::clone(&picker_entity);
     let key_entity = Rc::clone(&picker_entity);
@@ -265,7 +298,8 @@ fn build_image_picker_overlay_spec() -> OverlaySpec {
             let entity = slot
                 .get_or_insert_with(|| {
                     let view_entity = overlay_context.view.clone();
-                    application.new(|cx| ImagePickerView::new(view_entity, window, cx))
+                    let dir = base_dir.clone();
+                    application.new(|cx| ImagePickerView::new(view_entity, dir, window, cx))
                 })
                 .clone();
             entity.into_any_element()
@@ -281,9 +315,27 @@ fn build_image_picker_overlay_spec() -> OverlaySpec {
                     .remove_overlay(&OverlayId::new(IMAGE_PICKER_OVERLAY_ID), document_context);
                 OverlayKeyResult::Handled
             }
+            OverlayKeyAction::Up => {
+                if let Some(entity) = key_entity.borrow().as_ref() {
+                    entity.update(document_context, |picker, cx| {
+                        picker.move_selection(-1, window, cx)
+                    });
+                }
+                OverlayKeyResult::Handled
+            }
+            OverlayKeyAction::Down => {
+                if let Some(entity) = key_entity.borrow().as_ref() {
+                    entity.update(document_context, |picker, cx| {
+                        picker.move_selection(1, window, cx)
+                    });
+                }
+                OverlayKeyResult::Handled
+            }
             OverlayKeyAction::Enter => {
                 if let Some(entity) = key_entity.borrow().as_ref() {
-                    entity.update(document_context, |picker, cx| picker.confirm(window, cx));
+                    entity.update(document_context, |picker, cx| {
+                        picker.handle_enter(window, cx)
+                    });
                 }
                 OverlayKeyResult::Handled
             }

@@ -1,26 +1,40 @@
+use super::autocomplete::{PathCandidate, complete_local_paths};
+use super::chrome::{
+    AutocompletePrefix, render_autocomplete_list, render_autocomplete_row, render_picker_shell,
+};
 use super::{HeadingAnchorCandidate, LINK_PICKER_OVERLAY_ID, commit_link};
+use gpui_kit::assets::IconName;
 use gpui_kit::base::Theme as BaseTheme;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::separator::Separator;
 use gpui_kit::component::{Disableable as _, Sizable as _};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
-    Styled as _, Subscription, Window, div, px,
+    SharedString, Subscription, Window, div,
 };
 use gpui_rich::gpui::{overlay::OverlayId, theme::RichTheme, view::RichDocumentView};
+use std::path::PathBuf;
 
-const MAX_VISIBLE_HEADINGS: usize = 6;
+const MAX_AUTOCOMPLETE_ITEMS: usize = 6;
+
+enum LinkCandidate {
+    Heading(HeadingAnchorCandidate),
+    Path(PathCandidate),
+}
 
 pub(super) struct LinkPickerView {
     view: Entity<RichDocumentView>,
     headings: Vec<HeadingAnchorCandidate>,
+    base_dir: Option<PathBuf>,
     url_input: Entity<InputState>,
     label_input: Entity<InputState>,
-    /// `0` submits the URL input; `1..=filtered.len()` selects an in-document heading anchor.
     selected_index: usize,
+    autocomplete_dismissed: bool,
+    suppress_url_change: bool,
+    /// Remembers `(href, heading_title)` when a heading was picked from autocomplete so leaving
+    /// the label field empty still uses the human-readable heading title.
+    picked_heading: Option<(String, String)>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -29,6 +43,7 @@ impl LinkPickerView {
     pub(super) fn new(
         view: Entity<RichDocumentView>,
         headings: Vec<HeadingAnchorCandidate>,
+        base_dir: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -44,60 +59,129 @@ impl LinkPickerView {
             window,
             |this, _, event, window, cx| match event {
                 InputEvent::Change => {
+                    if this.suppress_url_change {
+                        this.suppress_url_change = false;
+                        return;
+                    }
+                    this.autocomplete_dismissed = false;
                     this.selected_index = 0;
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => {
-                    this.confirm_selected(window, cx);
+                    this.handle_enter(window, cx);
                 }
                 _ => {}
             },
         );
         let label_sub = cx.subscribe_in(&label_input, window, |this, _, event, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
-                this.confirm_selected(window, cx);
+                this.confirm(window, cx);
             }
         });
 
         Self {
             view,
             headings,
+            base_dir,
             url_input,
             label_input,
             selected_index: 0,
+            autocomplete_dismissed: false,
+            suppress_url_change: false,
+            picked_heading: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![url_sub, label_sub],
         }
     }
 
-    fn filtered_headings(&self, cx: &App) -> Vec<HeadingAnchorCandidate> {
+    fn candidates(&self, window: &Window, cx: &App) -> Vec<LinkCandidate> {
+        if self.autocomplete_dismissed {
+            return Vec::new();
+        }
+        let url_focused = self.url_input.read(cx).focus_handle(cx).is_focused(window);
+        if !url_focused {
+            return Vec::new();
+        }
         let raw_query = self.url_input.read(cx).value();
         let trimmed = raw_query.trim();
-        let query = trimmed.strip_prefix('#').unwrap_or(trimmed).to_lowercase();
-        self.headings
-            .iter()
-            .filter(|heading| {
-                query.is_empty()
-                    || heading.title.to_lowercase().contains(&query)
-                    || heading.slug.to_lowercase().contains(&query)
-            })
-            .take(MAX_VISIBLE_HEADINGS)
-            .cloned()
-            .collect()
+        if let Some(fragment) = trimmed.strip_prefix('#') {
+            let query = fragment.to_lowercase();
+            return self
+                .headings
+                .iter()
+                .filter(|heading| {
+                    query.is_empty()
+                        || heading.title.to_lowercase().contains(&query)
+                        || heading.slug.to_lowercase().contains(&query)
+                })
+                .take(MAX_AUTOCOMPLETE_ITEMS)
+                .cloned()
+                .map(LinkCandidate::Heading)
+                .collect();
+        }
+        complete_local_paths(
+            trimmed,
+            self.base_dir.as_deref(),
+            false,
+            MAX_AUTOCOMPLETE_ITEMS,
+        )
+        .into_iter()
+        .map(LinkCandidate::Path)
+        .collect()
     }
 
-    pub(super) fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let total = 1 + self.filtered_headings(cx).len();
-        if total <= 1 {
-            self.selected_index = 0;
+    pub(super) fn move_selection(&mut self, delta: isize, window: &Window, cx: &mut Context<Self>) {
+        let candidates = self.candidates(window, cx);
+        if candidates.is_empty() {
             return;
         }
-        let current = self.selected_index.min(total - 1) as isize;
-        self.selected_index = (current + delta).rem_euclid(total as isize) as usize;
+        let total = candidates.len() as isize;
+        let current = self.selected_index.min(candidates.len() - 1) as isize;
+        self.selected_index = (current + delta).rem_euclid(total) as usize;
         cx.notify();
     }
 
-    fn switch_field(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_candidate(
+        &mut self,
+        candidate: &LinkCandidate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.suppress_url_change = true;
+        self.selected_index = 0;
+        match candidate {
+            LinkCandidate::Heading(heading) => {
+                let href = format!("#{}", heading.slug);
+                self.picked_heading = Some((href.clone(), heading.title.clone()));
+                self.url_input.update(cx, |input, input_cx| {
+                    input.set_value(href, window, input_cx);
+                });
+                self.autocomplete_dismissed = true;
+            }
+            LinkCandidate::Path(path) => {
+                self.picked_heading = None;
+                let next_value = path.insert_value.clone();
+                self.url_input.update(cx, |input, input_cx| {
+                    input.set_value(next_value, window, input_cx);
+                });
+                self.autocomplete_dismissed = !path.is_directory;
+                if path.is_directory {
+                    let url_focus = self.url_input.read(cx).focus_handle(cx);
+                    window.focus(&url_focus, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn handle_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let candidates = self.candidates(window, cx);
+        if let Some(candidate) =
+            candidates.get(self.selected_index.min(candidates.len().saturating_sub(1)))
+        {
+            self.apply_candidate(candidate, window, cx);
+            return;
+        }
         let url_focus = self.url_input.read(cx).focus_handle(cx);
         let label_focus = self.label_input.read(cx).focus_handle(cx);
         if url_focus.is_focused(window) {
@@ -107,44 +191,36 @@ impl LinkPickerView {
         }
     }
 
-    pub(super) fn confirm_selected(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let filtered = self.filtered_headings(cx);
-        if self.selected_index > 0
-            && let Some(heading) = filtered.get(self.selected_index - 1)
+    pub(super) fn handle_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let candidates = self.candidates(window, cx);
+        if let Some(candidate) =
+            candidates.get(self.selected_index.min(candidates.len().saturating_sub(1)))
         {
-            self.commit_heading(heading, window, cx);
+            self.apply_candidate(candidate, window, cx);
             return;
         }
+        self.confirm(window, cx);
+    }
+
+    pub(super) fn confirm(&self, window: &mut Window, cx: &mut Context<Self>) {
         let url = self.url_input.read(cx).value().to_string();
-        if url.trim().is_empty() {
+        let trimmed_url = url.trim();
+        if trimmed_url.is_empty() {
             return;
         }
-        let label = self.label_input.read(cx).value().to_string();
-        self.commit(&url, &label, window, cx);
-    }
-
-    fn commit_heading(
-        &self,
-        heading: &HeadingAnchorCandidate,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         let custom_label = self.label_input.read(cx).value().to_string();
-        let label = if custom_label.trim().is_empty() {
-            heading.title.clone()
-        } else {
+        let label = if !custom_label.trim().is_empty() {
             custom_label
+        } else if let Some((picked_href, heading_title)) = &self.picked_heading
+            && picked_href == trimmed_url
+        {
+            heading_title.clone()
+        } else {
+            String::new()
         };
-        let href = format!("#{}", heading.slug);
-        self.commit(&href, &label, window, cx);
-    }
-
-    fn commit(&self, url: &str, label: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let url_owned = url.to_owned();
-        let label_owned = label.to_owned();
         let document_focus = self.view.read(cx).focus_handle(cx);
         self.view.update(cx, |document_view, document_context| {
-            commit_link(document_view, &url_owned, &label_owned, document_context);
+            commit_link(document_view, trimmed_url, &label, document_context);
         });
         window.focus(&document_focus, cx);
     }
@@ -165,133 +241,91 @@ impl Focusable for LinkPickerView {
 }
 
 impl Render for LinkPickerView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let base_theme = BaseTheme::global(cx);
         let theme = RichTheme::from_gpui_theme(&base_theme);
         let ui = &theme.ui;
         let muted = base_theme.tokens.colors.muted_foreground;
-        let filtered = self.filtered_headings(cx);
-        let selected = self.selected_index.min(filtered.len());
-        let can_submit = selected > 0 || !self.url_input.read(cx).value().trim().is_empty();
+        let can_submit = !self.url_input.read(cx).value().trim().is_empty();
+        let candidates = self.candidates(window, cx);
+        let selected = if candidates.is_empty() {
+            0
+        } else {
+            self.selected_index.min(candidates.len() - 1)
+        };
 
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap(px(ui.spacing_xs))
-            .p(px(ui.spacing_sm))
-            .child(
-                div()
-                    .text_size(px(ui.text_sm))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ui.control_foreground)
-                    .child("Insert Link"),
-            )
-            .child(
-                div()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(Input::new(&self.url_input).small()),
-            )
-            .child(
-                div()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(Input::new(&self.label_input).small()),
-            );
+        let mut body_children: Vec<AnyElement> = vec![
+            div()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(Input::new(&self.url_input).small())
+                .into_any_element(),
+        ];
 
-        if !filtered.is_empty() {
-            let mut heading_list = div().flex().flex_col().gap(px(2.0)).child(
-                div()
-                    .px(px(4.0))
-                    .pt(px(2.0))
-                    .text_size(px(ui.text_xs))
-                    .text_color(muted)
-                    .child("Headings"),
-            );
-            for (index, heading) in filtered.into_iter().enumerate() {
-                let row_index = index + 1;
-                let is_selected = selected == row_index;
-                let picked = heading.clone();
-                heading_list = heading_list.child(
-                    div()
-                        .id(("richmark-link-heading", row_index))
-                        .flex()
-                        .items_center()
-                        .gap(px(ui.spacing_sm))
-                        .px(px(ui.spacing_xs))
-                        .py(px(5.0))
-                        .rounded(px(ui.control_radius))
-                        .cursor_pointer()
-                        .bg(if is_selected {
-                            ui.item_selected_background
-                        } else {
-                            gpui_kit::transparent_black()
-                        })
-                        .when(!is_selected, |row| {
-                            row.hover(|style| style.bg(ui.item_hover_background))
-                        })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.commit_heading(&picked, window, cx);
-                            }),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .min_w(px(22.0))
-                                .h(px(18.0))
-                                .px(px(4.0))
-                                .rounded(px(ui.control_radius))
-                                .bg(ui.control_background)
-                                .text_color(muted)
-                                .text_size(px(ui.text_xs))
-                                .child(format!("H{}", heading.level)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(ui.text_sm))
-                                .text_color(if is_selected {
-                                    ui.item_selected_foreground
-                                } else {
-                                    ui.control_foreground
-                                })
-                                .child(heading.title),
+        if !candidates.is_empty() {
+            let rows: Vec<AnyElement> = candidates
+                .into_iter()
+                .enumerate()
+                .map(|(index, candidate)| {
+                    let is_selected = index == selected;
+                    let (prefix, label) = match &candidate {
+                        LinkCandidate::Heading(heading) => (
+                            AutocompletePrefix::Text(SharedString::from(format!(
+                                "H{}",
+                                heading.level
+                            ))),
+                            SharedString::from(heading.title.clone()),
                         ),
-                );
-            }
-            body = body.child(Separator::horizontal()).child(heading_list);
+                        LinkCandidate::Path(path) => (
+                            AutocompletePrefix::Icon(if path.is_directory {
+                                IconName::FolderOpen
+                            } else {
+                                IconName::File
+                            }),
+                            SharedString::from(path.display_name.clone()),
+                        ),
+                    };
+                    let picked = candidate;
+                    render_autocomplete_row(
+                        ("richmark-link-ac", index),
+                        prefix,
+                        label,
+                        is_selected,
+                        ui,
+                        muted,
+                        cx.listener(move |this, _, window, cx| {
+                            this.apply_candidate(&picked, window, cx);
+                        }),
+                    )
+                })
+                .collect();
+            body_children.push(render_autocomplete_list(rows, ui).into_any_element());
         }
 
-        let footer = div().flex().items_center().justify_end().pt(px(2.0)).child(
-            Button::new("richmark-link-insert")
-                .primary()
-                .xsmall()
-                .disabled(!can_submit)
-                .label("Insert")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.confirm_selected(window, cx);
-                })),
+        body_children.push(
+            div()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(Input::new(&self.label_input).small())
+                .into_any_element(),
         );
 
-        div()
-            .id("richmark-link-picker")
-            .track_focus(&self.focus_handle)
-            .w(px(300.0))
-            .font_family(ui.font_family.clone())
-            .bg(ui.popover_background)
-            .border_1()
-            .border_color(ui.popover_border)
-            .rounded(px(ui.popover_radius))
-            .shadow(ui.popover_shadow.clone())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+        let footer_action = Button::new("richmark-link-insert")
+            .primary()
+            .xsmall()
+            .disabled(!can_submit)
+            .label("Insert")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.confirm(window, cx);
+            }))
+            .into_any_element();
+
+        render_picker_shell(
+            "richmark-link-picker",
+            &self.focus_handle,
+            "Insert Link",
+            ui,
+            body_children,
+            footer_action,
+            cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
                     "escape" => {
                         cx.stop_propagation();
@@ -299,19 +333,19 @@ impl Render for LinkPickerView {
                     }
                     "tab" => {
                         cx.stop_propagation();
-                        this.switch_field(window, cx);
+                        this.handle_tab(window, cx);
                     }
                     "up" => {
                         cx.stop_propagation();
-                        this.move_selection(-1, cx);
+                        this.move_selection(-1, window, cx);
                     }
                     "down" => {
                         cx.stop_propagation();
-                        this.move_selection(1, cx);
+                        this.move_selection(1, window, cx);
                     }
                     _ => {}
                 }
-            }))
-            .child(body.child(footer))
+            }),
+        )
     }
 }

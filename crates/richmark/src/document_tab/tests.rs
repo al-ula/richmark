@@ -34,7 +34,12 @@ fn slash_commands_commit_to_markdown_in_one_undo_step() {
                                 Some(Box::new(MarkdownSourcePresentation::default())),
                                 context,
                             );
-                            configure_document_view(&mut editor, "markdown", context);
+                            configure_document_view(
+                                &mut editor,
+                                "markdown",
+                                std::rc::Rc::new(std::cell::RefCell::new(None)),
+                                context,
+                            );
                             editor
                         })
                     },

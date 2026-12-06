@@ -13,7 +13,10 @@ use gpui_rich::model::extensions::syntax::SetSourceLanguageCommand;
 use gpui_rich::model::source::SourceBuffer;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 struct EditorTabState {
     saved_source: String,
@@ -24,6 +27,8 @@ struct EditorTabState {
     pending_external_source: Option<String>,
     dismissed_external_source: Option<String>,
     document_view: Entity<RichDocumentView>,
+    #[cfg(not(target_family = "wasm"))]
+    document_path: Rc<RefCell<Option<PathBuf>>>,
     hard_break_markers: Rc<Cell<bool>>,
     _observer: Subscription,
     _change_observer: Option<Subscription>,
@@ -62,6 +67,8 @@ impl DocumentTab {
         let source_language = source_language_for_file(path.as_deref(), title.as_ref());
         let saved_source = source.clone();
         let hard_break_markers = Rc::new(Cell::new(false));
+        let document_path = Rc::new(RefCell::new(path.clone()));
+        let document_path_for_view = Rc::clone(&document_path);
         let document_view = context.new(|view_context| {
             let mut view = RichDocumentView::new_source(SourceBuffer::new(source), view_context);
             view.configure(
@@ -78,7 +85,12 @@ impl DocumentTab {
                 )),
                 view_context,
             );
-            configure_document_view(&mut view, &source_language, view_context);
+            configure_document_view(
+                &mut view,
+                &source_language,
+                document_path_for_view,
+                view_context,
+            );
             view.set_asset_provider(
                 Some(Arc::new(RichmarkAssetProvider::for_document_path(
                     path.as_deref(),
@@ -137,6 +149,8 @@ impl DocumentTab {
                 pending_external_source: None,
                 dismissed_external_source: None,
                 document_view,
+                #[cfg(not(target_family = "wasm"))]
+                document_path,
                 hard_break_markers,
                 _observer: observer,
                 _change_observer: None,
@@ -405,6 +419,7 @@ impl DocumentTab {
         }
         self.record_saved_source(source);
         if path_changed && let Some(state) = self.editor_state() {
+            *state.document_path.borrow_mut() = self.path.clone();
             let language = source_language_for_file(self.path.as_deref(), self.title.as_ref());
             let provider = Arc::new(RichmarkAssetProvider::for_document_path(
                 self.path.as_deref(),

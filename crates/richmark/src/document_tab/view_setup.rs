@@ -11,6 +11,8 @@ use gpui_rich::gpui::{
     extensions::{mermaid::MermaidExtension, syntax::SyntaxHighlightExtension},
     view::RichDocumentView,
 };
+use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 fn log_registration_error(feature: &str, error: &ExtensionRegistrationError) {
@@ -23,6 +25,7 @@ fn log_registration_error(feature: &str, error: &ExtensionRegistrationError) {
 pub(crate) fn configure_document_view(
     view: &mut RichDocumentView,
     source_language: &str,
+    document_path: Rc<RefCell<Option<PathBuf>>>,
     view_context: &mut Context<RichDocumentView>,
 ) {
     if let Err(error) = view.install_emoji(view_context) {
@@ -41,7 +44,10 @@ pub(crate) fn configure_document_view(
     if let Err(error) = view.install_extension(FootnotePickerExtension::new(), view_context) {
         log_registration_error("footnote picker extension", &error);
     }
-    if let Err(error) = view.install_extension(MediaPickerExtension::new(), view_context) {
+    if let Err(error) = view.install_extension(
+        MediaPickerExtension::with_document_path(document_path),
+        view_context,
+    ) {
         log_registration_error("media picker extension", &error);
     }
     if let Err(error) = view.install_extension(RichmarkSlashExtension::new(), view_context) {
