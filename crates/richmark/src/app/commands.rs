@@ -48,8 +48,7 @@ pub enum SidebarPanel {
 }
 
 /// A change requested by an app control or host integration.
-#[derive(Debug)]
-#[cfg_attr(target_family = "wasm", derive(serde::Deserialize))]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub enum AppCommand {
     /// Show raw Markdown when true and projected Markdown when false.
     SetSourceRevealed(bool),
@@ -70,7 +69,7 @@ pub enum AppCommand {
         /// Exact UTF-8 source text.
         source: String,
         /// Optional filesystem path watched for external changes on native targets.
-        #[cfg_attr(target_family = "wasm", serde(default))]
+        #[serde(default)]
         path: Option<PathBuf>,
     },
     /// Open a tab displaying an unsupported-binary-file notice for `title` and optional `path`.
@@ -78,7 +77,7 @@ pub enum AppCommand {
         /// Display title or file name for the opened tab.
         title: String,
         /// Optional filesystem path offered to "Open in Default App" on native targets.
-        #[cfg_attr(target_family = "wasm", serde(default))]
+        #[serde(default)]
         path: Option<PathBuf>,
     },
     /// Launch the operating system's default application for `path`.
@@ -116,10 +115,10 @@ pub enum AppCommand {
         /// Ordered tab identifiers to save before closing.
         save_tab_ids: Vec<u64>,
         /// Optional tab identifier to close after saving finishes.
-        #[cfg_attr(target_family = "wasm", serde(default))]
+        #[serde(default)]
         close_tab_id: Option<u64>,
         /// When true, close the window after saving finishes.
-        #[cfg_attr(target_family = "wasm", serde(default))]
+        #[serde(default)]
         close_window: bool,
     },
     /// Promote a preview tab to a permanent tab.
@@ -433,8 +432,7 @@ impl AppQuery for KeymapSettings {
 }
 
 /// Read-only app theme settings.
-#[derive(Debug)]
-#[cfg_attr(target_family = "wasm", derive(serde::Serialize))]
+#[derive(Debug, serde::Serialize)]
 pub struct ThemeSettingsSnapshot {
     pub selection: ThemeSelection,
     pub system_mode: ThemeMode,
@@ -457,8 +455,7 @@ pub enum ThemeSelection {
 }
 
 /// A registered theme variant and its declared palette appearance.
-#[derive(Debug)]
-#[cfg_attr(target_family = "wasm", derive(serde::Serialize))]
+#[derive(Debug, serde::Serialize)]
 pub struct ThemeChoice {
     pub name: SharedString,
     pub mode: ThemeMode,

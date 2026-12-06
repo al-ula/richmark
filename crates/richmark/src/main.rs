@@ -30,8 +30,15 @@ fn main() {
         }
     }
 
-    let launch_config = match richmark::cli::parse_from_env() {
-        Ok(config) => config,
+    let launch_config = match richmark::cli::parse_invocation_from_env() {
+        Ok(richmark::cli::CliInvocation::Launch(config)) => config,
+        Ok(richmark::cli::CliInvocation::Control(ctl_args)) => {
+            if let Err(error) = richmark::cli::ctl::run_ctl(ctl_args) {
+                eprintln!("richmark: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Err(error) => {
             eprintln!("richmark: {error}");
             std::process::exit(1);
@@ -81,7 +88,20 @@ fn main() {
                     )
                 })
             }) {
-                Ok(_) => context.activate(true),
+                Ok((window_handle, entity)) => {
+                    match richmark::ipc::bind_app_ipc_server(window_handle, entity.clone(), context)
+                    {
+                        Ok((guard, task)) => {
+                            entity.update(context, |app, _context| {
+                                app.attach_ipc_server(guard, task);
+                            });
+                        }
+                        Err(error) => {
+                            eprintln!("richmark: failed to start IPC server: {error}");
+                        }
+                    }
+                    context.activate(true);
+                }
                 Err(error) => eprintln!("richmark: failed to open window: {error}"),
             }
         });

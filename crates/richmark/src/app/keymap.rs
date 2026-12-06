@@ -21,8 +21,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Read-only snapshot of all managed keybindings, overrides, and conflicts.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(target_family = "wasm", derive(serde::Serialize))]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct KeymapSnapshot {
     pub entries: Vec<KeymapEntrySnapshot>,
     pub has_modifications: bool,
@@ -30,8 +29,7 @@ pub struct KeymapSnapshot {
 }
 
 /// Read-only snapshot of a single keybinding entry in the Keymap dialog.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(target_family = "wasm", derive(serde::Serialize))]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct KeymapEntrySnapshot {
     pub action_id: &'static str,
     pub label: &'static str,

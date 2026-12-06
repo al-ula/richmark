@@ -11,6 +11,7 @@ pub mod keymap;
 #[cfg(not(target_family = "wasm"))]
 mod launch;
 pub mod persistence;
+pub mod rpc;
 pub(crate) mod syntax_theme;
 pub(crate) mod theme_settings;
 mod window;
@@ -30,6 +31,8 @@ use crate::document_tab::{
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::file_watcher::FileWatcher;
+#[cfg(not(target_family = "wasm"))]
+use crate::ipc::IpcServerGuard;
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::Task;
 use gpui_kit::base::Theme as BaseTheme;
@@ -81,6 +84,10 @@ pub struct RichmarkApp {
     theme_directory_watcher: Option<ThemeDirectoryWatcher>,
     #[cfg(not(target_family = "wasm"))]
     _theme_watch_task: Option<Task<()>>,
+    #[cfg(not(target_family = "wasm"))]
+    _ipc_server: Option<IpcServerGuard>,
+    #[cfg(not(target_family = "wasm"))]
+    _ipc_task: Option<Task<()>>,
     #[cfg(not(target_family = "wasm"))]
     pub(super) _window_bounds_subscription: Option<Subscription>,
     #[cfg(not(target_family = "wasm"))]
@@ -225,12 +232,23 @@ impl RichmarkApp {
             #[cfg(not(target_family = "wasm"))]
             _theme_watch_task: theme_watch_task,
             #[cfg(not(target_family = "wasm"))]
+            _ipc_server: None,
+            #[cfg(not(target_family = "wasm"))]
+            _ipc_task: None,
+            #[cfg(not(target_family = "wasm"))]
             _window_bounds_subscription: None,
             #[cfg(not(target_family = "wasm"))]
             _app_quit_subscription: None,
             _theme_subscription: theme_subscription,
             _appearance_subscription: appearance_subscription,
         }
+    }
+
+    /// Attaches a per-process IPC server guard and foreground dispatch task to this window.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn attach_ipc_server(&mut self, guard: IpcServerGuard, task: Task<()>) {
+        self._ipc_server = Some(guard);
+        self._ipc_task = Some(task);
     }
 
     /// Executes an app action, preserving the editor's outcome for delegated commands.

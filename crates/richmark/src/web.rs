@@ -23,12 +23,8 @@
 //! camelCase outcome string, including policy rejections; invalid requests throw.
 
 use crate::RichmarkApp;
-use crate::app::commands::{
-    ActiveDocumentStats, ActiveExternalChangePending, ActiveTabIndex, ActiveTabIsBinary,
-    ActiveWindowTitle, AppCommand, CollapsibleHeadings, EditorQuery, FooterVisible,
-    HardBreakMarkersVisible, KeymapSettings, SidebarOpen, SoftBreaksVisible, SourceRevealed,
-    TabCount, ThemeSettings,
-};
+use crate::app::commands::AppCommand;
+use crate::app::rpc::{RemoteQuery, command_outcome_name, execute_remote_query};
 use crate::chrome::RichmarkIcons;
 use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::{Theme, TitleBar};
@@ -36,9 +32,7 @@ use gpui_kit::web::{CanvasFontFallback, WebBackendPreference, WebPlatform};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Application, AssetSource, AsyncApp, Entity, SharedString,
 };
-use gpui_rich::gpui::{shaper::clear_font_resolution_cache, view::ToolbarState};
-use gpui_rich::model::command::CommandOutcome;
-use serde::Deserialize;
+use gpui_rich::gpui::shaper::clear_font_resolution_cache;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -56,30 +50,6 @@ type WebApp = (AsyncApp, AnyWindowHandle, Entity<RichmarkApp>);
 
 thread_local! {
     static WEB_APP: RefCell<Option<WebApp>> = const { RefCell::new(None) };
-}
-
-#[derive(Deserialize)]
-enum WebQuery {
-    SourceRevealed,
-    SoftBreaksVisible,
-    HardBreakMarkersVisible,
-    CollapsibleHeadings,
-    TabCount,
-    ActiveTabIndex,
-    ActiveTabIsBinary,
-    ActiveWindowTitle,
-    SidebarOpen,
-    FooterVisible,
-    ActiveDocumentStats,
-    ActiveExternalChangePending,
-    ThemeSettings,
-    KeymapSettings,
-    Editor(WebEditorQuery),
-}
-
-#[derive(Deserialize)]
-enum WebEditorQuery {
-    ToolbarState,
 }
 
 fn js_error(error: impl std::fmt::Display) -> JsValue {
@@ -105,79 +75,24 @@ pub fn dispatch_command_json(command: &str) -> Result<String, JsValue> {
         })
         .map_err(js_error)?;
 
-    Ok(match outcome {
-        CommandOutcome::Executed => "executed",
-        CommandOutcome::NoOp => "noOp",
-        CommandOutcome::RejectedReadOnly => "rejectedReadOnly",
-        CommandOutcome::RejectedByPolicy => "rejectedByPolicy",
-        CommandOutcome::Cancelled => "cancelled",
-        CommandOutcome::Unsupported => "unsupported",
-        CommandOutcome::UnregisteredCommand => "unregisteredCommand",
-        CommandOutcome::MismatchedCommandType => "mismatchedCommandType",
-        CommandOutcome::TargetHidden => "targetHidden",
-        _ => {
-            return Err(js_error(format!(
-                "Unknown editor command outcome: {outcome:?}"
-            )));
-        }
-    }
-    .into())
+    command_outcome_name(outcome)
+        .map(str::to_owned)
+        .map_err(js_error)
 }
 
 /// Evaluates a JSON-encoded app query and returns its JSON-encoded result.
 #[wasm_bindgen]
 pub fn query_json(query: &str) -> Result<String, JsValue> {
-    let query = serde_json::from_str(query).map_err(js_error)?;
+    let query = serde_json::from_str::<RemoteQuery>(query).map_err(js_error)?;
     let (mut context, window, app) = web_app()?;
-    context
+    let value = context
         .update_window(window, |_, _, context| {
             let app = app.read(context);
-            match query {
-                WebQuery::SourceRevealed => {
-                    serde_json::to_string(&app.query(SourceRevealed, context))
-                }
-                WebQuery::SoftBreaksVisible => {
-                    serde_json::to_string(&app.query(SoftBreaksVisible, context))
-                }
-                WebQuery::HardBreakMarkersVisible => {
-                    serde_json::to_string(&app.query(HardBreakMarkersVisible, context))
-                }
-                WebQuery::CollapsibleHeadings => {
-                    serde_json::to_string(&app.query(CollapsibleHeadings, context))
-                }
-                WebQuery::TabCount => serde_json::to_string(&app.query(TabCount, context)),
-                WebQuery::ActiveTabIndex => {
-                    serde_json::to_string(&app.query(ActiveTabIndex, context))
-                }
-                WebQuery::ActiveTabIsBinary => {
-                    serde_json::to_string(&app.query(ActiveTabIsBinary, context))
-                }
-                WebQuery::ActiveWindowTitle => {
-                    serde_json::to_string(app.query(ActiveWindowTitle, context).as_ref())
-                }
-                WebQuery::SidebarOpen => serde_json::to_string(&app.query(SidebarOpen, context)),
-                WebQuery::FooterVisible => {
-                    serde_json::to_string(&app.query(FooterVisible, context))
-                }
-                WebQuery::ActiveDocumentStats => {
-                    serde_json::to_string(&app.query(ActiveDocumentStats, context))
-                }
-                WebQuery::ActiveExternalChangePending => {
-                    serde_json::to_string(&app.query(ActiveExternalChangePending, context))
-                }
-                WebQuery::ThemeSettings => {
-                    serde_json::to_string(&app.query(ThemeSettings, context))
-                }
-                WebQuery::KeymapSettings => {
-                    serde_json::to_string(&app.query(KeymapSettings, context))
-                }
-                WebQuery::Editor(WebEditorQuery::ToolbarState) => {
-                    serde_json::to_string(&app.query(EditorQuery(ToolbarState), context))
-                }
-            }
+            execute_remote_query(query, app, context)
         })
         .map_err(js_error)?
-        .map_err(js_error)
+        .map_err(js_error)?;
+    serde_json::to_string(&value).map_err(js_error)
 }
 
 struct HostFontAssetSource {

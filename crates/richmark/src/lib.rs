@@ -10,6 +10,8 @@ pub mod document_tab;
 #[cfg(not(target_family = "wasm"))]
 pub mod file_watcher;
 mod flowchart;
+#[cfg(not(target_family = "wasm"))]
+pub mod ipc;
 pub mod markdown;
 pub mod pickers;
 pub mod slash_commands;

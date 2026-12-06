@@ -56,7 +56,7 @@ pub fn decide_external_change(
 }
 
 /// A Markdown heading entry shown in the document outline sidebar.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct OutlineHeading {
     /// Heading depth from 1 (`#`) to 6 (`######`).
     pub level: u8,
@@ -69,8 +69,7 @@ pub struct OutlineHeading {
 }
 
 /// Live cursor and size statistics computed from the active document's source buffer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(target_family = "wasm", derive(serde::Serialize))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DocumentStats {
     /// One-based line number of the active cursor.
     pub line: usize,

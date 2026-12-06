@@ -1,8 +1,26 @@
 //! Command-line argument parsing and startup target resolution for native Richmark.
 
-use clap::{Parser, ValueEnum};
+pub mod ctl;
+
+use clap::{Parser, Subcommand, ValueEnum};
 use std::io::{self, IsTerminal as _, Read as _};
 use std::path::{Path, PathBuf};
+
+/// Subcommands supported by the `richmark` binary.
+#[derive(Debug, Subcommand)]
+pub enum CliCommand {
+    /// Discover and control running Richmark sessions over local IPC.
+    Ctl(ctl::CtlArgs),
+}
+
+/// Top-level parsed invocation: either launch a new GUI window or control a live session.
+#[derive(Debug)]
+pub enum CliInvocation {
+    /// Launch a new Richmark GUI window with the resolved startup configuration.
+    Launch(LaunchConfig),
+    /// Run a headless `richmark ctl` command against a live session.
+    Control(ctl::CtlArgs),
+}
 
 /// Richmark command-line arguments.
 // Uses `args_conflicts_with_subcommands` so headless subcommands can be added alongside
@@ -16,6 +34,10 @@ use std::path::{Path, PathBuf};
     args_conflicts_with_subcommands = true
 )]
 pub struct CliArgs {
+    /// Optional headless control subcommand.
+    #[command(subcommand)]
+    pub command: Option<CliCommand>,
+
     /// Open initial document tab(s) in read-only mode.
     #[arg(short = 'r', long = "read-only")]
     pub read_only: bool,
@@ -46,7 +68,8 @@ pub struct CliArgs {
 }
 
 /// Explicit initial view mode override requested from the CLI.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ViewMode {
     /// Projected rich Markdown view.
     Rich,
@@ -55,7 +78,8 @@ pub enum ViewMode {
 }
 
 /// Initial sidebar state requested from the CLI.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SidebarOption {
     /// Open the heading outline panel.
     Outline,
@@ -66,7 +90,8 @@ pub enum SidebarOption {
 }
 
 /// Initial appearance selection requested from the CLI.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AppearanceOption {
     /// Follow the operating system appearance.
     Auto,
@@ -77,7 +102,7 @@ pub enum AppearanceOption {
 }
 
 /// One-based line and optional one-based column target inside a source buffer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SourceLocation {
     /// One-based line number.
     pub line: usize,
@@ -132,7 +157,8 @@ impl SourceLocation {
 }
 
 /// A document target resolved from CLI arguments.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LaunchFileTarget {
     /// Existing file on disk to load into a tab.
     Existing {
@@ -156,7 +182,8 @@ pub enum LaunchFileTarget {
 }
 
 /// Validated startup configuration applied when creating the native window.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct LaunchConfig {
     /// Optional app-level directory to open in the Files sidebar.
     pub directory: Option<PathBuf>,
@@ -174,9 +201,12 @@ pub struct LaunchConfig {
     pub theme: Option<String>,
 }
 
-/// Parses process arguments and resolves paths and stdin into a [`LaunchConfig`].
-pub fn parse_from_env() -> Result<LaunchConfig, String> {
+/// Parses process arguments into either a GUI [`LaunchConfig`] or a headless `ctl` invocation.
+pub fn parse_invocation_from_env() -> Result<CliInvocation, String> {
     let args = CliArgs::parse();
+    if let Some(CliCommand::Ctl(ctl_args)) = args.command {
+        return Ok(CliInvocation::Control(ctl_args));
+    }
     let current_dir = std::env::current_dir()
         .map_err(|error| format!("could not determine working directory: {error}"))?;
     let stdin = io::stdin();
@@ -188,6 +218,17 @@ pub fn parse_from_env() -> Result<LaunchConfig, String> {
             .map(|_| buffer)
             .map_err(|error| format!("could not read standard input as UTF-8: {error}"))
     })
+    .map(CliInvocation::Launch)
+}
+
+/// Parses process arguments and resolves paths and stdin into a [`LaunchConfig`].
+pub fn parse_from_env() -> Result<LaunchConfig, String> {
+    match parse_invocation_from_env()? {
+        CliInvocation::Launch(config) => Ok(config),
+        CliInvocation::Control(_) => {
+            Err("expected GUI launch arguments, found subcommand".to_owned())
+        }
+    }
 }
 
 /// Resolves parsed [`CliArgs`] against `base_dir` and a pluggable stdin reader.
@@ -345,7 +386,7 @@ pub fn parse_path_and_location(
     )
 }
 
-fn parse_positive_usize(segment: &str) -> Option<usize> {
+pub(crate) fn parse_positive_usize(segment: &str) -> Option<usize> {
     if segment.is_empty() || !segment.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }

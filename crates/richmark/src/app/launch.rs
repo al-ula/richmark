@@ -60,7 +60,7 @@ impl RichmarkApp {
         app
     }
 
-    fn apply_launch_config(
+    pub(crate) fn apply_launch_config(
         &mut self,
         config: LaunchConfig,
         window: &mut Window,
