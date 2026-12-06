@@ -1,7 +1,7 @@
 use crate::RichmarkApp;
 use crate::app::commands::{
     ActiveDocumentStats, ActiveExternalChangePending, ActiveStatusNotice, ActiveTabIndex,
-    ActiveTabIsBinary, ActiveTabIsReadOnly, AppCommand, FooterVisible, SourceRevealed,
+    ActiveTabIsBinary, ActiveTabIsReadOnly, AppCommand, EditorQuery, FooterVisible, SourceRevealed,
 };
 use crate::document_tab::DocumentTab;
 use gpui_kit::assets::IconName;
@@ -10,12 +10,19 @@ use gpui_kit::component::separator::Separator;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, ClickEvent, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, Styled as _, div, px,
 };
+use gpui_rich::gpui::view::ViewState;
+use gpui_rich::model::command::RichCommand;
+
+const ZOOM_MIN: f32 = 0.5;
+const ZOOM_MAX: f32 = 2.0;
+const ZOOM_STEP: f32 = 0.1;
+const ZOOM_EPSILON: f32 = 0.001;
 
 /// Renders the centered notice pane shown when an unsupported binary file tab is active.
 pub fn render_binary_notice(tab: &DocumentTab, context: &mut Context<RichmarkApp>) -> AnyElement {
@@ -140,6 +147,12 @@ pub fn render_footer_bar(
     let read_only = app.query(ActiveTabIsReadOnly, context);
     let stats = app.query(ActiveDocumentStats, context);
     let status_notice = app.query(ActiveStatusNotice, context);
+    let zoom = app
+        .query(EditorQuery(ViewState), context)
+        .map_or(1.0, |snapshot| snapshot.zoom);
+    let zoom_percent = (zoom * 100.0).round() as u32;
+    let zoom_label = format!("{zoom_percent}%");
+    let is_default_zoom = (zoom - 1.0).abs() < ZOOM_EPSILON;
     let metric_label = app.status_metric().format(stats);
     let cursor_label = format!("Ln {}, Col {}", stats.line, stats.column);
 
@@ -202,6 +215,59 @@ pub fn render_footer_bar(
             })
             .right(Separator::vertical().h(px(12.0)))
             .right("UTF-8")
+            .right(Separator::vertical().h(px(12.0)))
+            .right(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(
+                        Button::new("footer-zoom-out")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Minus)
+                            .tooltip("Zoom out")
+                            .disabled(zoom <= ZOOM_MIN + ZOOM_EPSILON)
+                            .on_click(context.listener(|this, _event, _window, context| {
+                                this.dispatch_command(
+                                    AppCommand::Editor(RichCommand::AdjustZoom(-ZOOM_STEP)),
+                                    context,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new("footer-zoom-reset")
+                            .ghost()
+                            .xsmall()
+                            .min_w(px(40.0))
+                            .label(zoom_label)
+                            .tooltip(if is_default_zoom {
+                                "Zoom level"
+                            } else {
+                                "Reset zoom"
+                            })
+                            .on_click(context.listener(|this, _event, _window, context| {
+                                this.dispatch_command(
+                                    AppCommand::Editor(RichCommand::ResetZoom),
+                                    context,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new("footer-zoom-in")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Plus)
+                            .tooltip("Zoom in")
+                            .disabled(zoom >= ZOOM_MAX - ZOOM_EPSILON)
+                            .on_click(context.listener(|this, _event, _window, context| {
+                                this.dispatch_command(
+                                    AppCommand::Editor(RichCommand::AdjustZoom(ZOOM_STEP)),
+                                    context,
+                                );
+                            })),
+                    ),
+            )
             .into_any_element(),
     )
 }
