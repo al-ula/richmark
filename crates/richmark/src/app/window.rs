@@ -1,7 +1,7 @@
 #[cfg(not(target_family = "wasm"))]
 use super::commands::SaveAs;
 use super::commands::{
-    AppCommand, CloseTab, NewTab, OpenCommandLauncher, OpenFile, OpenSettings,
+    AppCommand, CloseTab, NewTab, OpenCommandLauncher, OpenFile, OpenKeymap, OpenSettings,
     RICHMARK_KEY_CONTEXT, Save, SidebarOpen, SourceRevealed, ToggleSidebar, ToggleSourceMode,
 };
 use crate::RichmarkApp;
@@ -67,6 +67,9 @@ impl Render for RichmarkApp {
             )
             .on_action(context.listener(|this, _: &OpenSettings, window, context| {
                 this.open_settings(window, context);
+            }))
+            .on_action(context.listener(|this, _: &OpenKeymap, window, context| {
+                this.open_keymap(window, context);
             }))
             .on_action(
                 context.listener(|this, _: &OpenCommandLauncher, window, context| {

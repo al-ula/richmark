@@ -208,6 +208,9 @@ pub(super) enum LauncherAction {
     SetSoftBreaksVisible(bool),
     SetHardBreakMarkersVisible(bool),
     OpenSettings,
+    OpenKeymap,
+    #[cfg(not(target_family = "wasm"))]
+    OpenKeymapFile,
     SetThemeSelection(ThemeSelection),
     ApplyTheme {
         mode: ThemeMode,
@@ -326,6 +329,13 @@ pub(super) fn execute_action(
         }
         LauncherAction::OpenSettings => {
             app.open_settings(window, app_context);
+        }
+        LauncherAction::OpenKeymap => {
+            app.open_keymap(window, app_context);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        LauncherAction::OpenKeymapFile => {
+            app.dispatch_command_in_window(AppCommand::OpenKeymapFile, window, app_context);
         }
         LauncherAction::SetThemeSelection(selection) => {
             app.dispatch_command_in_window(

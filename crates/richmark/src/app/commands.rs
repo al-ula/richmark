@@ -1,9 +1,11 @@
 //! Commands and read-only queries for the Richmark app shell.
 
+use super::keymap::{KeymapSnapshot, init_keymap};
+use super::persistence::KeymapConfig;
 use crate::RichmarkApp;
 use crate::document_tab::{DocumentStats, OutlineHeading, StatusMetric};
 use gpui_kit::component::ThemeMode;
-use gpui_kit::{App, KeyBinding, SharedString};
+use gpui_kit::{App, SharedString};
 use gpui_rich::gpui::view::{ExtensionRequest, ViewQuery};
 use gpui_rich::model::command::RichCommand;
 use gpui_rich::model::extensions::syntax::SyntaxHighlightStatusQuery;
@@ -22,45 +24,16 @@ gpui_kit::actions!(
         ToggleSourceMode,
         ToggleSidebar,
         OpenSettings,
+        OpenKeymap,
         OpenCommandLauncher,
     ]
 );
 #[cfg(not(target_family = "wasm"))]
 gpui_kit::actions!(richmark, [SaveAs]);
 
-/// Registers Richmark application keybindings scoped to [`RICHMARK_KEY_CONTEXT`].
+/// Registers default Richmark and `gpui-rich` keybindings.
 pub fn register_keybindings(context: &mut App) {
-    let key_context = Some(RICHMARK_KEY_CONTEXT);
-    // Match the runtime host OS so WebAssembly builds follow macOS vs non-macOS conventions.
-    let bindings = if context.platform_info().is_mac() {
-        vec![
-            KeyBinding::new("cmd-n", NewTab, key_context),
-            KeyBinding::new("cmd-o", OpenFile, key_context),
-            KeyBinding::new("cmd-w", CloseTab, key_context),
-            KeyBinding::new("cmd-s", Save, key_context),
-            #[cfg(not(target_family = "wasm"))]
-            KeyBinding::new("cmd-shift-s", SaveAs, key_context),
-            KeyBinding::new("cmd-/", ToggleSourceMode, key_context),
-            KeyBinding::new("cmd-shift-b", ToggleSidebar, key_context),
-            KeyBinding::new("cmd-,", OpenSettings, key_context),
-            KeyBinding::new("cmd-shift-p", OpenCommandLauncher, key_context),
-        ]
-    } else {
-        vec![
-            KeyBinding::new("ctrl-n", NewTab, key_context),
-            KeyBinding::new("ctrl-o", OpenFile, key_context),
-            KeyBinding::new("ctrl-w", CloseTab, key_context),
-            KeyBinding::new("ctrl-s", Save, key_context),
-            #[cfg(not(target_family = "wasm"))]
-            KeyBinding::new("ctrl-shift-s", SaveAs, key_context),
-            KeyBinding::new("ctrl-/", ToggleSourceMode, key_context),
-            KeyBinding::new("ctrl-shift-b", ToggleSidebar, key_context),
-            KeyBinding::new("ctrl-,", OpenSettings, key_context),
-            KeyBinding::new("ctrl-shift-p", OpenCommandLauncher, key_context),
-        ]
-    };
-
-    context.bind_keys(bindings);
+    init_keymap(KeymapConfig::default(), context);
 }
 
 /// Which panel is active inside the collapsible sidebar.
@@ -196,6 +169,18 @@ pub enum AppCommand {
     SetThemeSelection(ThemeSelection),
     /// Reset all user-editable settings back to their default values.
     ResetSettings,
+    /// Override keystroke bindings for `action_id` (empty list unbinds the action).
+    SetKeybinding {
+        action_id: String,
+        keys: Vec<String>,
+    },
+    /// Reset a single action's keybinding back to its platform default.
+    ResetKeybinding(String),
+    /// Reset all user keymap overrides back to platform defaults.
+    ResetKeymap,
+    /// Ensure `keymap.json` exists and open it in the system default application.
+    #[cfg(not(target_family = "wasm"))]
+    OpenKeymapFile,
     /// Run an editor command through the active editor's normal user dispatch path.
     Editor(RichCommand),
 }
@@ -433,6 +418,17 @@ impl AppQuery for ThemeSettings {
 
     fn execute(self, _app: &RichmarkApp, context: &App) -> Self::Output {
         super::theme_settings::snapshot(context)
+    }
+}
+
+/// All managed keybindings, active overrides, and detected conflicts.
+pub struct KeymapSettings;
+
+impl AppQuery for KeymapSettings {
+    type Output = KeymapSnapshot;
+
+    fn execute(self, _app: &RichmarkApp, context: &App) -> Self::Output {
+        super::keymap::snapshot(context)
     }
 }
 

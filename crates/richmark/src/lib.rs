@@ -19,4 +19,5 @@ pub mod web;
 
 pub use app::RichmarkApp;
 pub use app::commands::register_keybindings;
+pub use app::keymap::init_keymap;
 pub use app::theme_settings::register_bundled_themes;

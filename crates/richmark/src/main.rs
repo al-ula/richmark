@@ -9,7 +9,6 @@ fn main() {
         App, AppContext as _, AssetSource, Bounds, SharedString, WindowBounds, WindowOptions, px,
         size,
     };
-    use gpui_rich::gpui::view::register_default_keybindings;
     use richmark::RichmarkApp;
     use richmark::chrome::RichmarkIcons;
     use std::borrow::Cow;
@@ -46,14 +45,14 @@ fn main() {
             gpui_kit::init(context);
             richmark::register_bundled_themes(context);
             let initial_settings = richmark::app::persistence::load_settings();
+            let initial_keymap = richmark::app::persistence::load_keymap();
             let initial_state = richmark::app::persistence::load_state();
             richmark::app::persistence::apply_persisted_themes_and_settings(
                 &initial_settings,
                 context,
             );
             Theme::set_scrollbar_mode(ScrollbarMode::Hover, context);
-            register_default_keybindings(context);
-            richmark::register_keybindings(context);
+            richmark::init_keymap(initial_keymap, context);
 
             let window_bounds = initial_state
                 .window

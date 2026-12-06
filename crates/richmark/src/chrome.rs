@@ -2,6 +2,7 @@
 
 mod close_confirm;
 mod command_launcher;
+mod keymap;
 mod menu;
 mod panes;
 mod settings;
@@ -11,6 +12,7 @@ pub use self::close_confirm::{
     UnsavedDocumentEntry, open_multi_close_dialog, open_single_close_dialog,
 };
 pub use self::command_launcher::open_command_launcher;
+pub use self::keymap::open_keymap_dialog;
 use self::menu::render_app_menu;
 #[cfg(not(target_family = "wasm"))]
 use self::menu::{append_open_recent_menu, command_item};

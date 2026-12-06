@@ -87,129 +87,756 @@ actions!(
     ]
 );
 
+/// Static metadata and action constructor for a [`RichDocumentView`] keybinding.
+#[derive(Clone, Copy)]
+pub struct RichDocumentKeybindingSpec {
+    /// Stable action identifier (for example `"rich_document::ToggleBold"`).
+    pub action_id: &'static str,
+    /// Concise human-readable action label.
+    pub label: &'static str,
+    /// Logical group name (`"Editing"`, `"Formatting"`, `"Navigation"`, or `"Tables"`).
+    pub group: &'static str,
+    /// Subgroup label within [`Self::group`].
+    pub section: &'static str,
+    /// Default keystroke chords for the target platform (empty when unbound by default).
+    pub default_keys: &'static [&'static str],
+    /// Constructs a boxed GPUI [`gpui_kit::Action`] instance for keymap registration.
+    pub build_action: fn() -> Box<dyn gpui_kit::Action>,
+}
+
+macro_rules! doc_key_spec {
+    ($is_mac:expr, $action:ident, $label:expr, $group:expr, $section:expr, $mac:expr, $other:expr) => {
+        RichDocumentKeybindingSpec {
+            action_id: concat!("rich_document::", stringify!($action)),
+            label: $label,
+            group: $group,
+            section: $section,
+            default_keys: if $is_mac { $mac } else { $other },
+            build_action: || Box::new($action),
+        }
+    };
+}
+
+/// Returns the catalog of [`RichDocumentView`] actions and their platform default keybindings.
+pub fn default_keybinding_specs(is_mac: bool) -> Vec<RichDocumentKeybindingSpec> {
+    vec![
+        // Editing: History & Clipboard
+        doc_key_spec!(
+            is_mac,
+            Undo,
+            "Undo",
+            "Editing",
+            "History & Clipboard",
+            &["cmd-z"],
+            &["ctrl-z"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            Redo,
+            "Redo",
+            "Editing",
+            "History & Clipboard",
+            &["cmd-shift-z", "cmd-y"],
+            &["ctrl-shift-z", "ctrl-y"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            Copy,
+            "Copy",
+            "Editing",
+            "History & Clipboard",
+            &["cmd-c"],
+            &["ctrl-c"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            Cut,
+            "Cut",
+            "Editing",
+            "History & Clipboard",
+            &["cmd-x"],
+            &["ctrl-x"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            Paste,
+            "Paste",
+            "Editing",
+            "History & Clipboard",
+            &["cmd-v"],
+            &["ctrl-v"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            PastePlainText,
+            "Paste Plain Text",
+            "Editing",
+            "History & Clipboard",
+            &["cmd-shift-v"],
+            &["ctrl-shift-v"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            SelectAll,
+            "Select All",
+            "Editing",
+            "History & Clipboard",
+            &["cmd-a"],
+            &["ctrl-a"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            ClearSelection,
+            "Clear Selection",
+            "Editing",
+            "History & Clipboard",
+            &["escape"],
+            &["escape"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            TriggerCompletion,
+            "Trigger Completion",
+            "Editing",
+            "History & Clipboard",
+            &["ctrl-space"],
+            &["ctrl-space"]
+        ),
+        // Editing: Input & Deletion
+        doc_key_spec!(
+            is_mac,
+            Backspace,
+            "Backspace",
+            "Editing",
+            "Input & Deletion",
+            &["backspace"],
+            &["backspace"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            Delete,
+            "Delete",
+            "Editing",
+            "Input & Deletion",
+            &["delete"],
+            &["delete"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            BackspaceWord,
+            "Delete Word Backward",
+            "Editing",
+            "Input & Deletion",
+            &["alt-backspace"],
+            &["ctrl-backspace"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            DeleteWord,
+            "Delete Word Forward",
+            "Editing",
+            "Input & Deletion",
+            &["alt-delete"],
+            &["ctrl-delete"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            Enter,
+            "New Paragraph",
+            "Editing",
+            "Input & Deletion",
+            &["enter"],
+            &["enter"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            SoftBreak,
+            "Soft Line Break",
+            "Editing",
+            "Input & Deletion",
+            &["shift-enter"],
+            &["shift-enter"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            ExitBlock,
+            "Exit Block",
+            "Editing",
+            "Input & Deletion",
+            &["cmd-enter"],
+            &["ctrl-enter"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            Indent,
+            "Indent",
+            "Editing",
+            "Input & Deletion",
+            &["tab"],
+            &["tab"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            Outdent,
+            "Outdent",
+            "Editing",
+            "Input & Deletion",
+            &["shift-tab"],
+            &["shift-tab"]
+        ),
+        // Formatting: Inline Styles
+        doc_key_spec!(
+            is_mac,
+            ToggleBold,
+            "Bold",
+            "Formatting",
+            "Inline Styles",
+            &["cmd-b"],
+            &["ctrl-b"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            ToggleItalic,
+            "Italic",
+            "Formatting",
+            "Inline Styles",
+            &["cmd-i"],
+            &["ctrl-i"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            ToggleUnderline,
+            "Underline",
+            "Formatting",
+            "Inline Styles",
+            &["cmd-u"],
+            &["ctrl-u"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            ToggleStrikethrough,
+            "Strikethrough",
+            "Formatting",
+            "Inline Styles",
+            &["cmd-shift-x"],
+            &["ctrl-shift-x"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            ToggleInlineCode,
+            "Inline Code",
+            "Formatting",
+            "Inline Styles",
+            &["cmd-e"],
+            &["ctrl-e"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            ToggleSuperscript,
+            "Superscript",
+            "Formatting",
+            "Inline Styles",
+            &[],
+            &[]
+        ),
+        doc_key_spec!(
+            is_mac,
+            ToggleSubscript,
+            "Subscript",
+            "Formatting",
+            "Inline Styles",
+            &[],
+            &[]
+        ),
+        doc_key_spec!(
+            is_mac,
+            ClearFormatting,
+            "Clear Formatting",
+            "Formatting",
+            "Inline Styles",
+            &["cmd-\\"],
+            &["ctrl-\\"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            IncreaseFontSize,
+            "Increase Font Size",
+            "Formatting",
+            "Inline Styles",
+            &["cmd-shift-."],
+            &["ctrl-shift-."]
+        ),
+        doc_key_spec!(
+            is_mac,
+            DecreaseFontSize,
+            "Decrease Font Size",
+            "Formatting",
+            "Inline Styles",
+            &["cmd-shift-,"],
+            &["ctrl-shift-,"]
+        ),
+        // Formatting: Blocks & Lists
+        doc_key_spec!(
+            is_mac,
+            SetHeading1,
+            "Heading 1",
+            "Formatting",
+            "Blocks & Lists",
+            &["cmd-alt-1"],
+            &["ctrl-alt-1"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            SetHeading2,
+            "Heading 2",
+            "Formatting",
+            "Blocks & Lists",
+            &["cmd-alt-2"],
+            &["ctrl-alt-2"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            SetHeading3,
+            "Heading 3",
+            "Formatting",
+            "Blocks & Lists",
+            &["cmd-alt-3"],
+            &["ctrl-alt-3"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            SetParagraph,
+            "Paragraph",
+            "Formatting",
+            "Blocks & Lists",
+            &["cmd-alt-0"],
+            &["ctrl-alt-0"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            ToggleBulletList,
+            "Bullet List",
+            "Formatting",
+            "Blocks & Lists",
+            &["cmd-shift-8"],
+            &["ctrl-shift-8"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            ToggleOrderedList,
+            "Ordered List",
+            "Formatting",
+            "Blocks & Lists",
+            &["cmd-shift-7"],
+            &["ctrl-shift-7"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            ToggleChecklist,
+            "Checklist",
+            "Formatting",
+            "Blocks & Lists",
+            &["cmd-shift-9"],
+            &["ctrl-shift-9"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            ToggleBlockquote,
+            "Blockquote",
+            "Formatting",
+            "Blocks & Lists",
+            &[],
+            &[]
+        ),
+        doc_key_spec!(
+            is_mac,
+            ToggleCodeBlock,
+            "Code Block",
+            "Formatting",
+            "Blocks & Lists",
+            &[],
+            &[]
+        ),
+        doc_key_spec!(
+            is_mac,
+            InsertHorizontalRule,
+            "Horizontal Rule",
+            "Formatting",
+            "Blocks & Lists",
+            &[],
+            &[]
+        ),
+        // Formatting: Alignment
+        doc_key_spec!(
+            is_mac,
+            AlignLeft,
+            "Align Left",
+            "Formatting",
+            "Alignment",
+            &["cmd-shift-l"],
+            &["ctrl-shift-l"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            AlignCenter,
+            "Align Center",
+            "Formatting",
+            "Alignment",
+            &["cmd-shift-e"],
+            &["ctrl-shift-e"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            AlignRight,
+            "Align Right",
+            "Formatting",
+            "Alignment",
+            &["cmd-shift-r"],
+            &["ctrl-shift-r"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            AlignJustify,
+            "Align Justify",
+            "Formatting",
+            "Alignment",
+            &["cmd-shift-j"],
+            &["ctrl-shift-j"]
+        ),
+        // Navigation: Cursor
+        doc_key_spec!(
+            is_mac,
+            MoveLeft,
+            "Move Left",
+            "Navigation",
+            "Cursor",
+            &["left"],
+            &["left"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            MoveRight,
+            "Move Right",
+            "Navigation",
+            "Cursor",
+            &["right"],
+            &["right"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            MoveUp,
+            "Move Up",
+            "Navigation",
+            "Cursor",
+            &["up"],
+            &["up"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            MoveDown,
+            "Move Down",
+            "Navigation",
+            "Cursor",
+            &["down"],
+            &["down"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            MoveWordLeft,
+            "Move Word Left",
+            "Navigation",
+            "Cursor",
+            &["alt-left"],
+            &["ctrl-left"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            MoveWordRight,
+            "Move Word Right",
+            "Navigation",
+            "Cursor",
+            &["alt-right"],
+            &["ctrl-right"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            MoveLineStart,
+            "Move to Line Start",
+            "Navigation",
+            "Cursor",
+            &["home", "cmd-left"],
+            &["home"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            MoveLineEnd,
+            "Move to Line End",
+            "Navigation",
+            "Cursor",
+            &["end", "cmd-right"],
+            &["end"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            MoveDocStart,
+            "Move to Document Start",
+            "Navigation",
+            "Cursor",
+            &["cmd-up"],
+            &["ctrl-home"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            MoveDocEnd,
+            "Move to Document End",
+            "Navigation",
+            "Cursor",
+            &["cmd-down"],
+            &["ctrl-end"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            PageUp,
+            "Page Up",
+            "Navigation",
+            "Cursor",
+            &["pageup"],
+            &["pageup"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            PageDown,
+            "Page Down",
+            "Navigation",
+            "Cursor",
+            &["pagedown"],
+            &["pagedown"]
+        ),
+        // Navigation: Selection
+        doc_key_spec!(
+            is_mac,
+            SelectLeft,
+            "Select Left",
+            "Navigation",
+            "Selection",
+            &["shift-left"],
+            &["shift-left"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            SelectRight,
+            "Select Right",
+            "Navigation",
+            "Selection",
+            &["shift-right"],
+            &["shift-right"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            SelectUp,
+            "Select Up",
+            "Navigation",
+            "Selection",
+            &["shift-up"],
+            &["shift-up"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            SelectDown,
+            "Select Down",
+            "Navigation",
+            "Selection",
+            &["shift-down"],
+            &["shift-down"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            SelectWordLeft,
+            "Select Word Left",
+            "Navigation",
+            "Selection",
+            &["alt-shift-left"],
+            &["ctrl-shift-left"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            SelectWordRight,
+            "Select Word Right",
+            "Navigation",
+            "Selection",
+            &["alt-shift-right"],
+            &["ctrl-shift-right"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            SelectLineStart,
+            "Select to Line Start",
+            "Navigation",
+            "Selection",
+            &["shift-home", "cmd-shift-left"],
+            &["shift-home"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            SelectLineEnd,
+            "Select to Line End",
+            "Navigation",
+            "Selection",
+            &["shift-end", "cmd-shift-right"],
+            &["shift-end"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            SelectDocStart,
+            "Select to Document Start",
+            "Navigation",
+            "Selection",
+            &["cmd-shift-up"],
+            &["ctrl-shift-home"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            SelectDocEnd,
+            "Select to Document End",
+            "Navigation",
+            "Selection",
+            &["cmd-shift-down"],
+            &["ctrl-shift-end"]
+        ),
+        // Navigation: Viewport
+        doc_key_spec!(
+            is_mac,
+            ZoomIn,
+            "Zoom In",
+            "Navigation",
+            "Viewport",
+            &["cmd-="],
+            &["ctrl-="]
+        ),
+        doc_key_spec!(
+            is_mac,
+            ZoomOut,
+            "Zoom Out",
+            "Navigation",
+            "Viewport",
+            &["cmd--"],
+            &["ctrl--"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            ZoomReset,
+            "Reset Zoom",
+            "Navigation",
+            "Viewport",
+            &["cmd-0"],
+            &["ctrl-0"]
+        ),
+        doc_key_spec!(
+            is_mac,
+            ToggleDebugOverlay,
+            "Toggle Debug Overlay",
+            "Navigation",
+            "Viewport",
+            &[],
+            &[]
+        ),
+        // Tables
+        doc_key_spec!(
+            is_mac,
+            InsertTableRowAbove,
+            "Insert Row Above",
+            "Tables",
+            "Rows & Columns",
+            &[],
+            &[]
+        ),
+        doc_key_spec!(
+            is_mac,
+            InsertTableRowBelow,
+            "Insert Row Below",
+            "Tables",
+            "Rows & Columns",
+            &[],
+            &[]
+        ),
+        doc_key_spec!(
+            is_mac,
+            DeleteTableRow,
+            "Delete Row",
+            "Tables",
+            "Rows & Columns",
+            &[],
+            &[]
+        ),
+        doc_key_spec!(
+            is_mac,
+            InsertTableColumnBefore,
+            "Insert Column Before",
+            "Tables",
+            "Rows & Columns",
+            &[],
+            &[]
+        ),
+        doc_key_spec!(
+            is_mac,
+            InsertTableColumnAfter,
+            "Insert Column After",
+            "Tables",
+            "Rows & Columns",
+            &[],
+            &[]
+        ),
+        doc_key_spec!(
+            is_mac,
+            DeleteTableColumn,
+            "Delete Column",
+            "Tables",
+            "Rows & Columns",
+            &[],
+            &[]
+        ),
+        doc_key_spec!(
+            is_mac,
+            MergeTableCells,
+            "Merge Cells",
+            "Tables",
+            "Rows & Columns",
+            &[],
+            &[]
+        ),
+        doc_key_spec!(
+            is_mac,
+            SplitTableCell,
+            "Split Cell",
+            "Tables",
+            "Rows & Columns",
+            &[],
+            &[]
+        ),
+    ]
+}
+
 /// Registers default cross-platform keybindings scoped to [`RICH_DOCUMENT_KEY_CONTEXT`].
 pub fn register_default_keybindings(cx: &mut App) {
-    let context = Some(RICH_DOCUMENT_KEY_CONTEXT);
-    let mut bindings = vec![
-        KeyBinding::new("escape", ClearSelection, context),
-        KeyBinding::new("ctrl-space", TriggerCompletion, context),
-        KeyBinding::new("left", MoveLeft, context),
-        KeyBinding::new("right", MoveRight, context),
-        KeyBinding::new("up", MoveUp, context),
-        KeyBinding::new("down", MoveDown, context),
-        KeyBinding::new("shift-left", SelectLeft, context),
-        KeyBinding::new("shift-right", SelectRight, context),
-        KeyBinding::new("shift-up", SelectUp, context),
-        KeyBinding::new("shift-down", SelectDown, context),
-        KeyBinding::new("home", MoveLineStart, context),
-        KeyBinding::new("end", MoveLineEnd, context),
-        KeyBinding::new("shift-home", SelectLineStart, context),
-        KeyBinding::new("shift-end", SelectLineEnd, context),
-        KeyBinding::new("pageup", PageUp, context),
-        KeyBinding::new("pagedown", PageDown, context),
-        KeyBinding::new("backspace", Backspace, context),
-        KeyBinding::new("delete", Delete, context),
-        KeyBinding::new("enter", Enter, context),
-        KeyBinding::new("shift-enter", SoftBreak, context),
-        KeyBinding::new("tab", Indent, context),
-        KeyBinding::new("shift-tab", Outdent, context),
-    ];
-
+    let context_predicate = gpui_kit::KeyBindingContextPredicate::parse(RICH_DOCUMENT_KEY_CONTEXT)
+        .ok()
+        .map(std::rc::Rc::new);
+    let mut bindings = Vec::new();
     // Use runtime platform detection so WebAssembly builds match the browser host OS.
-    if cx.platform_info().is_mac() {
-        bindings.extend([
-            KeyBinding::new("cmd-c", Copy, context),
-            KeyBinding::new("cmd-x", Cut, context),
-            KeyBinding::new("cmd-v", Paste, context),
-            KeyBinding::new("cmd-shift-v", PastePlainText, context),
-            KeyBinding::new("cmd-a", SelectAll, context),
-            KeyBinding::new("cmd-=", ZoomIn, context),
-            KeyBinding::new("cmd--", ZoomOut, context),
-            KeyBinding::new("cmd-0", ZoomReset, context),
-            KeyBinding::new("cmd-z", Undo, context),
-            KeyBinding::new("cmd-shift-z", Redo, context),
-            KeyBinding::new("cmd-y", Redo, context),
-            KeyBinding::new("cmd-b", ToggleBold, context),
-            KeyBinding::new("cmd-i", ToggleItalic, context),
-            KeyBinding::new("cmd-u", ToggleUnderline, context),
-            KeyBinding::new("cmd-e", ToggleInlineCode, context),
-            KeyBinding::new("cmd-shift-x", ToggleStrikethrough, context),
-            KeyBinding::new("cmd-\\", ClearFormatting, context),
-            KeyBinding::new("cmd-shift-.", IncreaseFontSize, context),
-            KeyBinding::new("cmd-shift-,", DecreaseFontSize, context),
-            KeyBinding::new("cmd-alt-1", SetHeading1, context),
-            KeyBinding::new("cmd-alt-2", SetHeading2, context),
-            KeyBinding::new("cmd-alt-3", SetHeading3, context),
-            KeyBinding::new("cmd-alt-0", SetParagraph, context),
-            KeyBinding::new("cmd-shift-8", ToggleBulletList, context),
-            KeyBinding::new("cmd-shift-7", ToggleOrderedList, context),
-            KeyBinding::new("cmd-shift-9", ToggleChecklist, context),
-            KeyBinding::new("cmd-enter", ExitBlock, context),
-            KeyBinding::new("cmd-shift-l", AlignLeft, context),
-            KeyBinding::new("cmd-shift-e", AlignCenter, context),
-            KeyBinding::new("cmd-shift-r", AlignRight, context),
-            KeyBinding::new("cmd-shift-j", AlignJustify, context),
-            KeyBinding::new("alt-left", MoveWordLeft, context),
-            KeyBinding::new("alt-right", MoveWordRight, context),
-            KeyBinding::new("alt-shift-left", SelectWordLeft, context),
-            KeyBinding::new("alt-shift-right", SelectWordRight, context),
-            KeyBinding::new("cmd-left", MoveLineStart, context),
-            KeyBinding::new("cmd-right", MoveLineEnd, context),
-            KeyBinding::new("cmd-shift-left", SelectLineStart, context),
-            KeyBinding::new("cmd-shift-right", SelectLineEnd, context),
-            KeyBinding::new("cmd-up", MoveDocStart, context),
-            KeyBinding::new("cmd-down", MoveDocEnd, context),
-            KeyBinding::new("cmd-shift-up", SelectDocStart, context),
-            KeyBinding::new("cmd-shift-down", SelectDocEnd, context),
-            KeyBinding::new("alt-backspace", BackspaceWord, context),
-            KeyBinding::new("alt-delete", DeleteWord, context),
-        ]);
-    } else {
-        bindings.extend([
-            KeyBinding::new("ctrl-c", Copy, context),
-            KeyBinding::new("ctrl-x", Cut, context),
-            KeyBinding::new("ctrl-v", Paste, context),
-            KeyBinding::new("ctrl-shift-v", PastePlainText, context),
-            KeyBinding::new("ctrl-a", SelectAll, context),
-            KeyBinding::new("ctrl-=", ZoomIn, context),
-            KeyBinding::new("ctrl--", ZoomOut, context),
-            KeyBinding::new("ctrl-0", ZoomReset, context),
-            KeyBinding::new("ctrl-z", Undo, context),
-            KeyBinding::new("ctrl-shift-z", Redo, context),
-            KeyBinding::new("ctrl-y", Redo, context),
-            KeyBinding::new("ctrl-b", ToggleBold, context),
-            KeyBinding::new("ctrl-i", ToggleItalic, context),
-            KeyBinding::new("ctrl-u", ToggleUnderline, context),
-            KeyBinding::new("ctrl-e", ToggleInlineCode, context),
-            KeyBinding::new("ctrl-shift-x", ToggleStrikethrough, context),
-            KeyBinding::new("ctrl-\\", ClearFormatting, context),
-            KeyBinding::new("ctrl-shift-.", IncreaseFontSize, context),
-            KeyBinding::new("ctrl-shift-,", DecreaseFontSize, context),
-            KeyBinding::new("ctrl-alt-1", SetHeading1, context),
-            KeyBinding::new("ctrl-alt-2", SetHeading2, context),
-            KeyBinding::new("ctrl-alt-3", SetHeading3, context),
-            KeyBinding::new("ctrl-alt-0", SetParagraph, context),
-            KeyBinding::new("ctrl-shift-8", ToggleBulletList, context),
-            KeyBinding::new("ctrl-shift-7", ToggleOrderedList, context),
-            KeyBinding::new("ctrl-shift-9", ToggleChecklist, context),
-            KeyBinding::new("ctrl-enter", ExitBlock, context),
-            KeyBinding::new("ctrl-shift-l", AlignLeft, context),
-            KeyBinding::new("ctrl-shift-e", AlignCenter, context),
-            KeyBinding::new("ctrl-shift-r", AlignRight, context),
-            KeyBinding::new("ctrl-shift-j", AlignJustify, context),
-            KeyBinding::new("ctrl-left", MoveWordLeft, context),
-            KeyBinding::new("ctrl-right", MoveWordRight, context),
-            KeyBinding::new("ctrl-shift-left", SelectWordLeft, context),
-            KeyBinding::new("ctrl-shift-right", SelectWordRight, context),
-            KeyBinding::new("ctrl-home", MoveDocStart, context),
-            KeyBinding::new("ctrl-end", MoveDocEnd, context),
-            KeyBinding::new("ctrl-shift-home", SelectDocStart, context),
-            KeyBinding::new("ctrl-shift-end", SelectDocEnd, context),
-            KeyBinding::new("ctrl-backspace", BackspaceWord, context),
-            KeyBinding::new("ctrl-delete", DeleteWord, context),
-        ]);
+    for spec in default_keybinding_specs(cx.platform_info().is_mac()) {
+        for &keystroke in spec.default_keys {
+            if let Ok(binding) = KeyBinding::load(
+                keystroke,
+                (spec.build_action)(),
+                context_predicate.clone(),
+                false,
+                None,
+                cx,
+            ) {
+                bindings.push(binding);
+            }
+        }
     }
-
     cx.bind_keys(bindings);
 }
 

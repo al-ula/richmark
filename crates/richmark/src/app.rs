@@ -7,6 +7,7 @@ pub mod commands;
 #[cfg(not(target_family = "wasm"))]
 mod directory;
 mod files;
+pub mod keymap;
 #[cfg(not(target_family = "wasm"))]
 mod launch;
 pub mod persistence;
@@ -250,6 +251,12 @@ impl RichmarkApp {
                 | AppCommand::CycleStatusMetric
                 | AppCommand::ResetSettings
         );
+        let persist_keymap = matches!(
+            command,
+            AppCommand::SetKeybinding { .. }
+                | AppCommand::ResetKeybinding(_)
+                | AppCommand::ResetKeymap
+        );
         let persist_state = matches!(
             command,
             AppCommand::SetSourceRevealed(_)
@@ -287,6 +294,9 @@ impl RichmarkApp {
         if outcome == CommandOutcome::Executed {
             if persist_settings {
                 self.persist_settings_now(context);
+            }
+            if persist_keymap && self.persistence_enabled {
+                persistence::save_keymap(&keymap::current_config(context));
             }
             if persist_state {
                 self.persist_state_now(context);
@@ -382,6 +392,41 @@ impl RichmarkApp {
                     CommandOutcome::Executed
                 } else {
                     CommandOutcome::NoOp
+                }
+            }
+            AppCommand::SetKeybinding { action_id, keys } => {
+                let outcome = keymap::set_action_bindings(&action_id, keys, context);
+                if outcome == CommandOutcome::Executed {
+                    context.notify();
+                }
+                outcome
+            }
+            AppCommand::ResetKeybinding(action_id) => {
+                let outcome = keymap::reset_action_binding(&action_id, context);
+                if outcome == CommandOutcome::Executed {
+                    context.notify();
+                }
+                outcome
+            }
+            AppCommand::ResetKeymap => {
+                let outcome = keymap::reset_all_bindings(context);
+                if outcome == CommandOutcome::Executed {
+                    context.notify();
+                }
+                outcome
+            }
+            #[cfg(not(target_family = "wasm"))]
+            AppCommand::OpenKeymapFile => {
+                let config = keymap::current_config(context);
+                match persistence::ensure_keymap_file(&config) {
+                    Ok(path) => {
+                        context.open_with_system(&path);
+                        CommandOutcome::Executed
+                    }
+                    Err(error) => {
+                        eprintln!("richmark: failed to prepare keymap file: {error}");
+                        CommandOutcome::RejectedByPolicy
+                    }
                 }
             }
             AppCommand::SetSourceRevealed(revealed) => match self.query(SourceRevealed, context) {
@@ -728,6 +773,11 @@ impl RichmarkApp {
             }
         }
         crate::chrome::open_settings_dialog(context.entity().downgrade(), window, context);
+    }
+
+    /// Opens the modal keymap dialog for viewing and customizing keyboard shortcuts.
+    pub fn open_keymap(&mut self, window: &mut Window, context: &mut Context<Self>) {
+        crate::chrome::open_keymap_dialog(context.entity().downgrade(), window, context);
     }
 
     /// Opens the modal command launcher palette.

@@ -3,8 +3,8 @@
 use crate::RichmarkApp;
 use crate::app::commands::{
     ActiveTabIsBinary, ActiveTabIsReadOnly, AppCommand, CloseTab, CollapsibleHeadings,
-    FooterVisible, NewTab, OpenCommandLauncher, OpenFile, OpenSettings, Save, SidebarOpen,
-    SourceRevealed, ToggleSidebar, ToggleSourceMode,
+    FooterVisible, NewTab, OpenCommandLauncher, OpenFile, OpenKeymap, OpenSettings, Save,
+    SidebarOpen, SourceRevealed, ToggleSidebar, ToggleSourceMode,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::app::commands::{OpenDirectoryPath, RecentDirectories, RecentFiles, SaveAs};
@@ -200,6 +200,7 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
             .separator()
             .item(PopupMenuItem::new("Command Palette…").action(Box::new(OpenCommandLauncher)))
             .item(PopupMenuItem::new("Settings…").action(Box::new(OpenSettings)))
+            .item(PopupMenuItem::new("Keymap…").action(Box::new(OpenKeymap)))
         })
         .into_any_element()
 }

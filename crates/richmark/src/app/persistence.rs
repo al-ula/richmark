@@ -14,6 +14,7 @@ use super::commands::{SidebarPanel, ThemeSelection};
 use crate::document_tab::StatusMetric;
 use gpui_kit::{Bounds, Point, Size, WindowBounds, px};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 #[cfg(not(target_family = "wasm"))]
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -63,6 +64,30 @@ impl Default for AppSettings {
             hard_break_markers_visible: false,
             collapsible_headings: true,
             status_metric: StatusMetric::default(),
+        }
+    }
+}
+
+/// User keybinding overrides stored in `keymap.json` (or `localStorage` on web).
+///
+/// Keys are stable action identifiers (such as `"richmark::ToggleSidebar"` or
+/// `"rich_document::ToggleBold"`). Each entry maps to the active keystroke chords
+/// for that action, where an empty list explicitly unbinds the action.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeymapConfig {
+    /// Schema version for forward compatibility.
+    pub version: u32,
+    /// Sparse per-action keystroke overrides.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub bindings: BTreeMap<String, Vec<String>>,
+}
+
+impl Default for KeymapConfig {
+    fn default() -> Self {
+        Self {
+            version: SCHEMA_VERSION,
+            bindings: BTreeMap::new(),
         }
     }
 }
@@ -271,6 +296,36 @@ pub fn save_settings(settings: &AppSettings) {
     {
         web::save_settings(settings);
     }
+}
+
+/// Loads persisted user keymap overrides, falling back to defaults when missing or invalid.
+pub fn load_keymap() -> KeymapConfig {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        native::load_keymap()
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        web::load_keymap()
+    }
+}
+
+/// Persists user keymap overrides to `keymap.json` (or `localStorage` on web).
+pub fn save_keymap(keymap: &KeymapConfig) {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        native::save_keymap(keymap);
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        web::save_keymap(keymap);
+    }
+}
+
+/// Ensures `keymap.json` exists under the native config directory and returns its path.
+#[cfg(not(target_family = "wasm"))]
+pub fn ensure_keymap_file(keymap: &KeymapConfig) -> std::io::Result<PathBuf> {
+    native::ensure_keymap_file(keymap)
 }
 
 /// Loads persisted session state, falling back to defaults when missing or invalid.

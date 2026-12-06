@@ -100,8 +100,7 @@ pub fn open_settings_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, c
 
         let viewport_height = f32::from(window.viewport_size().height);
         let max_body_height = (viewport_height - DIALOG_VERTICAL_CHROME_ALLOWANCE)
-            .max(DIALOG_BODY_MIN_HEIGHT)
-            .min(DIALOG_BODY_MAX_HEIGHT);
+            .clamp(DIALOG_BODY_MIN_HEIGHT, DIALOG_BODY_MAX_HEIGHT);
         let body_height = px(max_body_height);
 
         let theme = context.theme();

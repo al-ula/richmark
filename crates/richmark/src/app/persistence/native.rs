@@ -1,6 +1,8 @@
 //! Native desktop filesystem persistence using atomic writes under OS config and state dirs.
 
-use super::{AppSettings, AppState, RecoverySnapshot, SCHEMA_VERSION, sanitize_theme_filename};
+use super::{
+    AppSettings, AppState, KeymapConfig, RecoverySnapshot, SCHEMA_VERSION, sanitize_theme_filename,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::HashSet;
@@ -11,6 +13,7 @@ use tempfile::NamedTempFile;
 
 const APP_DIR_NAME: &str = "richmark";
 const SETTINGS_FILE: &str = "settings.json";
+const KEYMAP_FILE: &str = "keymap.json";
 const STATE_FILE: &str = "state.json";
 const THEMES_DIR: &str = "themes";
 const RECOVERY_DIR: &str = "recovery";
@@ -45,6 +48,10 @@ impl PersistenceDirs {
         self.config.join(SETTINGS_FILE)
     }
 
+    fn keymap_path(&self) -> PathBuf {
+        self.config.join(KEYMAP_FILE)
+    }
+
     fn themes_dir(&self) -> PathBuf {
         self.config.join(THEMES_DIR)
     }
@@ -74,6 +81,34 @@ pub(super) fn save_settings(settings: &AppSettings) {
         return;
     };
     save_settings_to(&dirs, settings);
+}
+
+pub(super) fn load_keymap() -> KeymapConfig {
+    let Some(dirs) = PersistenceDirs::resolve() else {
+        return KeymapConfig::default();
+    };
+    load_keymap_from(&dirs)
+}
+
+pub(super) fn save_keymap(keymap: &KeymapConfig) {
+    let Some(dirs) = PersistenceDirs::resolve() else {
+        return;
+    };
+    save_keymap_to(&dirs, keymap);
+}
+
+pub(super) fn ensure_keymap_file(keymap: &KeymapConfig) -> std::io::Result<PathBuf> {
+    let dirs = PersistenceDirs::resolve().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "could not resolve richmark config directory",
+        )
+    })?;
+    let path = dirs.keymap_path();
+    if !path.exists() {
+        write_json_atomic(&path, keymap)?;
+    }
+    Ok(path)
 }
 
 pub(super) fn load_state() -> AppState {
@@ -165,6 +200,28 @@ fn load_settings_from(dirs: &PersistenceDirs) -> AppSettings {
 fn save_settings_to(dirs: &PersistenceDirs, settings: &AppSettings) {
     if let Err(error) = write_json_atomic(&dirs.settings_path(), settings) {
         eprintln!("richmark: failed to save settings: {error}");
+    }
+}
+
+fn load_keymap_from(dirs: &PersistenceDirs) -> KeymapConfig {
+    let path = dirs.keymap_path();
+    let Some(keymap) = read_json_file::<KeymapConfig>(&path) else {
+        return KeymapConfig::default();
+    };
+    if keymap.version != SCHEMA_VERSION {
+        eprintln!(
+            "richmark: unsupported keymap schema version {} in {}",
+            keymap.version,
+            path.display()
+        );
+        return KeymapConfig::default();
+    }
+    keymap
+}
+
+fn save_keymap_to(dirs: &PersistenceDirs, keymap: &KeymapConfig) {
+    if let Err(error) = write_json_atomic(&dirs.keymap_path(), keymap) {
+        eprintln!("richmark: failed to save keymap: {error}");
     }
 }
 
@@ -441,6 +498,18 @@ mod tests {
         };
         save_state_to(&dirs, &state);
         assert_eq!(load_state_from(&dirs), state);
+
+        let mut keymap = KeymapConfig::default();
+        keymap.bindings.insert(
+            "richmark::ToggleSidebar".to_owned(),
+            vec!["ctrl-b".to_owned()],
+        );
+        keymap
+            .bindings
+            .insert("rich_document::ToggleInlineCode".to_owned(), Vec::new());
+        save_keymap_to(&dirs, &keymap);
+        assert!(dirs.keymap_path().exists());
+        assert_eq!(load_keymap_from(&dirs), keymap);
     }
 
     #[test]
@@ -449,6 +518,9 @@ mod tests {
         fs::create_dir_all(&dirs.config).expect("create config dir");
         fs::write(dirs.settings_path(), "{ not valid json").expect("write corrupt settings");
         assert_eq!(load_settings_from(&dirs), AppSettings::default());
+
+        fs::write(dirs.keymap_path(), "{ not valid json").expect("write corrupt keymap");
+        assert_eq!(load_keymap_from(&dirs), KeymapConfig::default());
 
         fs::create_dir_all(&dirs.state).expect("create state dir");
         fs::write(dirs.state_path(), "{\"version\": 999}").expect("write future state");

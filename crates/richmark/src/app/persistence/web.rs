@@ -1,11 +1,12 @@
 //! WebAssembly `localStorage` persistence for settings, imported themes, and open workspace tabs.
 
-use super::{AppSettings, AppState, SCHEMA_VERSION};
+use super::{AppSettings, AppState, KeymapConfig, SCHEMA_VERSION};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use web_sys::Storage;
 
 const SETTINGS_KEY: &str = "richmark.v1.settings";
+const KEYMAP_KEY: &str = "richmark.v1.keymap";
 const STATE_KEY: &str = "richmark.v1.state";
 const THEMES_KEY: &str = "richmark.v1.themes";
 
@@ -71,6 +72,24 @@ pub(super) fn load_settings() -> AppSettings {
 
 pub(super) fn save_settings(settings: &AppSettings) {
     write_json(SETTINGS_KEY, settings);
+}
+
+pub(super) fn load_keymap() -> KeymapConfig {
+    let Some(keymap) = read_json::<KeymapConfig>(KEYMAP_KEY) else {
+        return KeymapConfig::default();
+    };
+    if keymap.version != SCHEMA_VERSION {
+        log::warn!(
+            "richmark: ignoring keymap with unsupported schema version {}",
+            keymap.version
+        );
+        return KeymapConfig::default();
+    }
+    keymap
+}
+
+pub(super) fn save_keymap(keymap: &KeymapConfig) {
+    write_json(KEYMAP_KEY, keymap);
 }
 
 pub(super) fn load_state() -> AppState {

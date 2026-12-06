@@ -26,8 +26,8 @@ use crate::RichmarkApp;
 use crate::app::commands::{
     ActiveDocumentStats, ActiveExternalChangePending, ActiveTabIndex, ActiveTabIsBinary,
     ActiveWindowTitle, AppCommand, CollapsibleHeadings, EditorQuery, FooterVisible,
-    HardBreakMarkersVisible, SidebarOpen, SoftBreaksVisible, SourceRevealed, TabCount,
-    ThemeSettings,
+    HardBreakMarkersVisible, KeymapSettings, SidebarOpen, SoftBreaksVisible, SourceRevealed,
+    TabCount, ThemeSettings,
 };
 use crate::chrome::RichmarkIcons;
 use gpui_kit::component::scroll::ScrollbarMode;
@@ -36,10 +36,7 @@ use gpui_kit::web::{CanvasFontFallback, WebBackendPreference, WebPlatform};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Application, AssetSource, AsyncApp, Entity, SharedString,
 };
-use gpui_rich::gpui::{
-    shaper::clear_font_resolution_cache,
-    view::{ToolbarState, register_default_keybindings},
-};
+use gpui_rich::gpui::{shaper::clear_font_resolution_cache, view::ToolbarState};
 use gpui_rich::model::command::CommandOutcome;
 use serde::Deserialize;
 use std::borrow::Cow;
@@ -76,6 +73,7 @@ enum WebQuery {
     ActiveDocumentStats,
     ActiveExternalChangePending,
     ThemeSettings,
+    KeymapSettings,
     Editor(WebEditorQuery),
 }
 
@@ -169,6 +167,9 @@ pub fn query_json(query: &str) -> Result<String, JsValue> {
                 }
                 WebQuery::ThemeSettings => {
                     serde_json::to_string(&app.query(ThemeSettings, context))
+                }
+                WebQuery::KeymapSettings => {
+                    serde_json::to_string(&app.query(KeymapSettings, context))
                 }
                 WebQuery::Editor(WebEditorQuery::ToolbarState) => {
                     serde_json::to_string(&app.query(EditorQuery(ToolbarState), context))
@@ -290,11 +291,11 @@ pub fn start(fonts: js_sys::Array) -> Result<(), JsValue> {
         gpui_kit::init(context);
         crate::register_bundled_themes(context);
         let initial_settings = crate::app::persistence::load_settings();
+        let initial_keymap = crate::app::persistence::load_keymap();
         let initial_state = crate::app::persistence::load_state();
         crate::app::persistence::apply_persisted_themes_and_settings(&initial_settings, context);
         Theme::set_scrollbar_mode(ScrollbarMode::Hover, context);
-        register_default_keybindings(context);
-        crate::register_keybindings(context);
+        crate::init_keymap(initial_keymap, context);
 
         if let Err(error) = context.text_system().add_fonts(font_blobs) {
             log::error!("richmark: failed to register web fonts: {error}");

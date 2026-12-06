@@ -9,7 +9,7 @@ use crate::RichmarkApp;
 use crate::app::commands::{
     ActiveExternalChangePending, ActiveOutlineHeadings, ActiveSidebarPanel, ActiveTabIsBinary,
     ActiveTabIsReadOnly, CloseTab, CollapsibleHeadings, FooterVisible, HardBreakMarkersVisible,
-    NewTab, OpenFile, OpenSettings, Save, SidebarOpen, SidebarPanel, SoftBreaksVisible,
+    NewTab, OpenFile, OpenKeymap, OpenSettings, Save, SidebarOpen, SidebarPanel, SoftBreaksVisible,
     SourceRevealed, ToggleSidebar, ToggleSourceMode,
 };
 #[cfg(not(target_family = "wasm"))]
@@ -455,6 +455,33 @@ fn append_appearance_group(catalog: &mut LauncherCatalog, query: &str) {
             .action(Box::new(OpenSettings)),
         &["preferences", "config", "theme", "options"],
         LauncherAction::OpenSettings,
+    );
+
+    group.push(
+        "Open Keymap…",
+        CommandItem::new()
+            .label("Open Keymap…")
+            .icon(IconName::Settings)
+            .action(Box::new(OpenKeymap)),
+        &[
+            "keyboard",
+            "shortcuts",
+            "keybindings",
+            "bindings",
+            "keys",
+            "hotkey",
+        ],
+        LauncherAction::OpenKeymap,
+    );
+
+    #[cfg(not(target_family = "wasm"))]
+    group.push(
+        "Open Keymap File",
+        CommandItem::new()
+            .label("Open Keymap File")
+            .icon(IconName::File),
+        &["keymap.json", "keyboard", "shortcuts", "json", "config"],
+        LauncherAction::OpenKeymapFile,
     );
 
     #[cfg(not(target_family = "wasm"))]
