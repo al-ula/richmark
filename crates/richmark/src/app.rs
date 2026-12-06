@@ -248,6 +248,7 @@ impl RichmarkApp {
                 | AppCommand::SetCollapsibleHeadings(_)
                 | AppCommand::SetStatusMetric(_)
                 | AppCommand::CycleStatusMetric
+                | AppCommand::ResetSettings
         );
         let persist_state = matches!(
             command,
@@ -337,6 +338,51 @@ impl RichmarkApp {
                     context.notify();
                 }
                 outcome
+            }
+            AppCommand::ResetSettings => {
+                let defaults = persistence::AppSettings::default();
+                let mut changed =
+                    theme_settings::reset_to_defaults(context) == CommandOutcome::Executed;
+
+                if self.footer_visible != defaults.footer_visible {
+                    self.footer_visible = defaults.footer_visible;
+                    changed = true;
+                }
+                if self.soft_breaks_visible != defaults.soft_breaks_visible {
+                    self.soft_breaks_visible = defaults.soft_breaks_visible;
+                    for tab in &self.tabs {
+                        tab.set_soft_breaks_visible(defaults.soft_breaks_visible, context);
+                    }
+                    changed = true;
+                }
+                if self.hard_break_markers_visible != defaults.hard_break_markers_visible {
+                    self.hard_break_markers_visible = defaults.hard_break_markers_visible;
+                    for tab in &self.tabs {
+                        tab.set_hard_break_markers_visible(
+                            defaults.hard_break_markers_visible,
+                            context,
+                        );
+                    }
+                    changed = true;
+                }
+                if self.collapsible_headings != defaults.collapsible_headings {
+                    self.collapsible_headings = defaults.collapsible_headings;
+                    for tab in &mut self.tabs {
+                        tab.set_collapsible_headings(defaults.collapsible_headings, context);
+                    }
+                    changed = true;
+                }
+                if self.status_metric != defaults.status_metric {
+                    self.status_metric = defaults.status_metric;
+                    changed = true;
+                }
+
+                if changed {
+                    context.notify();
+                    CommandOutcome::Executed
+                } else {
+                    CommandOutcome::NoOp
+                }
             }
             AppCommand::SetSourceRevealed(revealed) => match self.query(SourceRevealed, context) {
                 None => CommandOutcome::Unsupported,

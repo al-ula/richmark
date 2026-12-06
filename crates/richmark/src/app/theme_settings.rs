@@ -343,6 +343,24 @@ pub(crate) fn set_selection(selection: ThemeSelection, context: &mut App) -> Com
     CommandOutcome::Executed
 }
 
+pub(crate) fn reset_to_defaults(context: &mut App) -> CommandOutcome {
+    let registry = ThemeRegistry::global(context);
+    let default_light = registry.default_light_theme().name.clone();
+    let default_dark = registry.default_dark_theme().name.clone();
+    let preferences = context.global_mut::<ThemePreferences>();
+    if preferences.selection == ThemeSelection::Auto
+        && preferences.light == default_light
+        && preferences.dark == default_dark
+    {
+        return CommandOutcome::NoOp;
+    }
+    preferences.selection = ThemeSelection::Auto;
+    preferences.light = default_light;
+    preferences.dark = default_dark;
+    refresh_theme(context);
+    CommandOutcome::Executed
+}
+
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn apply_cli_theme(
     appearance: Option<ThemeSelection>,
@@ -422,6 +440,9 @@ fn refresh_theme(context: &mut App) {
 }
 
 pub(crate) fn snapshot(context: &App) -> ThemeSettingsSnapshot {
+    let registry = ThemeRegistry::global(context);
+    let default_light = registry.default_light_theme().name.clone();
+    let default_dark = registry.default_dark_theme().name.clone();
     let preferences = context.global::<ThemePreferences>();
     ThemeSettingsSnapshot {
         selection: preferences.selection,
@@ -429,6 +450,8 @@ pub(crate) fn snapshot(context: &App) -> ThemeSettingsSnapshot {
         mode: preferences.effective_mode(),
         light: preferences.light.clone(),
         dark: preferences.dark.clone(),
+        default_light,
+        default_dark,
         available: context.global::<ThemeCatalog>().choices(),
     }
 }

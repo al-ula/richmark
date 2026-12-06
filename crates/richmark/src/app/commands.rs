@@ -191,6 +191,8 @@ pub enum AppCommand {
     AssignTheme { mode: ThemeMode, name: String },
     /// Follow system appearance, or always use the light or dark slot.
     SetThemeSelection(ThemeSelection),
+    /// Reset all user-editable settings back to their default values.
+    ResetSettings,
     /// Run an editor command through the active editor's normal user dispatch path.
     Editor(RichCommand),
 }
@@ -440,6 +442,8 @@ pub struct ThemeSettingsSnapshot {
     pub mode: ThemeMode,
     pub light: SharedString,
     pub dark: SharedString,
+    pub default_light: SharedString,
+    pub default_dark: SharedString,
     pub available: Vec<ThemeChoice>,
 }
 
