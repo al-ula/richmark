@@ -5,7 +5,7 @@
 mod close;
 pub mod commands;
 #[cfg(not(target_family = "wasm"))]
-mod directory;
+pub(crate) mod directory;
 mod files;
 pub mod keymap;
 #[cfg(not(target_family = "wasm"))]
@@ -58,6 +58,8 @@ pub struct RichmarkApp {
     sidebar_panel: SidebarPanel,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) open_directory: Option<OpenDirectory>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) directory_edit: Option<directory::DirectoryEditState>,
     footer_visible: bool,
     soft_breaks_visible: bool,
     hard_break_markers_visible: bool,
@@ -206,6 +208,8 @@ impl RichmarkApp {
             sidebar_panel: SidebarPanel::default(),
             #[cfg(not(target_family = "wasm"))]
             open_directory: None,
+            #[cfg(not(target_family = "wasm"))]
+            directory_edit: None,
             footer_visible: true,
             soft_breaks_visible: false,
             hard_break_markers_visible: false,
@@ -620,6 +624,36 @@ impl RichmarkApp {
             AppCommand::RefreshDirectory => self.refresh_directory(context),
             #[cfg(not(target_family = "wasm"))]
             AppCommand::ToggleDirectoryEntry(path) => self.toggle_directory_entry(path, context),
+            #[cfg(not(target_family = "wasm"))]
+            AppCommand::CreateDirectoryFile { parent, name } => {
+                self.create_directory_file(parent, name, context)
+            }
+            #[cfg(not(target_family = "wasm"))]
+            AppCommand::CreateDirectoryFolder { parent, name } => {
+                self.create_directory_folder(parent, name, context)
+            }
+            #[cfg(not(target_family = "wasm"))]
+            AppCommand::RenameDirectoryEntry { path, new_name } => {
+                self.rename_directory_entry(path, new_name, context)
+            }
+            #[cfg(not(target_family = "wasm"))]
+            AppCommand::DuplicateDirectoryEntry(path) => {
+                self.duplicate_directory_entry(path, context)
+            }
+            #[cfg(not(target_family = "wasm"))]
+            AppCommand::TrashDirectoryEntry(path) => self.trash_directory_entry(path, context),
+            #[cfg(not(target_family = "wasm"))]
+            AppCommand::RevealInFileManager(path) => self.reveal_in_file_manager(path, context),
+            #[cfg(not(target_family = "wasm"))]
+            AppCommand::CopyPathToClipboard { path, relative } => {
+                self.copy_path_to_clipboard(path, relative, context)
+            }
+            #[cfg(not(target_family = "wasm"))]
+            AppCommand::ExpandAllDirectories(path) => self.expand_all_directories(path, context),
+            #[cfg(not(target_family = "wasm"))]
+            AppCommand::CollapseAllDirectories(path) => {
+                self.collapse_all_directories(path, context)
+            }
             #[cfg(not(target_family = "wasm"))]
             AppCommand::OpenFilePath { path, preview } => {
                 self.open_file_path(path, preview, context)

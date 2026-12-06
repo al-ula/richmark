@@ -156,6 +156,92 @@ impl OpenDirectory {
         }
     }
 
+    /// Ensures a subdirectory is expanded, lazy-loading its children if needed.
+    ///
+    /// Returns `true` if the visible tree changed.
+    pub fn expand_directory(&mut self, path: &Path) -> bool {
+        if path == self.root || self.expanded.contains(path) || !path.is_dir() {
+            return false;
+        }
+        match read_directory_children(path) {
+            Ok(children) => {
+                self.entries_by_dir.insert(path.to_path_buf(), children);
+                self.expanded.insert(path.to_path_buf());
+                self.rebuild_visible_rows();
+                true
+            }
+            Err(error) => {
+                eprintln!(
+                    "richmark: failed to read directory {}: {error}",
+                    path.display()
+                );
+                false
+            }
+        }
+    }
+
+    /// Recursively expands subdirectories under `scope` (bounded to avoid freezing on huge trees).
+    pub fn expand_all(&mut self, scope: &Path) -> bool {
+        const MAX_EXPANDED_IN_OP: usize = 256;
+        let canonical_scope = normalize_path(scope);
+        if canonical_scope != self.root && !canonical_scope.starts_with(&self.root) {
+            return false;
+        }
+        let mut queue = std::collections::VecDeque::from([canonical_scope]);
+        let mut visited = 0usize;
+        let mut changed = false;
+
+        while let Some(directory) = queue.pop_front() {
+            if visited >= MAX_EXPANDED_IN_OP {
+                break;
+            }
+            visited += 1;
+            let children = match read_directory_children(&directory) {
+                Ok(children) => children,
+                Err(_) => continue,
+            };
+            for child in &children {
+                if child.kind == DirectoryEntryKind::Directory {
+                    queue.push_back(child.path.clone());
+                }
+            }
+            self.entries_by_dir.insert(directory.clone(), children);
+            if directory != self.root {
+                changed |= self.expanded.insert(directory);
+            }
+        }
+        if changed {
+            self.rebuild_visible_rows();
+        }
+        changed
+    }
+
+    /// Collapses `scope` (if it is a subdirectory) and all expanded descendants under `scope`.
+    pub fn collapse_all(&mut self, scope: &Path) -> bool {
+        let canonical_scope = normalize_path(scope);
+        let before = self.expanded.len();
+        self.expanded
+            .retain(|path| path != &canonical_scope && !path.starts_with(&canonical_scope));
+        let changed = self.expanded.len() != before;
+        if changed {
+            self.rebuild_visible_rows();
+        }
+        changed
+    }
+
+    /// Remaps expanded subdirectory entries when a folder is renamed from `old_path` to `new_path`.
+    pub fn remap_renamed_paths(&mut self, old_path: &Path, new_path: &Path) {
+        let remapped: HashSet<PathBuf> = self
+            .expanded
+            .drain()
+            .map(|path| match path.strip_prefix(old_path) {
+                Ok(suffix) => new_path.join(suffix),
+                Err(_) => path,
+            })
+            .collect();
+        self.expanded = remapped;
+    }
+
     /// Re-reads the root and all currently expanded subdirectories, pruning removed folders.
     pub fn refresh(&mut self) {
         let mut directories_to_read = vec![self.root.clone()];
@@ -455,86 +541,4 @@ fn is_structural_event(kind: &EventKind) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{DirectoryEntryKind, DirectoryWatcher, OpenDirectory};
-    use std::collections::HashSet;
-    use std::fs;
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn open_directory_lists_all_entries_sorts_dirs_first_and_marks_hidden() -> std::io::Result<()> {
-        let temp = tempfile::tempdir()?;
-        fs::create_dir(temp.path().join("guides"))?;
-        fs::create_dir(temp.path().join(".git"))?;
-        fs::write(temp.path().join("README.md"), "# Readme")?;
-        fs::write(temp.path().join(".gitignore"), "target/\n")?;
-        fs::write(temp.path().join("notes.txt"), "hello")?;
-
-        let mut dir = OpenDirectory::open(temp.path().to_path_buf())?;
-        let names: Vec<(&str, DirectoryEntryKind, bool)> = dir
-            .visible_rows()
-            .iter()
-            .map(|row| (row.name.as_ref(), row.kind, row.is_hidden))
-            .collect();
-
-        assert_eq!(
-            names,
-            vec![
-                (".git", DirectoryEntryKind::Directory, true),
-                ("guides", DirectoryEntryKind::Directory, false),
-                (".gitignore", DirectoryEntryKind::File, true),
-                ("notes.txt", DirectoryEntryKind::File, false),
-                ("README.md", DirectoryEntryKind::File, false),
-            ]
-        );
-
-        // Lazy expand a subdirectory.
-        let guides_path = dir.root().join("guides");
-        fs::write(guides_path.join("intro.md"), "# Intro")?;
-        assert!(dir.toggle_directory(&guides_path));
-        assert!(
-            dir.visible_rows()
-                .iter()
-                .any(|row| row.name.as_ref() == "intro.md" && row.depth == 1)
-        );
-
-        // Collapse hides the child rows.
-        assert!(dir.toggle_directory(&guides_path));
-        assert!(
-            !dir.visible_rows()
-                .iter()
-                .any(|row| row.name.as_ref() == "intro.md")
-        );
-
-        Ok(())
-    }
-
-    #[test]
-    fn directory_watcher_detects_created_and_removed_files_and_subdirs() -> std::io::Result<()> {
-        let temp = tempfile::tempdir()?;
-        let root = fs::canonicalize(temp.path())?;
-        let (mut watcher, receiver) = DirectoryWatcher::new().expect("create directory watcher");
-        watcher.sync_directories(std::slice::from_ref(&root));
-
-        let sub = root.join("sub");
-        fs::create_dir(&sub)?;
-
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let mut saw_root = false;
-        while Instant::now() < deadline {
-            if let Ok(paths) = receiver.try_recv() {
-                let changed: HashSet<_> = paths.into_iter().collect();
-                if watcher.affected_directories(&changed).contains(&root) {
-                    saw_root = true;
-                    break;
-                }
-            } else {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        }
-        assert!(saw_root, "expected directory watcher event for new subdir");
-
-        watcher.clear();
-        Ok(())
-    }
-}
+mod tests;

@@ -435,6 +435,38 @@ impl DocumentTab {
         }
     }
 
+    /// Updates this tab's associated path and display title after an on-disk rename without
+    /// altering its dirty state or saved snapshot.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn update_renamed_path<V: 'static>(
+        &mut self,
+        path: PathBuf,
+        context: &mut Context<V>,
+    ) {
+        if self.path.as_ref() == Some(&path) {
+            return;
+        }
+        if let Some(name) = path.file_name() {
+            self.title = SharedString::from(name.to_string_lossy().into_owned());
+        }
+        self.path = Some(path);
+        if let Some(state) = self.editor_state() {
+            *state.document_path.borrow_mut() = self.path.clone();
+            let language = source_language_for_file(self.path.as_deref(), self.title.as_ref());
+            let provider = Arc::new(RichmarkAssetProvider::for_document_path(
+                self.path.as_deref(),
+            ));
+            state.document_view.update(context, |view, view_context| {
+                view.set_asset_provider(Some(provider), view_context);
+                view.dispatch_programmatic_command(
+                    RichCommand::extension(SetSourceLanguageCommand(Some(language))),
+                    view_context,
+                );
+                view_context.notify();
+            });
+        }
+    }
+
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn save_generation(&self) -> u64 {
         self.editor_state().map_or(0, |state| state.save_generation)

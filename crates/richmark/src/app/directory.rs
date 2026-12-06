@@ -1,5 +1,9 @@
 //! App-level open directory operations, directory dialogs, and directory-watch task.
 
+mod operations;
+
+pub(crate) use operations::{DirectoryEditKind, DirectoryEditState};
+
 use super::commands::{AppCommand, SidebarPanel};
 use crate::RichmarkApp;
 use crate::directory_tree::{OpenDirectory, normalize_path};
@@ -137,6 +141,7 @@ impl RichmarkApp {
             watcher.sync_directories(&directory.watched_directories());
         }
         self.open_directory = Some(directory);
+        self.directory_edit = None;
         self.sidebar_open = true;
         self.sidebar_panel = SidebarPanel::Files;
         self.record_recent_directory(root);
@@ -149,6 +154,7 @@ impl RichmarkApp {
             return CommandOutcome::NoOp;
         }
         self.open_directory = None;
+        self.directory_edit = None;
         if let Some(watcher) = self.directory_watcher.as_mut() {
             watcher.clear();
         }

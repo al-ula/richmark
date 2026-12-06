@@ -141,6 +141,33 @@ pub enum AppCommand {
     /// Expand or collapse a subdirectory inside the open directory tree.
     #[cfg(not(target_family = "wasm"))]
     ToggleDirectoryEntry(PathBuf),
+    /// Create a new empty file named `name` inside `parent` and open it in a permanent tab.
+    #[cfg(not(target_family = "wasm"))]
+    CreateDirectoryFile { parent: PathBuf, name: String },
+    /// Create a new subfolder named `name` inside `parent`.
+    #[cfg(not(target_family = "wasm"))]
+    CreateDirectoryFolder { parent: PathBuf, name: String },
+    /// Rename a file or folder at `path` to `new_name` within the same parent directory.
+    #[cfg(not(target_family = "wasm"))]
+    RenameDirectoryEntry { path: PathBuf, new_name: String },
+    /// Duplicate a file at `path` alongside the original using a non-colliding sibling name.
+    #[cfg(not(target_family = "wasm"))]
+    DuplicateDirectoryEntry(PathBuf),
+    /// Move a file or folder at `path` to the operating system trash.
+    #[cfg(not(target_family = "wasm"))]
+    TrashDirectoryEntry(PathBuf),
+    /// Reveal `path` in the operating system file manager.
+    #[cfg(not(target_family = "wasm"))]
+    RevealInFileManager(PathBuf),
+    /// Copy `path` (or its path relative to the open directory root) to the system clipboard.
+    #[cfg(not(target_family = "wasm"))]
+    CopyPathToClipboard { path: PathBuf, relative: bool },
+    /// Recursively expand subdirectories under `path`.
+    #[cfg(not(target_family = "wasm"))]
+    ExpandAllDirectories(PathBuf),
+    /// Collapse `path` (if a subdirectory) and all expanded descendants under it.
+    #[cfg(not(target_family = "wasm"))]
+    CollapseAllDirectories(PathBuf),
     /// Open a filesystem path into a tab (or focus it if already open).
     #[cfg(not(target_family = "wasm"))]
     OpenFilePath {
