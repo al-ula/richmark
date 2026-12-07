@@ -400,6 +400,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
                 toggled_heading: None,
                 toggled_checklist: None,
                 code_block_copy: None,
+                code_block_delete: None,
                 code_block_language: None,
             });
         }

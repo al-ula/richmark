@@ -298,23 +298,6 @@ pub(crate) fn plan_markdown_source_edit(
         RichCommand::UpdateLinkRange { text, target, .. } => {
             plan_markdown_link_edit(source, selection, text.as_deref(), target.as_ref())
         }
-        RichCommand::DeleteBlock { .. } => {
-            let line_range = source.lines().get(target_line)?.clone();
-            let delete_range = if let Some(next) = source.lines().get(target_line + 1) {
-                line_range.start..next.start
-            } else if let Some(prev) = target_line
-                .checked_sub(1)
-                .and_then(|prev| source.lines().get(prev))
-            {
-                prev.end..line_range.end
-            } else {
-                line_range
-            };
-            Some(vec![SourceEdit {
-                range: delete_range,
-                text: String::new(),
-            }])
-        }
         _ => None,
     }
 }

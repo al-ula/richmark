@@ -499,7 +499,7 @@ impl RichDocumentView {
         }
         if hit
             .as_ref()
-            .is_some_and(|hit| hit.code_block_copy.is_some())
+            .is_some_and(|hit| hit.code_block_copy.is_some() || hit.code_block_delete.is_some())
         {
             return hit;
         }
@@ -515,6 +515,7 @@ impl RichDocumentView {
             toggled_heading: None,
             toggled_checklist: None,
             code_block_copy: None,
+            code_block_delete: None,
             code_block_language: None,
         })
     }

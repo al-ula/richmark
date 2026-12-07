@@ -286,6 +286,35 @@ impl RichDocumentView {
         Some(first.start..last.end)
     }
 
+    /// Covers every source line a top-level block projects from, plus one adjoining line break.
+    pub(super) fn source_block_delete_range(&self, block_id: BlockId) -> Option<Range<usize>> {
+        let source = self.source.as_ref()?;
+        let line = self.document.top_level_index(block_id)?;
+        let block_lines = source
+            .preview_at_line(line)
+            .filter(|preview| preview.lines.start == line)
+            .map_or(line..line + 1, |preview| preview.lines.clone());
+        let lines = source.buffer.lines();
+        let first = lines.get(block_lines.start)?;
+        let last = lines.get(block_lines.end.checked_sub(1)?)?;
+        let is_blank = |index: usize| {
+            lines
+                .get(index)
+                .and_then(|range| source.buffer.text().get(range.clone()))
+                .is_some_and(|text| text.trim().is_empty())
+        };
+        let previous = block_lines.start.checked_sub(1);
+        Some(match (lines.get(block_lines.end), previous) {
+            // Between two blank separators, drop one of them so a single gap remains.
+            (Some(next), Some(previous)) if is_blank(previous) && is_blank(block_lines.end) => {
+                lines.get(previous)?.start..next.start
+            }
+            (Some(next), _) => first.start..next.start,
+            (None, Some(previous)) => lines.get(previous)?.end..last.end,
+            (None, None) => first.start..last.end,
+        })
+    }
+
     pub(super) fn encode_source_table_cell_text<'a>(
         &self,
         text: &'a str,

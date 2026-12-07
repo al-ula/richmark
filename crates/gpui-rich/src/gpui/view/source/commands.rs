@@ -46,10 +46,6 @@ impl RichDocumentView {
             let start = self.document.doc_pos_for_block(*block_id, range.start)?;
             let end = self.document.doc_pos_for_block(*block_id, range.end)?;
             self.source_offset(&start)?..self.source_offset(&end)?
-        } else if let RichCommand::DeleteBlock { block_id } = command {
-            let line = self.document.top_level_index(*block_id)?;
-            let offset = source.lines().get(line)?.start;
-            offset..offset
         } else if let RichCommand::ToggleChecklistItem(block_id) = command {
             let line = self.document.top_level_index(*block_id)?;
             let offset = source.lines().get(line)?.start;
@@ -351,6 +347,19 @@ impl RichDocumentView {
                     self.execute_source_extension_edit(revision, invocation, cx)
                 }
             }
+            RichCommand::DeleteBlock { block_id } => {
+                let Some(range) = self.source_block_delete_range(*block_id) else {
+                    return Some(CommandOutcome::NoOp);
+                };
+                self.hovered_code_block = None;
+                self.hovered_code_copy = None;
+                self.hovered_code_delete = None;
+                self.hovered_code_language = None;
+                self.overlays.remove(&OverlayId::from(
+                    crate::gpui::overlay::HORIZONTAL_RULE_ACTION_OVERLAY_ID,
+                ));
+                self.source_replace(revision, range, String::new(), cx)
+            }
             RichCommand::SetHorizontalLayout(_) | RichCommand::SetMargins(_) => return None,
             command if command.is_document_mutation() => {
                 let source = self.source.as_mut()?;
@@ -365,6 +374,13 @@ impl RichDocumentView {
                     Ok(true) => {
                         if matches!(command, RichCommand::ToggleChecklistItem(_)) {
                             self.pending_reveal = None;
+                        }
+                        if matches!(command, RichCommand::DeleteInlineObject { .. }) {
+                            self.selected_image = None;
+                            self.hovered_image = None;
+                            self.overlays.remove(&OverlayId::from(
+                                crate::gpui::overlay::IMAGE_ACTION_BAR_OVERLAY_ID,
+                            ));
                         }
                         CommandOutcome::Executed
                     }

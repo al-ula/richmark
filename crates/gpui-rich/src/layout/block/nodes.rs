@@ -210,13 +210,12 @@ pub fn layout_block<S: TextShaper>(
                 let button_w = pt_to_px(chrome_metrics.code_copy_button_width_pt.max(12.0), zoom);
                 let button_h = pt_to_px(chrome_metrics.code_copy_button_height_pt.max(10.0), zoom);
                 let header_inset = pt_to_px(8.0, zoom);
+                let button_gap = pt_to_px(4.0, zoom);
                 let button_y = (header_h - button_h).clamp(0.0, header_inset);
-                let copy_button_rect = Rect::new(
-                    (max_width - button_w - header_inset).max(pt_to_px(4.0, zoom)),
-                    button_y,
-                    button_w,
-                    button_h,
-                );
+                let delete_x = (max_width - button_w - header_inset).max(button_gap);
+                let delete_button_rect = Rect::new(delete_x, button_y, button_w, button_h);
+                let copy_x = (delete_x - button_w - button_gap).max(0.0);
+                let copy_button_rect = Rect::new(copy_x, button_y, button_w, button_h);
                 let language_left = header_inset;
                 let label_chars = language
                     .as_deref()
@@ -265,6 +264,7 @@ pub fn layout_block<S: TextShaper>(
                         language,
                         frame_rect: Rect::new(0.0, 0.0, max_width, total_h),
                         copy_button_rect,
+                        delete_button_rect,
                         language_rect,
                         line_number_gutter_px: gutter,
                         line_numbers,

@@ -536,6 +536,7 @@ pub struct RichDocumentView {
     pub(crate) hovered_link: bool,
     pub(crate) hovered_code_block: Option<BlockId>,
     pub(crate) hovered_code_copy: Option<BlockId>,
+    pub(crate) hovered_code_delete: Option<BlockId>,
     pub(crate) hovered_code_language: Option<BlockId>,
     canvas_drag_scroll_pending: bool,
     external_drag_position: Option<GpuiPoint<Pixels>>,

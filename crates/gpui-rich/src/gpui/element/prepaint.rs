@@ -213,7 +213,21 @@ impl RichDocumentElement {
                         hovered.object_id,
                         &visible,
                     )?;
-                    (rect.width >= 56.0 && rect.height >= 36.0).then_some((hovered, rect))
+                    let can_zoom = view
+                        .document
+                        .find_block(hovered.block_id)
+                        .and_then(|block| block.kind.inline_content())
+                        .and_then(|inline| inline.object_by_id(hovered.object_id))
+                        .is_some_and(|entry| match &entry.object {
+                            InlineObject::Image { asset_id, .. } => matches!(
+                                view.asset_cache.get(asset_id),
+                                Some(LoadedAsset::Ready(_))
+                            ),
+                            _ => false,
+                        });
+                    let can_delete = policy.editing.enabled;
+                    (rect.width >= 56.0 && rect.height >= 36.0 && (can_zoom || can_delete))
+                        .then_some((hovered, rect, can_zoom, can_delete))
                 })
             } else {
                 None
@@ -330,9 +344,11 @@ impl RichDocumentElement {
                     heading_chevrons: policy.can_collapse_headings(),
                     heading_collapse_overrides: Arc::clone(view.flow.heading_collapse_overrides()),
                     code_copy: policy.can_copy_code(),
+                    code_delete: policy.editing.enabled,
                     code_language: policy.can_format_blocks(),
                     hovered_code_block: view.hovered_code_block,
                     hovered_code_copy: view.hovered_code_copy,
+                    hovered_code_delete: view.hovered_code_delete,
                     hovered_code_language: view.hovered_code_language,
                     active_code_language: view.active_code_language_picker_block,
                     copied_code_block: view.copied_code_block,

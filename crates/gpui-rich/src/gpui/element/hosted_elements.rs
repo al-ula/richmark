@@ -41,7 +41,7 @@ impl RichDocumentElement {
         &self,
         pending_custom_blocks: Vec<PendingCustomBlock>,
         pending_custom_inlines: Vec<PendingCustomInline>,
-        hovered_image_trigger: Option<(crate::gpui::view::SelectedInlineImage, Rect)>,
+        hovered_image_trigger: Option<(crate::gpui::view::SelectedInlineImage, Rect, bool, bool)>,
         frame: &CanvasFrame<'_>,
         window: &mut Window,
         cx: &mut App,
@@ -203,26 +203,69 @@ impl RichDocumentElement {
             }
         }
 
-        if let Some((hovered, image_rect)) = hovered_image_trigger {
+        if let Some((hovered, image_rect, can_zoom, can_delete)) = hovered_image_trigger {
             let image_bounds = frame.rect_to_bounds(image_rect);
-            let weak_view = self.view.downgrade();
             let trigger_id = hovered
                 .block_id
                 .0
                 .wrapping_mul(1024)
                 .wrapping_add(hovered.object_id.0);
-            let mut button = crate::gpui::overlay::zoom_viewer::build_zoom_trigger_button(
-                ("image-zoom-open", trigger_id),
-                frame.zoom,
-                frame.theme,
-                move |_window, cx| {
-                    if let Some(view) = weak_view.upgrade() {
-                        view.update(cx, |view, cx| {
-                            view.open_image_zoom_overlay(hovered.block_id, hovered.object_id, cx);
-                        });
-                    }
-                },
-            );
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap(px(pt_to_px(4.0, frame.zoom)));
+            if can_zoom {
+                let zoom_view = self.view.downgrade();
+                row = row.child(
+                    crate::gpui::overlay::zoom_viewer::build_zoom_trigger_button(
+                        ("image-zoom-open", trigger_id),
+                        frame.zoom,
+                        frame.theme,
+                        move |_window, cx| {
+                            if let Some(view) = zoom_view.upgrade() {
+                                view.update(cx, |view, cx| {
+                                    view.open_image_zoom_overlay(
+                                        hovered.block_id,
+                                        hovered.object_id,
+                                        cx,
+                                    );
+                                });
+                            }
+                        },
+                    ),
+                );
+            }
+            if can_delete {
+                let delete_view = self.view.downgrade();
+                row = row.child(
+                    crate::gpui::overlay::zoom_viewer::build_media_trigger_button(
+                        ("image-delete", trigger_id),
+                        crate::gpui::icons::paint_trash_icon,
+                        (
+                            frame.theme.ui.danger_background,
+                            frame.theme.ui.danger_border,
+                            frame.theme.ui.danger_foreground,
+                        ),
+                        frame.zoom,
+                        frame.theme,
+                        move |_window, cx| {
+                            if let Some(view) = delete_view.upgrade() {
+                                view.update(cx, |view, cx| {
+                                    view.hovered_image = None;
+                                    view.dispatch_command(
+                                        crate::model::command::RichCommand::DeleteInlineObject {
+                                            block_id: hovered.block_id,
+                                            object_id: hovered.object_id,
+                                        },
+                                        cx,
+                                    );
+                                });
+                            }
+                        },
+                    ),
+                );
+            }
+            let mut button = row.into_any_element();
             let measured = button.layout_as_root(
                 size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
                 window,

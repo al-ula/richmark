@@ -189,6 +189,7 @@ pub(super) fn hit_test_layout_recursive<B: GlyphBackend>(
             toggled_heading: None,
             toggled_checklist: None,
             code_block_copy: None,
+            code_block_delete: None,
             code_block_language: None,
         });
     }
@@ -307,7 +308,7 @@ pub(super) fn hit_test_block_chrome<B: GlyphBackend>(
     layout: &BlockLayout<B>,
     local: Point,
     block_id: BlockId,
-    allow_heading_collapse: bool,
+    top_level: bool,
 ) -> Option<CanvasHitResult> {
     let empty_hit = HitResult {
         offset: 0,
@@ -317,7 +318,7 @@ pub(super) fn hit_test_block_chrome<B: GlyphBackend>(
     };
     match &layout.kind {
         BlockLayoutKind::Heading { chevron_rect, .. }
-            if allow_heading_collapse && chevron_rect.contains(local) =>
+            if top_level && chevron_rect.contains(local) =>
         {
             Some(CanvasHitResult {
                 pos: DocPos::top_level(block_id, 0),
@@ -326,6 +327,7 @@ pub(super) fn hit_test_block_chrome<B: GlyphBackend>(
                 toggled_heading: Some(block_id),
                 toggled_checklist: None,
                 code_block_copy: None,
+                code_block_delete: None,
                 code_block_language: None,
             })
         }
@@ -348,6 +350,7 @@ pub(super) fn hit_test_block_chrome<B: GlyphBackend>(
                     toggled_heading: None,
                     toggled_checklist: Some(block_id),
                     code_block_copy: None,
+                    code_block_delete: None,
                     code_block_language: None,
                 })
             } else {
@@ -363,6 +366,19 @@ pub(super) fn hit_test_block_chrome<B: GlyphBackend>(
             toggled_heading: None,
             toggled_checklist: None,
             code_block_copy: Some(block_id),
+            code_block_delete: None,
+            code_block_language: None,
+        }),
+        crate::layout::block::BlockLayoutKind::CodeBlock {
+            delete_button_rect, ..
+        } if top_level && delete_button_rect.contains(local) => Some(CanvasHitResult {
+            pos: DocPos::top_level(block_id, 0),
+            affinity: Affinity::Downstream,
+            hit: empty_hit,
+            toggled_heading: None,
+            toggled_checklist: None,
+            code_block_copy: None,
+            code_block_delete: Some(block_id),
             code_block_language: None,
         }),
         crate::layout::block::BlockLayoutKind::CodeBlock { language_rect, .. }
@@ -377,6 +393,7 @@ pub(super) fn hit_test_block_chrome<B: GlyphBackend>(
                 toggled_heading: None,
                 toggled_checklist: None,
                 code_block_copy: None,
+                code_block_delete: None,
                 code_block_language: Some(block_id),
             })
         }

@@ -121,6 +121,7 @@ pub struct CanvasHitResult {
     pub toggled_heading: Option<BlockId>,
     pub toggled_checklist: Option<BlockId>,
     pub code_block_copy: Option<BlockId>,
+    pub code_block_delete: Option<BlockId>,
     pub code_block_language: Option<BlockId>,
 }
 

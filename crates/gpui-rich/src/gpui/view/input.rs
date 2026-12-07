@@ -279,12 +279,28 @@ impl RichDocumentView {
             return;
         }
 
+        let code_copy_hit = if self.policy.editing.enabled {
+            hit.code_block_copy
+        } else {
+            hit.code_block_delete
+        };
         if self.policy.can_copy_code()
-            && let Some(code_block_id) = hit.code_block_copy
+            && let Some(code_block_id) = code_copy_hit
         {
             self.active_chip_popover = None;
             self.selected_image = None;
             self.dispatch_command(RichCommand::CopyCodeBlock(code_block_id), cx);
+            return;
+        }
+        if self.policy.editing.enabled
+            && let Some(block_id) = hit.code_block_delete
+        {
+            self.active_chip_popover = None;
+            self.selected_image = None;
+            self.hovered_code_block = None;
+            self.hovered_code_copy = None;
+            self.hovered_code_delete = None;
+            self.dispatch_command(RichCommand::DeleteBlock { block_id }, cx);
             return;
         }
         if self.policy.can_format_blocks()

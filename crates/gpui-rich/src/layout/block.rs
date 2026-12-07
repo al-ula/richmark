@@ -84,6 +84,7 @@ pub enum BlockLayoutKind<B: GlyphBackend> {
         language: Option<String>,
         frame_rect: Rect,
         copy_button_rect: Rect,
+        delete_button_rect: Rect,
         language_rect: Rect,
         line_number_gutter_px: f32,
         /// Pairs of visual-line index and one-based source line number.

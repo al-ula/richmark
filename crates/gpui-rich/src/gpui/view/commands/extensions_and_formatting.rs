@@ -289,6 +289,7 @@ impl RichDocumentView {
         }])
         .with_selections(selection_before, next_selection);
         self.selected_image = None;
+        self.hovered_image = None;
         self.overlays.remove(&OverlayId::from(
             crate::gpui::overlay::IMAGE_ACTION_BAR_OVERLAY_ID,
         ));
@@ -384,6 +385,10 @@ impl RichDocumentView {
                 .and_then(|(_, block)| self.document.doc_pos_for_block(block.id, 0))
                 .map(|pos| DocumentSelection::caret(pos, Affinity::Downstream))
         };
+        self.hovered_code_block = None;
+        self.hovered_code_copy = None;
+        self.hovered_code_delete = None;
+        self.hovered_code_language = None;
         self.overlays.remove(&OverlayId::from(
             crate::gpui::overlay::HORIZONTAL_RULE_ACTION_OVERLAY_ID,
         ));

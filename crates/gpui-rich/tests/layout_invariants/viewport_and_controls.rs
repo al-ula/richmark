@@ -437,10 +437,11 @@ fn interactive_checklist_code_copy_and_table_divider_hit_tests() {
         .unwrap();
     assert_eq!(cb_hit.toggled_checklist, Some(task_id));
 
-    // Code block copy button hit test.
+    // Code block copy and delete button hit tests.
     let code_vis = visible.iter().find(|v| v.id == code_id).unwrap();
     let BlockLayoutKind::CodeBlock {
         copy_button_rect,
+        delete_button_rect,
         language_rect,
         line_numbers,
         ..
@@ -454,6 +455,15 @@ fn interactive_checklist_code_copy_and_table_divider_hit_tests() {
         .hit_test_canvas(copy_center, &doc, 900.0, 1.0, &mut shaper)
         .unwrap();
     assert_eq!(copy_hit.code_block_copy, Some(code_id));
+    assert_eq!(copy_hit.code_block_delete, None);
+    let delete_center = delete_button_rect
+        .translate(code_vis.x, code_vis.y)
+        .center();
+    let delete_hit = flow
+        .hit_test_canvas(delete_center, &doc, 900.0, 1.0, &mut shaper)
+        .unwrap();
+    assert_eq!(delete_hit.code_block_delete, Some(code_id));
+    assert_eq!(delete_hit.code_block_copy, None);
     let language_center = language_rect.translate(code_vis.x, code_vis.y).center();
     let language_hit = flow
         .hit_test_canvas(language_center, &doc, 900.0, 1.0, &mut shaper)

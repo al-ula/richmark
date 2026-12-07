@@ -17,7 +17,7 @@ mod trigger;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-pub(crate) use trigger::build_zoom_trigger_button;
+pub(crate) use trigger::{build_media_trigger_button, build_zoom_trigger_button};
 
 /// Built-in overlay identifier for the full-viewport diagram and image zoom viewer.
 pub const MEDIA_ZOOM_OVERLAY_ID: &str = "gpui_rich.media_zoom_overlay";

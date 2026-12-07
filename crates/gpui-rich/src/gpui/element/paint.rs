@@ -297,6 +297,7 @@ pub(super) fn paint_block_chrome(
             language,
             frame_rect,
             copy_button_rect,
+            delete_button_rect,
             language_rect,
             ..
         } => {
@@ -376,57 +377,86 @@ pub(super) fn paint_block_chrome(
                     }
                 });
             }
-            if !controls.code_copy {
-                return;
-            }
             let is_copied = controls.copied_code_block == Some(layout.id);
             let is_hovered = controls.hovered_code_block == Some(layout.id);
             if !is_hovered && !is_copied {
                 return;
             }
-            let btn_hovered = controls.hovered_code_copy == Some(layout.id);
-            let btn_origin = to_window(block_x + copy_button_rect.x, block_y + copy_button_rect.y);
-            let btn_bounds = Bounds::new(
-                btn_origin,
-                size(px(copy_button_rect.width), px(copy_button_rect.height)),
-            );
-            let (btn_bg, btn_border, btn_fg) = if is_copied {
-                (
-                    theme.ui.control_active_background,
-                    theme.ui.control_active_border,
-                    theme.ui.control_active_foreground,
-                )
-            } else {
-                (
-                    if btn_hovered {
-                        theme.ui.control_hover_background
-                    } else {
-                        theme.ui.control_background
-                    },
-                    theme.ui.control_border,
-                    theme.ui.control_foreground,
-                )
+            let paint_header_button = |rect: &Rect,
+                                       colors: (Hsla, Hsla, Hsla),
+                                       painter: crate::gpui::icons::IconPainter,
+                                       window: &mut Window| {
+                let (background, border, foreground) = colors;
+                let button_bounds = Bounds::new(
+                    to_window(block_x + rect.x, block_y + rect.y),
+                    size(px(rect.width), px(rect.height)),
+                );
+                window.paint_quad(quad(
+                    button_bounds,
+                    Corners::all(px(pt_to_px(theme.ui.control_radius, zoom))),
+                    background,
+                    Edges::all(px(1.0)),
+                    border,
+                    BorderStyle::Solid,
+                ));
+                let icon_side = crate::gpui::icons::block_icon_size(rect.width.min(rect.height));
+                let icon_origin = to_window(
+                    block_x + rect.x + (rect.width - icon_side) * 0.5,
+                    block_y + rect.y + (rect.height - icon_side) * 0.5,
+                );
+                let icon_bounds = Bounds::new(icon_origin, size(px(icon_side), px(icon_side)));
+                painter(icon_bounds, foreground, window);
             };
-            window.paint_quad(quad(
-                btn_bounds,
-                Corners::all(px(pt_to_px(theme.ui.control_radius, zoom))),
-                btn_bg,
-                Edges::all(px(1.0)),
-                btn_border,
-                BorderStyle::Solid,
-            ));
-            let icon_side = crate::gpui::icons::block_icon_size(
-                copy_button_rect.width.min(copy_button_rect.height),
-            );
-            let icon_origin = to_window(
-                block_x + copy_button_rect.x + (copy_button_rect.width - icon_side) * 0.5,
-                block_y + copy_button_rect.y + (copy_button_rect.height - icon_side) * 0.5,
-            );
-            let icon_bounds = Bounds::new(icon_origin, size(px(icon_side), px(icon_side)));
-            if is_copied {
-                crate::gpui::icons::paint_check_icon(icon_bounds, btn_fg, window);
-            } else {
-                crate::gpui::icons::paint_copy_icon(icon_bounds, btn_fg, window);
+            if controls.code_copy {
+                let colors = if is_copied {
+                    (
+                        theme.ui.control_active_background,
+                        theme.ui.control_active_border,
+                        theme.ui.control_active_foreground,
+                    )
+                } else {
+                    (
+                        if controls.hovered_code_copy == Some(layout.id) {
+                            theme.ui.control_hover_background
+                        } else {
+                            theme.ui.control_background
+                        },
+                        theme.ui.control_border,
+                        theme.ui.control_foreground,
+                    )
+                };
+                let painter: crate::gpui::icons::IconPainter = if is_copied {
+                    crate::gpui::icons::paint_check_icon
+                } else {
+                    crate::gpui::icons::paint_copy_icon
+                };
+                let copy_rect = if controls.code_delete {
+                    copy_button_rect
+                } else {
+                    delete_button_rect
+                };
+                paint_header_button(copy_rect, colors, painter, window);
+            }
+            if controls.code_delete && is_hovered {
+                let colors = if controls.hovered_code_delete == Some(layout.id) {
+                    (
+                        theme.ui.danger_background,
+                        theme.ui.danger_border,
+                        theme.ui.danger_foreground,
+                    )
+                } else {
+                    (
+                        theme.ui.control_background,
+                        theme.ui.control_border,
+                        theme.ui.control_foreground,
+                    )
+                };
+                paint_header_button(
+                    delete_button_rect,
+                    colors,
+                    crate::gpui::icons::paint_trash_icon,
+                    window,
+                );
             }
         }
         BlockLayoutKind::Table(table) => {

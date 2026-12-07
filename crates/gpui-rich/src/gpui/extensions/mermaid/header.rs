@@ -2,7 +2,7 @@ use super::diagram_body::open_mermaid_zoom_overlay;
 use super::*;
 use crate::gpui::icons::{
     IconPainter, block_icon_size, icon_canvas, paint_check_icon, paint_copy_icon,
-    paint_magnifying_glass,
+    paint_magnifying_glass, paint_trash_icon,
 };
 
 pub(super) struct MermaidZoomTarget {
@@ -102,6 +102,7 @@ pub(super) fn build_header_bar(
             let zoom_source = owned_source.clone();
             let zoom_state = Rc::clone(&state);
             let zoom_parent = parent_view.clone();
+            let delete_parent = parent_view.clone();
             bar.child(
                 div()
                     .flex()
@@ -247,6 +248,47 @@ pub(super) fn build_header_bar(
                                 }
                             })
                             .child(icon_canvas(icon_size, painter)),
+                        )
+                    })
+                    .when(policy.editing.enabled, |row| {
+                        let danger_bg = theme.ui.danger_background;
+                        let danger_border = theme.ui.danger_border;
+                        let danger_fg = theme.ui.danger_foreground;
+                        row.child(
+                            style_header_button(
+                                ("mermaid-delete", block_id.0),
+                                zoom,
+                                theme.ui.control_radius,
+                                theme.ui.control_background,
+                                danger_bg,
+                                theme.ui.control_border,
+                                theme.ui.control_foreground,
+                                false,
+                            )
+                            .w(px(control_size))
+                            .px(px(0.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(move |style| {
+                                style
+                                    .bg(danger_bg)
+                                    .border_color(danger_border)
+                                    .text_color(danger_fg)
+                            })
+                            .on_click(move |_event, _window, cx| {
+                                if let Some(view) = delete_parent.upgrade() {
+                                    view.update(cx, |view, cx| {
+                                        view.dispatch_command(
+                                            crate::model::command::RichCommand::DeleteBlock {
+                                                block_id,
+                                            },
+                                            cx,
+                                        );
+                                    });
+                                }
+                            })
+                            .child(icon_canvas(icon_size, paint_trash_icon)),
                         )
                     }),
             )

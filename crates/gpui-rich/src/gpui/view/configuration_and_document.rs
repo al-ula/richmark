@@ -48,6 +48,7 @@ impl RichDocumentView {
             hovered_link: false,
             hovered_code_block: None,
             hovered_code_copy: None,
+            hovered_code_delete: None,
             hovered_code_language: None,
             hovered_pointer: false,
             caret_visible: true,
@@ -551,6 +552,7 @@ impl RichDocumentView {
         self.hovered_image = None;
         self.hovered_code_block = None;
         self.hovered_code_copy = None;
+        self.hovered_code_delete = None;
         self.hovered_code_language = None;
         self.image_resize_drag = None;
         self.active_chip_popover = None;

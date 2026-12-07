@@ -58,7 +58,7 @@ pub(super) fn plan_markdown_link_edit(
 
 fn expand_markdown_image_range(text: &str, selection: Range<usize>) -> Option<Range<usize>> {
     let current = text.get(selection.clone())?;
-    if current.starts_with("![") && current.ends_with(')') {
+    if current.starts_with("![") && (current.ends_with(')') || current.ends_with(']')) {
         return Some(selection);
     }
     let before = text.get(..selection.start)?;

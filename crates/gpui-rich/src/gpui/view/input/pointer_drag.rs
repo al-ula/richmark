@@ -159,10 +159,11 @@ impl RichDocumentView {
                     .and_then(|inline| inline.object_by_id(object_id))?;
                 match &entry.object {
                     InlineObject::Image { asset_id, .. }
-                        if matches!(
-                            self.asset_cache.get(asset_id),
-                            Some(LoadedAsset::Ready(_))
-                        ) =>
+                        if self.policy.editing.enabled
+                            || matches!(
+                                self.asset_cache.get(asset_id),
+                                Some(LoadedAsset::Ready(_))
+                            ) =>
                     {
                         Some(SelectedInlineImage {
                             block_id,
@@ -173,18 +174,31 @@ impl RichDocumentView {
                 }
             });
 
+            let hovered_code_copy = hit.as_ref().and_then(|result| {
+                if self.policy.editing.enabled {
+                    result.code_block_copy
+                } else {
+                    result.code_block_delete
+                }
+            });
+            let hovered_code_delete = if self.policy.editing.enabled {
+                hit.as_ref().and_then(|result| result.code_block_delete)
+            } else {
+                None
+            };
             let pointer = hit.as_ref().is_some_and(|result| {
                 (self.policy.can_collapse_headings() && result.toggled_heading.is_some())
                     || (self.policy.can_toggle_checklists() && result.toggled_checklist.is_some())
-                    || (self.policy.can_copy_code() && result.code_block_copy.is_some())
                     || (self.policy.can_format_blocks() && result.code_block_language.is_some())
-            }) || hovered_chip;
+            }) || (self.policy.can_copy_code() && hovered_code_copy.is_some())
+                || hovered_code_delete.is_some()
+                || hovered_chip;
             let hovered_link = hit.as_ref().is_some_and(|result| result.hit.link.is_some());
             let hovered_code_language = hit.as_ref().and_then(|result| result.code_block_language);
-            let hovered_code_copy = hit.as_ref().and_then(|result| result.code_block_copy);
             let hovered_code_block = hit.as_ref().and_then(|result| {
                 let block_id = result
                     .code_block_copy
+                    .or(result.code_block_delete)
                     .or(result.code_block_language)
                     .or_else(|| result.pos.leaf_block_id())?;
                 let is_code_block = self
@@ -210,6 +224,7 @@ impl RichDocumentView {
                 || hovered_link != self.hovered_link
                 || hovered_code_block != self.hovered_code_block
                 || hovered_code_copy != self.hovered_code_copy
+                || hovered_code_delete != self.hovered_code_delete
                 || hovered_code_language != self.hovered_code_language;
             if hover_changed {
                 self.hovered_image_handle = next_image_handle;
@@ -219,6 +234,7 @@ impl RichDocumentView {
                 self.hovered_link = hovered_link;
                 self.hovered_code_block = hovered_code_block;
                 self.hovered_code_copy = hovered_code_copy;
+                self.hovered_code_delete = hovered_code_delete;
                 self.hovered_code_language = hovered_code_language;
                 cx.notify();
             }

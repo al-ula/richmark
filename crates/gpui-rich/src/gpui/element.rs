@@ -400,9 +400,11 @@ struct BlockChromeControls {
     heading_chevrons: bool,
     heading_collapse_overrides: Arc<HashMap<BlockId, bool>>,
     code_copy: bool,
+    code_delete: bool,
     code_language: bool,
     hovered_code_block: Option<BlockId>,
     hovered_code_copy: Option<BlockId>,
+    hovered_code_delete: Option<BlockId>,
     hovered_code_language: Option<BlockId>,
     active_code_language: Option<BlockId>,
     copied_code_block: Option<BlockId>,
@@ -412,6 +414,7 @@ impl BlockChromeControls {
     fn nested(&self) -> Self {
         Self {
             heading_chevrons: false,
+            code_delete: false,
             ..self.clone()
         }
     }
