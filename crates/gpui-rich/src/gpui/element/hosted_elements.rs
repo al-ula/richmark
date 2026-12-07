@@ -237,7 +237,7 @@ impl RichDocumentElement {
             let img_h: f32 = image_bounds.size.height.into();
             let origin = point(
                 px((img_x + img_w - btn_w - inset).max(img_x + 2.0)),
-                px((img_y + img_h - btn_h - inset).max(img_y + 2.0)),
+                px((img_y + inset).min((img_y + img_h - btn_h - 2.0).max(img_y + 2.0))),
             );
             let button_bounds = Bounds {
                 origin,

@@ -26,8 +26,9 @@ pub(crate) const ZOOM_STOPS: &[f32] = &[0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.
 pub(crate) const MIN_ZOOM_SCALE: f32 = 0.25;
 pub(crate) const MAX_ZOOM_SCALE: f32 = 4.0;
 pub(crate) const MAX_FIT_SCALE: f32 = 1.25;
-const MODAL_INSET_PX: f32 = 24.0;
+const MODAL_INSET_PX: f32 = 56.0;
 const MODAL_HEADER_HEIGHT_PX: f32 = 38.0;
+const MODAL_HEADER_SIDE_WIDTH_PX: f32 = 88.0;
 const STAGE_FIT_PADDING_PX: f32 = 32.0;
 const TOOLBAR_CLEARANCE_PX: f32 = 52.0;
 
@@ -137,11 +138,17 @@ impl ZoomOverlayState {
     }
 }
 
+fn modal_inset_px(viewport_bounds: Bounds<Pixels>) -> f32 {
+    let viewport_w: f32 = viewport_bounds.size.width.into();
+    let viewport_h: f32 = viewport_bounds.size.height.into();
+    MODAL_INSET_PX.min((viewport_w.min(viewport_h) * 0.08).max(8.0))
+}
+
 /// Computes stage `(width, height)` inside the modal card from the overlay viewport bounds.
 pub(crate) fn overlay_stage_size(viewport_bounds: Bounds<Pixels>) -> (f32, f32) {
     let viewport_w: f32 = viewport_bounds.size.width.into();
     let viewport_h: f32 = viewport_bounds.size.height.into();
-    let inset = MODAL_INSET_PX.min((viewport_w * 0.08).max(4.0));
+    let inset = modal_inset_px(viewport_bounds);
     let stage_w = (viewport_w - inset * 2.0 - 2.0).max(64.0);
     let stage_h = (viewport_h - inset * 2.0 - MODAL_HEADER_HEIGHT_PX - 2.0).max(64.0);
     (stage_w, stage_h)
@@ -185,10 +192,9 @@ pub(crate) fn build_zoom_overlay_element(
     on_close: OverlayCloseCallback,
     on_notify: OverlayNotifyCallback,
 ) -> AnyElement {
-    let viewport_w: f32 = viewport_bounds.size.width.into();
     let viewport_origin_x: f32 = viewport_bounds.origin.x.into();
     let viewport_origin_y: f32 = viewport_bounds.origin.y.into();
-    let inset = MODAL_INSET_PX.min((viewport_w * 0.08).max(4.0));
+    let inset = modal_inset_px(viewport_bounds);
     let (stage_w, stage_h) = overlay_stage_size(viewport_bounds);
     let stage_origin_x = viewport_origin_x + inset + 1.0;
     let stage_origin_y = viewport_origin_y + inset + MODAL_HEADER_HEIGHT_PX + 1.0;
@@ -468,19 +474,29 @@ pub(crate) fn build_zoom_overlay_element(
         .gap(px(8.0))
         .child(
             div()
+                .w(px(MODAL_HEADER_SIDE_WIDTH_PX))
+                .flex_none()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .min_w(px(0.0))
+                .justify_start()
                 .child(
                     div()
                         .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.canvas.text)
                         .child(title),
-                )
-                .when_some(caption, |row, text| {
-                    row.child(
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when_some(caption, |slot, text| {
+                    slot.child(
                         div()
                             .text_size(px(11.5))
                             .text_color(theme.canvas.muted_text)
@@ -490,22 +506,30 @@ pub(crate) fn build_zoom_overlay_element(
         )
         .child(
             div()
-                .id("media-zoom-close")
-                .w(px(26.0))
-                .h(px(26.0))
-                .rounded(px(radius))
+                .w(px(MODAL_HEADER_SIDE_WIDTH_PX))
+                .flex_none()
                 .flex()
                 .items_center()
-                .justify_center()
-                .text_size(px(15.0))
-                .text_color(fg)
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover_bg).text_color(fg_hover))
-                .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
-                    close_button_cb(window, cx);
-                    cx.stop_propagation();
-                })
-                .child("×"),
+                .justify_end()
+                .child(
+                    div()
+                        .id("media-zoom-close")
+                        .w(px(26.0))
+                        .h(px(26.0))
+                        .rounded(px(radius))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(15.0))
+                        .text_color(fg)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover_bg).text_color(fg_hover))
+                        .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+                            close_button_cb(window, cx);
+                            cx.stop_propagation();
+                        })
+                        .child("×"),
+                ),
         );
 
     let modal = div()

@@ -72,7 +72,7 @@ pub fn render_sidebar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
         .pb_2()
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
-        .text_color(context.theme().muted_foreground)
+        .text_color(context.theme().sidebar_foreground)
         .child("Outline")
         .into_any_element();
 
@@ -121,7 +121,7 @@ fn render_outline_panel(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
                 .px_2()
                 .py_1()
                 .text_xs()
-                .text_color(theme.muted_foreground)
+                .text_color(theme.sidebar_foreground.opacity(0.7))
                 .child("No headings yet")
                 .into_any_element(),
         ]
@@ -148,13 +148,16 @@ fn render_outline_panel(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
                     .whitespace_nowrap()
                     .cursor_pointer()
                     .when(is_active, |row| {
-                        row.bg(theme.secondary)
-                            .text_color(theme.secondary_foreground)
+                        row.bg(theme.sidebar_accent)
+                            .text_color(theme.sidebar_accent_foreground)
                             .font_weight(FontWeight::MEDIUM)
                     })
                     .when(!is_active, |row| {
-                        row.text_color(theme.muted_foreground)
-                            .hover(|style| style.bg(theme.secondary).text_color(theme.foreground))
+                        row.text_color(theme.sidebar_foreground).hover(|style| {
+                            style
+                                .bg(theme.sidebar_accent)
+                                .text_color(theme.sidebar_accent_foreground)
+                        })
                     })
                     .on_click(context.listener(move |this, _event, window, context| {
                         this.dispatch_command_in_window(

@@ -292,6 +292,7 @@ fn render_sidebar(
     context: &App,
 ) -> AnyElement {
     let theme = context.theme();
+    let foreground = theme.foreground;
     let muted_foreground = theme.muted_foreground;
     let secondary_bg = theme.secondary;
     let secondary_fg = theme.secondary_foreground;
@@ -366,7 +367,7 @@ fn render_sidebar(
             .text_color(if is_row_active {
                 secondary_fg
             } else {
-                muted_foreground
+                foreground
             })
             .when(is_row_active, |element| element.bg(secondary_bg))
             .hover(move |style| style.bg(accent_bg).text_color(accent_fg))
@@ -428,7 +429,7 @@ fn render_sidebar(
                     .text_color(if is_child_active {
                         secondary_fg
                     } else {
-                        muted_foreground
+                        foreground
                     })
                     .when(is_child_active, |element| element.bg(secondary_bg))
                     .hover(move |style| style.bg(accent_bg).text_color(accent_fg))

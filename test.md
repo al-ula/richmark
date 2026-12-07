@@ -390,15 +390,15 @@ check(no)->fallback->done
 
 Inline image:
 
-![Placeholder diagram](https://example.com/assets/diagram.png "Sample Diagram")
+![Mountain landscape](https://live.staticflickr.com/402/18502982581_f9680bf41c_b.jpg "Mountain Landscape (CC0)")
 
 Reference-style image:
 
-![Reference banner][banner-img]
+![Queens Bridge banner][banner-img]
 
 Linked image:
 
-[![Status badge](https://example.com/assets/badge.png)](https://example.com/status)
+[![Wooden pier](https://live.staticflickr.com/8844/17527074455_f6c1c6dcd6_b.jpg "Wooden Pier (CC0)")](https://creativecommons.org/publicdomain/zero/1.0/)
 
 ---
 
@@ -417,4 +417,4 @@ Richmark supports numeric footnotes[^1] as well as named footnotes[^multi-para] 
 [MDN Web Docs]: https://developer.mozilla.org "MDN Web Docs"
 [next-line-ref]:
   https://example.com/next-line?a=1&amp;b=2 "Next Line &amp; Entities"
-[banner-img]: https://example.com/assets/banner.png "Sample Banner"
+[banner-img]: https://live.staticflickr.com/723/21793578980_aed850cf69_b.jpg "Queens Bridge Banner (CC0)"

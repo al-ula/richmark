@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::StatefulInteractiveElement as _;
 
 impl Render for RichDocumentView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -42,10 +43,32 @@ impl Render for RichDocumentView {
         });
 
         div()
+            .id(("rich-document-view", cx.entity_id()))
             .relative()
             .size_full()
             .key_context(RICH_DOCUMENT_KEY_CONTEXT)
             .track_focus(&self.focus_handle)
+            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                if !hovered {
+                    let changed = this.hovered_image.is_some()
+                        || this.hovered_image_handle.is_some()
+                        || this.hovered_code_block.is_some()
+                        || this.hovered_code_copy.is_some()
+                        || this.hovered_code_language.is_some()
+                        || this.hovered_pointer
+                        || this.hovered_link;
+                    if changed {
+                        this.hovered_image = None;
+                        this.hovered_image_handle = None;
+                        this.hovered_code_block = None;
+                        this.hovered_code_copy = None;
+                        this.hovered_code_language = None;
+                        this.hovered_pointer = false;
+                        this.hovered_link = false;
+                        cx.notify();
+                    }
+                }
+            }))
             .on_action(cx.listener(|this, _: &Copy, _window, cx| {
                 this.dispatch_command(RichCommand::CopySelection, cx);
             }))

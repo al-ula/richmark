@@ -331,6 +331,8 @@ impl RichDocumentElement {
                     heading_collapse_overrides: Arc::clone(view.flow.heading_collapse_overrides()),
                     code_copy: policy.can_copy_code(),
                     code_language: policy.can_format_blocks(),
+                    hovered_code_block: view.hovered_code_block,
+                    hovered_code_copy: view.hovered_code_copy,
                     hovered_code_language: view.hovered_code_language,
                     active_code_language: view.active_code_language_picker_block,
                     copied_code_block: view.copied_code_block,

@@ -300,7 +300,7 @@ impl RichTheme {
         resolved.ui.control_background = colors.surface;
         resolved.ui.control_hover_background = colors.accent;
         resolved.ui.control_border = colors.border;
-        resolved.ui.control_foreground = colors.muted_foreground;
+        resolved.ui.control_foreground = colors.foreground;
         resolved.ui.control_active_background =
             colors.primary.alpha(if is_dark { 0.18 } else { 0.14 });
         resolved.ui.control_active_border = colors.primary;

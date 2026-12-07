@@ -209,13 +209,15 @@ pub fn layout_block<S: TextShaper>(
                 let total_h = header_h + para.height + 2.0 * pad_y;
                 let button_w = pt_to_px(chrome_metrics.code_copy_button_width_pt.max(12.0), zoom);
                 let button_h = pt_to_px(chrome_metrics.code_copy_button_height_pt.max(10.0), zoom);
+                let header_inset = pt_to_px(8.0, zoom);
+                let button_y = (header_h - button_h).clamp(0.0, header_inset);
                 let copy_button_rect = Rect::new(
-                    (max_width - button_w - pt_to_px(8.0, zoom)).max(pt_to_px(4.0, zoom)),
-                    pt_to_px(4.5, zoom),
+                    (max_width - button_w - header_inset).max(pt_to_px(4.0, zoom)),
+                    button_y,
                     button_w,
                     button_h,
                 );
-                let language_left = pt_to_px(8.0, zoom);
+                let language_left = header_inset;
                 let label_chars = language
                     .as_deref()
                     .map_or(10usize, |name| name.chars().count().max(1));

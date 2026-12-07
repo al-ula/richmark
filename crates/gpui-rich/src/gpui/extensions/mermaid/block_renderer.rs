@@ -1,4 +1,6 @@
+use super::header::MermaidZoomTarget;
 use super::*;
+use gpui_kit::StatefulInteractiveElement;
 
 impl<S: BlockSpec<Shape = block_shape::Leaf, Data = MermaidData>> BlockRenderer
     for MermaidBlockRenderer<S>
@@ -76,7 +78,7 @@ impl<S: BlockSpec<Shape = block_shape::Leaf, Data = MermaidData>> BlockRenderer
             theme_hash,
         };
 
-        let (policy, parent_view, mode, copied, split_ratio) = {
+        let (policy, parent_view, mode, copied, hovered, split_ratio) = {
             let mut runtime = self.state.borrow_mut();
             runtime.block_theme_hash.insert(block_id, theme_hash);
             let parent = runtime.parent_view.clone();
@@ -86,8 +88,9 @@ impl<S: BlockSpec<Shape = block_shape::Leaf, Data = MermaidData>> BlockRenderer
                 .unwrap_or_else(InteractionPolicy::viewer);
             let mode = runtime.view_mode(block_id);
             let copied = runtime.copied_block == Some(block_id);
+            let hovered = runtime.hovered_block == Some(block_id);
             let split_ratio = runtime.split_ratio(block_id);
-            (policy, parent, mode, copied, split_ratio)
+            (policy, parent, mode, copied, hovered, split_ratio)
         };
 
         let needs_source_editor = matches!(mode, MermaidViewMode::Source | MermaidViewMode::Split);
@@ -165,6 +168,15 @@ impl<S: BlockSpec<Shape = block_shape::Leaf, Data = MermaidData>> BlockRenderer
             zoom,
         );
 
+        let clean_caption = context
+            .data
+            .caption
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
+        let mut zoom_target: Option<MermaidZoomTarget> = None;
+
         let body = match mode {
             MermaidViewMode::Source => {
                 let editor_entity = editor_entity.clone()?;
@@ -189,6 +201,12 @@ impl<S: BlockSpec<Shape = block_shape::Leaf, Data = MermaidData>> BlockRenderer
                     false,
                     cx,
                 );
+                if let DiagramVisual::Image { view_box, .. } = &render_visual {
+                    zoom_target = Some(MermaidZoomTarget {
+                        caption: clean_caption.clone(),
+                        fallback_intrinsic: (view_box.width.max(1.0), view_box.height.max(1.0)),
+                    });
+                }
                 build_diagram_body(
                     block_id,
                     &context.data.source,
@@ -231,6 +249,12 @@ impl<S: BlockSpec<Shape = block_shape::Leaf, Data = MermaidData>> BlockRenderer
                     true,
                     cx,
                 );
+                if let DiagramVisual::Image { view_box, .. } = &render_visual {
+                    zoom_target = Some(MermaidZoomTarget {
+                        caption: clean_caption.clone(),
+                        fallback_intrinsic: (view_box.width.max(1.0), view_box.height.max(1.0)),
+                    });
+                }
                 let diagram_pane = build_diagram_body(
                     block_id,
                     &context.data.source,
@@ -407,17 +431,22 @@ impl<S: BlockSpec<Shape = block_shape::Leaf, Data = MermaidData>> BlockRenderer
             &context.data.source,
             mode,
             copied,
+            hovered || copied,
+            zoom_target,
             policy,
             zoom,
             theme,
             Rc::clone(&self.state),
-            parent_view,
+            parent_view.clone(),
             editor_entity,
             label,
         );
 
+        let hover_state = Rc::clone(&self.state);
+        let hover_parent = parent_view;
         let mermaid_theme = MermaidTheme::resolve(theme);
         let card = div()
+            .id(("mermaid-card", block_id.0))
             .relative()
             .size_full()
             .overflow_hidden()
@@ -428,6 +457,27 @@ impl<S: BlockSpec<Shape = block_shape::Leaf, Data = MermaidData>> BlockRenderer
             .border_1()
             .border_color(mermaid_theme.card_border)
             .bg(mermaid_theme.card_background)
+            .on_hover(move |is_hovered, _window, cx| {
+                let changed = {
+                    let mut runtime = hover_state.borrow_mut();
+                    if *is_hovered {
+                        if runtime.hovered_block != Some(block_id) {
+                            runtime.hovered_block = Some(block_id);
+                            true
+                        } else {
+                            false
+                        }
+                    } else if runtime.hovered_block == Some(block_id) {
+                        runtime.hovered_block = None;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed && let Some(view) = hover_parent.upgrade() {
+                    view.update(cx, |_, cx| cx.notify());
+                }
+            })
             .child(header)
             .child(body)
             .into_any_element();

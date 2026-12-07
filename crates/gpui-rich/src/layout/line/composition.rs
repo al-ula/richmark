@@ -52,7 +52,7 @@ pub(crate) fn layout_paragraph_for_block<S: TextShaper>(
 
     if content.is_empty() {
         let natural = default_ascent + default_descent;
-        let lh = resolve_line_height(line_height_spec, natural, zoom);
+        let lh = resolve_line_height(line_height_spec, natural, natural, zoom);
         let half_leading = ((lh - natural) * 0.5).max(0.0);
         let line_x = (indent_start + first_line_indent).max(0.0);
         let avail = (max_width - line_x - indent_end).max(1.0);
@@ -257,12 +257,18 @@ pub(crate) fn layout_paragraph_for_block<S: TextShaper>(
         } else {
             (0.0f32, 0.0f32)
         };
+        let mut text_max_ascent = 0.0f32;
+        let mut text_max_descent = 0.0f32;
 
         for frag in &fragments {
             match frag {
                 LineFragment::Text(t) => {
-                    max_ascent = max_ascent.max(t.ascent + t.baseline_shift_px);
-                    max_descent = max_descent.max(t.descent - t.baseline_shift_px);
+                    let ascent = t.ascent + t.baseline_shift_px;
+                    let descent = t.descent - t.baseline_shift_px;
+                    max_ascent = max_ascent.max(ascent);
+                    max_descent = max_descent.max(descent);
+                    text_max_ascent = text_max_ascent.max(ascent);
+                    text_max_descent = text_max_descent.max(descent);
                 }
                 LineFragment::InlineBox(b) => match b.valign {
                     InlineVAlign::Baseline => {
@@ -284,14 +290,23 @@ pub(crate) fn layout_paragraph_for_block<S: TextShaper>(
                 LineFragment::Tab(_) => {
                     max_ascent = max_ascent.max(default_ascent);
                     max_descent = max_descent.max(default_descent);
+                    text_max_ascent = text_max_ascent.max(default_ascent);
+                    text_max_descent = text_max_descent.max(default_descent);
                 }
             }
         }
         max_ascent = max_ascent.max(default_ascent * 0.5);
         max_descent = max_descent.max(default_descent * 0.5);
+        // Scale line-height multipliers against text metrics so tall inline embeds do not
+        // accumulate proportional empty leading above and below.
+        let text_natural = if text_max_ascent > 0.0 || text_max_descent > 0.0 {
+            text_max_ascent.max(default_ascent * 0.5) + text_max_descent.max(default_descent * 0.5)
+        } else {
+            default_ascent + default_descent
+        };
 
         let natural = max_ascent + max_descent;
-        let lh = resolve_line_height(line_height_spec, natural, zoom);
+        let lh = resolve_line_height(line_height_spec, text_natural, natural, zoom);
         let half_leading = ((lh - natural) * 0.5).max(0.0);
         let baseline_y = y + half_leading + max_ascent;
 
@@ -494,9 +509,9 @@ pub(crate) fn layout_source_paragraph<S: TextShaper>(
     layout
 }
 
-fn resolve_line_height(spec: LineHeight, natural: f32, zoom: f32) -> f32 {
+fn resolve_line_height(spec: LineHeight, text_natural: f32, natural: f32, zoom: f32) -> f32 {
     match spec {
-        LineHeight::Multiplier(m) => (natural * m).max(natural),
+        LineHeight::Multiplier(m) => (text_natural * m).max(natural),
         LineHeight::ExactPt(pt) => pt_to_px(pt, zoom).max(1.0),
     }
 }

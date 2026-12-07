@@ -53,6 +53,7 @@ pub mod completion;
 pub mod element;
 pub mod extension;
 pub mod extensions;
+pub(crate) mod icons;
 pub mod overlay;
 pub mod shaper;
 pub mod slash;

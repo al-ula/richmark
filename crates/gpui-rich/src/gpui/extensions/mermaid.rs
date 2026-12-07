@@ -42,9 +42,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-const CARD_HEADER_HEIGHT_PT: f32 = 26.0;
+const CARD_HEADER_HEIGHT_PT: f32 = 32.0;
+const CARD_HEADER_INSET_PT: f32 = 8.0;
+const CARD_HEADER_CONTROL_HEIGHT_PT: f32 = 16.0;
 const CARD_PAD_X_PT: f32 = 12.0;
-const CARD_PAD_TOP_PT: f32 = 8.0;
+const CARD_PAD_TOP_PT: f32 = 10.0;
 const CARD_PAD_BOTTOM_PT: f32 = 10.0;
 const CAPTION_HEIGHT_PT: f32 = 20.0;
 const PLACEHOLDER_BODY_HEIGHT_PT: f32 = 160.0;

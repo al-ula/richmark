@@ -181,12 +181,35 @@ impl RichDocumentView {
             }) || hovered_chip;
             let hovered_link = hit.as_ref().is_some_and(|result| result.hit.link.is_some());
             let hovered_code_language = hit.as_ref().and_then(|result| result.code_block_language);
+            let hovered_code_copy = hit.as_ref().and_then(|result| result.code_block_copy);
+            let hovered_code_block = hit.as_ref().and_then(|result| {
+                let block_id = result
+                    .code_block_copy
+                    .or(result.code_block_language)
+                    .or_else(|| result.pos.leaf_block_id())?;
+                let is_code_block = self
+                    .document
+                    .find_block(block_id)
+                    .is_some_and(|block| block.kind.code_block_data().is_some());
+                if !is_code_block {
+                    return None;
+                }
+                let rect = self.flow.block_rect_cached(
+                    block_id,
+                    &self.document,
+                    viewport_width,
+                    self.zoom,
+                )?;
+                rect.contains(canvas_point).then_some(block_id)
+            });
 
             let hover_changed = next_image_handle != self.hovered_image_handle
                 || hovered_image != self.hovered_image
                 || next_divider != self.hovered_column_divider
                 || pointer != self.hovered_pointer
                 || hovered_link != self.hovered_link
+                || hovered_code_block != self.hovered_code_block
+                || hovered_code_copy != self.hovered_code_copy
                 || hovered_code_language != self.hovered_code_language;
             if hover_changed {
                 self.hovered_image_handle = next_image_handle;
@@ -194,6 +217,8 @@ impl RichDocumentView {
                 self.hovered_column_divider = next_divider;
                 self.hovered_pointer = pointer;
                 self.hovered_link = hovered_link;
+                self.hovered_code_block = hovered_code_block;
+                self.hovered_code_copy = hovered_code_copy;
                 self.hovered_code_language = hovered_code_language;
                 cx.notify();
             }

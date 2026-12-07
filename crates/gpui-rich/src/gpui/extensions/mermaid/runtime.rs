@@ -68,7 +68,7 @@ pub(super) struct MermaidRuntimeState {
     pub(super) block_measured_height: HashMap<BlockId, f32>,
     pub(super) draft_editors: HashMap<BlockId, Entity<MermaidSourceEditor>>,
     pub(super) active_label_edit: Option<ActiveLabelEdit>,
-    pub(super) hovered_stage_block: Option<BlockId>,
+    pub(super) hovered_block: Option<BlockId>,
     pub(super) copied_block: Option<BlockId>,
     pub(super) copy_reset_task: Option<Task<()>>,
 }
@@ -97,7 +97,7 @@ impl MermaidRuntimeState {
             block_measured_height: HashMap::new(),
             draft_editors: HashMap::new(),
             active_label_edit: None,
-            hovered_stage_block: None,
+            hovered_block: None,
             copied_block: None,
             copy_reset_task: None,
         }
@@ -122,17 +122,13 @@ impl MermaidRuntimeState {
         } else {
             self.block_modes.insert(block_id, mode);
         }
-        if mode == MermaidViewMode::Source {
-            if self
+        if mode == MermaidViewMode::Source
+            && self
                 .active_label_edit
                 .as_ref()
                 .is_some_and(|edit| edit.block_id == block_id)
-            {
-                self.active_label_edit = None;
-            }
-            if self.hovered_stage_block == Some(block_id) {
-                self.hovered_stage_block = None;
-            }
+        {
+            self.active_label_edit = None;
         }
         if mode != MermaidViewMode::Split
             && self

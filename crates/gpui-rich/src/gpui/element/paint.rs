@@ -361,7 +361,7 @@ pub(super) fn paint_block_chrome(
                     ));
                 }
                 let text_y = ((language_rect.height - line_height) * 0.5).max(0.0);
-                let text_x = pt_to_px(if controls.code_language { 5.0 } else { 2.0 }, zoom);
+                let text_x = pt_to_px(4.0, zoom);
                 let bounds = window.content_mask().bounds.intersect(&label_bounds);
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     if let Err(error) = shaped.paint(
@@ -380,24 +380,31 @@ pub(super) fn paint_block_chrome(
                 return;
             }
             let is_copied = controls.copied_code_block == Some(layout.id);
+            let is_hovered = controls.hovered_code_block == Some(layout.id);
+            if !is_hovered && !is_copied {
+                return;
+            }
+            let btn_hovered = controls.hovered_code_copy == Some(layout.id);
             let btn_origin = to_window(block_x + copy_button_rect.x, block_y + copy_button_rect.y);
             let btn_bounds = Bounds::new(
                 btn_origin,
                 size(px(copy_button_rect.width), px(copy_button_rect.height)),
             );
-            let (btn_bg, btn_border, btn_fg, btn_text) = if is_copied {
+            let (btn_bg, btn_border, btn_fg) = if is_copied {
                 (
                     theme.ui.control_active_background,
                     theme.ui.control_active_border,
                     theme.ui.control_active_foreground,
-                    "Copied",
                 )
             } else {
                 (
-                    theme.ui.control_background,
+                    if btn_hovered {
+                        theme.ui.control_hover_background
+                    } else {
+                        theme.ui.control_background
+                    },
                     theme.ui.control_border,
                     theme.ui.control_foreground,
-                    "Copy",
                 )
             };
             window.paint_quad(quad(
@@ -408,31 +415,18 @@ pub(super) fn paint_block_chrome(
                 btn_border,
                 BorderStyle::Solid,
             ));
-            let btn_font_size = pt_to_px(8.0, zoom);
-            let btn_line_height = btn_font_size * 1.25;
-            let shaped_btn = shape_small_label(
-                btn_text,
-                btn_font_size,
-                btn_fg,
-                &theme.ui.font_family,
-                window,
+            let icon_side = crate::gpui::icons::block_icon_size(
+                copy_button_rect.width.min(copy_button_rect.height),
             );
-            let text_pad_x =
-                ((copy_button_rect.width - f32::from(shaped_btn.width)) * 0.5).max(0.0);
-            let text_pad_y = ((copy_button_rect.height - btn_line_height) * 0.5).max(0.0);
-            let btn_text_origin = to_window(
-                block_x + copy_button_rect.x + text_pad_x,
-                block_y + copy_button_rect.y + text_pad_y,
+            let icon_origin = to_window(
+                block_x + copy_button_rect.x + (copy_button_rect.width - icon_side) * 0.5,
+                block_y + copy_button_rect.y + (copy_button_rect.height - icon_side) * 0.5,
             );
-            if let Err(error) = shaped_btn.paint(
-                btn_text_origin,
-                px(btn_line_height),
-                gpui_kit::TextAlign::Left,
-                None,
-                window,
-                cx,
-            ) {
-                eprintln!("rich-gpui: failed to paint label: {error}");
+            let icon_bounds = Bounds::new(icon_origin, size(px(icon_side), px(icon_side)));
+            if is_copied {
+                crate::gpui::icons::paint_check_icon(icon_bounds, btn_fg, window);
+            } else {
+                crate::gpui::icons::paint_copy_icon(icon_bounds, btn_fg, window);
             }
         }
         BlockLayoutKind::Table(table) => {

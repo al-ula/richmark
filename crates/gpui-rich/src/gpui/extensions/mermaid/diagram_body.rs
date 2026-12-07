@@ -3,10 +3,9 @@ use super::*;
 use crate::gpui::overlay::OverlayId;
 use crate::gpui::overlay::zoom_viewer::{
     MEDIA_ZOOM_OVERLAY_ID, OverlayCloseCallback, OverlayNotifyCallback, ZoomOverlayState,
-    build_zoom_overlay_element, build_zoom_trigger_button, overlay_stage_size,
-    register_media_zoom_overlay,
+    build_zoom_overlay_element, overlay_stage_size, register_media_zoom_overlay,
 };
-use gpui_kit::{SharedString, StatefulInteractiveElement};
+use gpui_kit::SharedString;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_diagram_body(
@@ -210,15 +209,6 @@ pub(super) fn build_diagram_body(
                 .child(paint_element)
                 .children(label_overlays);
 
-            let stage_hovered = state.borrow().hovered_stage_block == Some(block_id);
-            let hover_state = Rc::clone(&state);
-            let hover_parent = parent_view.clone();
-            let open_state = Rc::clone(&state);
-            let open_parent = parent_view.clone();
-            let fallback_source = source.to_owned();
-            let fallback_caption = clean_caption.clone();
-            let fallback_intrinsic = (view_box.width.max(1.0), view_box.height.max(1.0));
-
             div()
                 .id(("mermaid-diagram-stage", block_id.0))
                 .relative()
@@ -227,57 +217,7 @@ pub(super) fn build_diagram_body(
                 .flex()
                 .items_center()
                 .justify_center()
-                .on_hover(move |hovered, _window, cx| {
-                    let changed = {
-                        let mut runtime = hover_state.borrow_mut();
-                        if *hovered {
-                            if runtime.hovered_stage_block != Some(block_id) {
-                                runtime.hovered_stage_block = Some(block_id);
-                                true
-                            } else {
-                                false
-                            }
-                        } else if runtime.hovered_stage_block == Some(block_id) {
-                            runtime.hovered_stage_block = None;
-                            true
-                        } else {
-                            false
-                        }
-                    };
-                    if changed && let Some(view) = hover_parent.upgrade() {
-                        view.update(cx, |_, cx| cx.notify());
-                    }
-                })
                 .child(diagram_stage)
-                .when(stage_hovered, |container| {
-                    let trigger_state = Rc::clone(&open_state);
-                    let trigger_parent = open_parent.clone();
-                    let trigger_source = fallback_source.clone();
-                    let trigger_caption = fallback_caption.clone();
-                    container.child(
-                        div()
-                            .absolute()
-                            .right(px(pt_to_px(8.0, zoom)))
-                            .bottom(px(pt_to_px(8.0, zoom)))
-                            .child(build_zoom_trigger_button(
-                                ("mermaid-zoom-open", block_id.0),
-                                zoom,
-                                theme,
-                                move |_window, cx| {
-                                    open_mermaid_zoom_overlay(
-                                        block_id,
-                                        label,
-                                        trigger_source.clone(),
-                                        trigger_caption.clone(),
-                                        fallback_intrinsic,
-                                        Rc::clone(&trigger_state),
-                                        trigger_parent.clone(),
-                                        cx,
-                                    );
-                                },
-                            )),
-                    )
-                })
                 .into_any_element()
         }
         DiagramVisual::Loading => div()
@@ -401,7 +341,7 @@ pub(super) fn build_diagram_body(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn open_mermaid_zoom_overlay(
+pub(super) fn open_mermaid_zoom_overlay(
     block_id: BlockId,
     label: &'static str,
     fallback_source: String,
@@ -413,8 +353,8 @@ fn open_mermaid_zoom_overlay(
 ) {
     {
         let mut runtime = runtime_state.borrow_mut();
-        if runtime.hovered_stage_block == Some(block_id) {
-            runtime.hovered_stage_block = None;
+        if runtime.hovered_block == Some(block_id) {
+            runtime.hovered_block = None;
         }
     }
     let Some(view) = parent_view.upgrade() else {

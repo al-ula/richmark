@@ -1,4 +1,7 @@
 use super::*;
+use crate::gpui::icons::{
+    IconPainter, block_icon_size, icon_canvas, paint_check_icon, paint_copy_icon,
+};
 
 #[allow(clippy::too_many_arguments)]
 fn style_header_pill(
@@ -14,7 +17,7 @@ fn style_header_pill(
     gpui_kit::base::Button::new(id)
         .focusable(false)
         .selected(selected)
-        .h(px(pt_to_px(15.0, zoom)))
+        .h(px(pt_to_px(BLOCK_HEADER_CONTROL_HEIGHT_PT, zoom)))
         .px(px(pt_to_px(6.5, zoom)))
         .rounded(px(pt_to_px(radius_pt, zoom)))
         .border_1()
@@ -36,18 +39,20 @@ pub(super) fn build_block_edit_header(
     parent_view: WeakEntity<RichDocumentView>,
 ) -> AnyElement {
     let header_h = pt_to_px(BLOCK_HEADER_HEIGHT_PT, zoom);
-    let pad_x = pt_to_px(10.0, zoom);
+    let pad_left = pt_to_px(BLOCK_PAD_X_PT, zoom);
+    let pad_right = pt_to_px(BLOCK_HEADER_INSET_PT, zoom);
 
     let copy_source = source.to_owned();
     let copy_state = Rc::clone(&state);
     let copy_parent = parent_view.clone();
-    let (copy_bg, copy_hover_bg, copy_border, copy_fg, copy_label) = if copied {
+    let control_size = pt_to_px(BLOCK_HEADER_CONTROL_HEIGHT_PT, zoom);
+    let icon_size = block_icon_size(control_size);
+    let (copy_bg, copy_hover_bg, copy_border, copy_fg) = if copied {
         (
             theme.ui.control_active_background,
             theme.ui.control_active_background,
             theme.ui.control_active_border,
             theme.ui.control_active_foreground,
-            "Copied",
         )
     } else {
         (
@@ -55,8 +60,12 @@ pub(super) fn build_block_edit_header(
             theme.ui.control_hover_background,
             theme.ui.control_border,
             theme.ui.control_foreground,
-            "Copy",
         )
+    };
+    let copy_painter: IconPainter = if copied {
+        paint_check_icon
+    } else {
+        paint_copy_icon
     };
     let copy_button = style_header_pill(
         ("equation-copy", block_id.0),
@@ -68,7 +77,11 @@ pub(super) fn build_block_edit_header(
         copy_fg,
         copied,
     )
-    .min_w(px(pt_to_px(42.0, zoom)))
+    .w(px(control_size))
+    .px(px(0.0))
+    .flex()
+    .items_center()
+    .justify_center()
     .on_click(move |_event, _window, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(copy_source.clone()));
         let state_weak = Rc::downgrade(&copy_state);
@@ -100,7 +113,7 @@ pub(super) fn build_block_edit_header(
             view.update(cx, |_view, cx| cx.notify());
         }
     })
-    .child(copy_label);
+    .child(icon_canvas(icon_size, copy_painter));
 
     let done_parent = parent_view;
     let done_button = style_header_pill(
@@ -132,7 +145,8 @@ pub(super) fn build_block_edit_header(
     div()
         .w_full()
         .h(px(header_h))
-        .px(px(pad_x))
+        .pl(px(pad_left))
+        .pr(px(pad_right))
         .flex()
         .items_center()
         .justify_between()

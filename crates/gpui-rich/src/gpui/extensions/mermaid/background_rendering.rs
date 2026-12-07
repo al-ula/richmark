@@ -524,7 +524,7 @@ pub(super) fn style_header_button(
     gpui_kit::base::Button::new(id)
         .focusable(false)
         .selected(selected)
-        .h(px(pt_to_px(15.0, zoom)))
+        .h(px(pt_to_px(CARD_HEADER_CONTROL_HEIGHT_PT, zoom)))
         .px(px(pt_to_px(6.5, zoom)))
         .rounded(px(pt_to_px(radius_pt, zoom)))
         .border_1()

@@ -49,7 +49,7 @@ On Linux, `gpui-kit` transitively uses `yeslogic-fontconfig-sys`, which queries 
   * **Visual hierarchy**: Differentiate primary actions, secondary controls, and supporting metadata through scale, weight, contrast, and spacing.
   * **Alignment and spacing**: Use consistent spacing scales, clear grouping by proximity, and clean alignment across panels, toolbars, and popovers.
   * **Consistency and restraint**: Reuse established patterns, controls, and theme tokens so similar elements behave and look alike. Reserve accent colors for meaningful emphasis and active states.
-  * **Clarity and affordance**: Make interactive states (hover, active, focus, disabled) clear, maintain readable contrast, and keep layouts calm and scannable.
+  * **Clarity and affordance**: Make interactive states (hover, active, focus, disabled) clear, maintain readable contrast, and keep layouts calm and scannable. Reserve muted text and icon colors (`muted_foreground`, `canvas.muted_text`) for disabled controls, footnotes, captions, placeholders, and non-interactive metadata. Use full-contrast foreground tokens (`foreground`, `ui.control_foreground`, `ui.primary_foreground`) for enabled clickable buttons, icons, tabs, and navigation items.
 
 ## `gpui-rich` UI & Styling Guidelines
 

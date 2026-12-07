@@ -305,9 +305,9 @@ impl Render for EmojiPickerView {
                         .px(px(3.0))
                         .rounded(px(theme.ui.control_radius))
                         .text_size(px(text_xs))
-                        .text_color(muted)
+                        .text_color(control_fg)
                         .cursor_pointer()
-                        .hover(move |style| style.bg(item_hover_bg).text_color(control_fg))
+                        .hover(move |style| style.bg(item_hover_bg))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
@@ -353,7 +353,7 @@ impl Render for EmojiPickerView {
                 } else {
                     FontWeight::NORMAL
                 })
-                .text_color(muted)
+                .text_color(control_fg)
                 .styles(move |styles| {
                     styles.selected(move |style| style.bg(selected_bg).text_color(selected_fg))
                 })
