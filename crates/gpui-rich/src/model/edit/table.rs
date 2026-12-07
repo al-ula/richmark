@@ -167,6 +167,15 @@ pub enum GridCommand {
         target: TableTarget,
         valign: CellVAlign,
     },
+    SetColumnAlign {
+        #[serde(default)]
+        target: TableTarget,
+        align: TextAlign,
+    },
+    DeleteTable {
+        #[serde(default)]
+        target: TableTarget,
+    },
     MoveRows {
         #[serde(default)]
         table_id: Option<BlockId>,
@@ -216,6 +225,34 @@ pub enum GridCommand {
 }
 
 impl GridCommand {
+    /// Returns the explicitly targeted table [`BlockId`], if this command specifies one.
+    pub const fn explicit_table_id(&self) -> Option<BlockId> {
+        match self {
+            Self::ClearSelection | Self::PasteHtml { .. } | Self::PasteTsv { .. } => None,
+            Self::ClearCells { target }
+            | Self::InsertRow { target, .. }
+            | Self::DeleteRows { target }
+            | Self::InsertColumn { target, .. }
+            | Self::DeleteColumns { target }
+            | Self::DuplicateRows { target }
+            | Self::DuplicateColumns { target }
+            | Self::ToggleHeaderRow { target }
+            | Self::SetCellBackground { target, .. }
+            | Self::SetCellVAlign { target, .. }
+            | Self::SetColumnAlign { target, .. }
+            | Self::DeleteTable { target }
+            | Self::Subdivide { target, .. } => target.table_id(),
+            Self::MoveRows { table_id, .. }
+            | Self::MoveColumns { table_id, .. }
+            | Self::SortRows { table_id, .. }
+            | Self::SetColumnKind { table_id, .. }
+            | Self::SelectRows { table_id, .. }
+            | Self::SelectColumns { table_id, .. } => *table_id,
+        }
+    }
+}
+
+impl GridCommand {
     pub fn command_id(&self) -> &'static str {
         match self {
             Self::ClearSelection => "rich.grid.clear",
@@ -238,6 +275,8 @@ impl GridCommand {
             Self::SetColumnKind { .. } => "rich.grid.set_column_kind",
             Self::SelectRows { .. } => "rich.grid.select_rows",
             Self::SelectColumns { .. } => "rich.grid.select_columns",
+            Self::SetColumnAlign { .. } => "rich.grid.set_column_align",
+            Self::DeleteTable { .. } => "rich.grid.delete_table",
         }
     }
 

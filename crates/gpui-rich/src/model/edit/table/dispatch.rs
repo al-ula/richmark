@@ -144,6 +144,41 @@ impl Document {
                 }
                 return Some(transaction);
             }
+            GridCommand::DeleteTable { target } => {
+                let table_id = resolve_target_table_id(*target, selection)?;
+                let index = self.top_level_index(table_id)?;
+                let mut steps = vec![Step::RemoveBlock { index }];
+                let selection_after = if self.blocks.len() <= 1 {
+                    let next_id = self.alloc_block_id();
+                    steps.push(Step::InsertBlock {
+                        index: 0,
+                        block: BlockNode::new(
+                            next_id,
+                            BlockKind::paragraph(InlineContent::empty()),
+                            BlockStyle::default(),
+                        ),
+                    });
+                    Some(DocumentSelection::caret(
+                        crate::model::selection::DocPos::top_level(next_id, 0),
+                        Affinity::Downstream,
+                    ))
+                } else {
+                    let target_index = index.min(self.blocks.len() - 2);
+                    let fallback_id = self
+                        .blocks
+                        .iter()
+                        .enumerate()
+                        .filter(|&(block_index, _)| block_index != index)
+                        .nth(target_index)
+                        .map(|(_, block)| block.id);
+                    fallback_id
+                        .and_then(|id| self.doc_pos_for_block(id, 0))
+                        .map(|pos| DocumentSelection::caret(pos, Affinity::Downstream))
+                };
+                return Some(
+                    Transaction::new(steps).with_selections(selection.cloned(), selection_after),
+                );
+            }
             _ => {}
         }
 
@@ -157,6 +192,7 @@ impl Document {
             | GridCommand::ToggleHeaderRow { target }
             | GridCommand::SetCellBackground { target, .. }
             | GridCommand::SetCellVAlign { target, .. }
+            | GridCommand::SetColumnAlign { target, .. }
             | GridCommand::Subdivide { target, .. } => resolve_target_table_id(*target, selection)?,
             GridCommand::MoveRows { table_id, .. }
             | GridCommand::MoveColumns { table_id, .. }
@@ -168,6 +204,7 @@ impl Document {
             | GridCommand::DeleteRows { .. }
             | GridCommand::InsertColumn { .. }
             | GridCommand::DeleteColumns { .. }
+            | GridCommand::DeleteTable { .. }
             | GridCommand::SelectRows { .. }
             | GridCommand::SelectColumns { .. } => return None,
         };
@@ -245,6 +282,33 @@ impl Document {
                     };
                     set_cell_valign(table, rows, cols, *valign)
                 }
+                GridCommand::SetColumnAlign { target, align } => {
+                    let Some(cols) =
+                        resolve_column_range(table, target_table_id, *target, selection)
+                    else {
+                        return false;
+                    };
+                    let (_, placements, _) = table.resolve_grid();
+                    let mut changed = false;
+                    for placement in placements {
+                        let col_end = placement.visual_col + placement.colspan;
+                        if placement.visual_col < cols.end
+                            && col_end > cols.start
+                            && let Some(cell) = table
+                                .rows
+                                .get_mut(placement.row_index)
+                                .and_then(|row| row.cells.get_mut(placement.cell_index))
+                        {
+                            for block in &mut cell.blocks {
+                                if block.style.align != Some(*align) {
+                                    block.style.align = Some(*align);
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    changed
+                }
                 GridCommand::MoveRows { start, end, to, .. } => move_rows(table, *start..*end, *to),
                 GridCommand::MoveColumns { start, end, to, .. } => {
                     move_columns(table, *start..*end, *to)
@@ -288,6 +352,7 @@ impl Document {
                 | GridCommand::DeleteRows { .. }
                 | GridCommand::InsertColumn { .. }
                 | GridCommand::DeleteColumns { .. }
+                | GridCommand::DeleteTable { .. }
                 | GridCommand::SelectRows { .. }
                 | GridCommand::SelectColumns { .. } => false,
             },

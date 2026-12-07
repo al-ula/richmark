@@ -1,10 +1,42 @@
 //! Extensible passive hover popup controller and default link preview UI.
 
+mod render;
+
+use self::render::{
+    build_default_hover_popup, build_horizontal_rule_action_pill, build_image_action_bar,
+};
 use super::*;
 use crate::gpui::overlay::{
-    HOVER_POPUP_OVERLAY_ID, OverlayAnchor, OverlayDismissPolicy, OverlayOffscreenBehavior,
-    OverlayPlacement, OverlayRenderContext, OverlayZLayer,
+    HORIZONTAL_RULE_ACTION_OVERLAY_ID, HOVER_POPUP_OVERLAY_ID, IMAGE_ACTION_BAR_OVERLAY_ID,
+    OverlayAlign, OverlayAnchor, OverlayDismissPolicy, OverlayOffscreenBehavior, OverlayPlacement,
+    OverlayRenderContext, OverlaySide, OverlayZLayer,
 };
+
+/// Payload passed to a host [`LinkEditHandler`] when editing an existing link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkEditRequest {
+    pub block_id: BlockId,
+    pub range: Range<usize>,
+    pub text: String,
+    pub target: LinkTarget,
+}
+
+/// Host callback invoked when the user clicks Edit on a link hover popup.
+pub type LinkEditHandler =
+    Rc<dyn Fn(&LinkEditRequest, &mut RichDocumentView, &mut Context<RichDocumentView>)>;
+
+/// Payload passed to a host [`ImageEditHandler`] when editing an existing inline image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImageEditRequest {
+    pub block_id: BlockId,
+    pub object_id: InlineObjectId,
+    pub source: String,
+    pub alt: String,
+}
+
+/// Host callback invoked when the user clicks Edit on a selected inline image.
+pub type ImageEditHandler =
+    Rc<dyn Fn(&ImageEditRequest, &mut RichDocumentView, &mut Context<RichDocumentView>)>;
 
 const DEFAULT_HOVER_POPUP_DELAY: Duration = Duration::from_millis(300);
 const DEFAULT_HOVER_POPUP_MAX_WIDTH_PX: f32 = 360.0;
@@ -19,6 +51,19 @@ pub enum HoverPopupTarget {
         range: Range<usize>,
         target: LinkTarget,
     },
+    /// An inline footnote reference chip.
+    FootnoteRef {
+        block_id: BlockId,
+        object_id: InlineObjectId,
+        anchor_id: crate::model::anchors::AnchorId,
+        number: u32,
+        preview: String,
+    },
+    /// An end-of-document footnote body container.
+    FootnoteBody {
+        block_id: BlockId,
+        anchor_id: crate::model::anchors::AnchorId,
+    },
 }
 
 impl HoverPopupTarget {
@@ -30,6 +75,17 @@ impl HoverPopupTarget {
             } => OverlayAnchor::TextRange {
                 block_id: *block_id,
                 range: range.clone(),
+            },
+            Self::FootnoteRef {
+                block_id,
+                object_id,
+                ..
+            } => OverlayAnchor::InlineObject {
+                block_id: *block_id,
+                object_id: *object_id,
+            },
+            Self::FootnoteBody { block_id, .. } => OverlayAnchor::Block {
+                block_id: *block_id,
             },
         }
     }
@@ -126,6 +182,8 @@ pub type HoverPopupRenderer =
 pub(crate) struct HoverPopupState {
     pub(crate) config: HoverPopupConfig,
     pub(crate) renderer: Option<HoverPopupRenderer>,
+    pub(crate) link_edit_handler: Option<LinkEditHandler>,
+    pub(crate) image_edit_handler: Option<ImageEditHandler>,
     pending_target: Option<HoverPopupTarget>,
     active_target: Option<HoverPopupTarget>,
     generation: u64,
@@ -137,6 +195,8 @@ impl Default for HoverPopupState {
         Self {
             config: HoverPopupConfig::default(),
             renderer: None,
+            link_edit_handler: None,
+            image_edit_handler: None,
             pending_target: None,
             active_target: None,
             generation: 0,
@@ -155,6 +215,105 @@ impl HoverPopupState {
 }
 
 impl RichDocumentView {
+    /// Registers a host callback invoked when the user clicks Edit on a link popup.
+    pub fn set_link_edit_handler(&mut self, handler: Option<LinkEditHandler>) {
+        self.hover_popup.link_edit_handler = handler;
+    }
+
+    /// Registers a host callback invoked when the user clicks Edit on a selected image bar.
+    pub fn set_image_edit_handler(&mut self, handler: Option<ImageEditHandler>) {
+        self.hover_popup.image_edit_handler = handler;
+    }
+
+    /// Shows the compact icon action bar above a selected inline image.
+    pub(crate) fn show_image_action_bar(
+        &mut self,
+        block_id: BlockId,
+        object_id: InlineObjectId,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.policy.editing.enabled {
+            return;
+        }
+        let has_edit_handler = self.hover_popup.image_edit_handler.is_some();
+        let spec = OverlaySpec::new(
+            IMAGE_ACTION_BAR_OVERLAY_ID,
+            OverlayAnchor::InlineObject {
+                block_id,
+                object_id,
+            },
+            move |overlay: &OverlayRenderContext<'_>, _window: &mut Window, _cx: &mut App| {
+                build_image_action_bar(
+                    block_id,
+                    object_id,
+                    has_edit_handler,
+                    overlay.view.clone(),
+                    overlay.theme,
+                )
+            },
+        )
+        .with_placement(
+            OverlayPlacement::above_center()
+                .with_gap_px(6.0)
+                .with_offscreen(OverlayOffscreenBehavior::Dismiss),
+        )
+        .with_z_layer(OverlayZLayer::Interactive)
+        .with_dismiss_policy(OverlayDismissPolicy {
+            on_outside_click: true,
+            on_blur: true,
+            on_scroll: true,
+            on_selection_change: false,
+            on_document_edit: true,
+            hover_bridge: false,
+        });
+        self.set_overlay(spec, cx);
+    }
+
+    /// Dismisses the selected image action bar if visible.
+    pub(crate) fn dismiss_image_action_bar(&mut self, cx: &mut Context<Self>) {
+        if self
+            .overlays
+            .remove(&OverlayId::from(IMAGE_ACTION_BAR_OVERLAY_ID))
+        {
+            cx.notify();
+        }
+    }
+
+    /// Shows the compact delete action pill above a clicked horizontal rule leaf block.
+    pub(crate) fn show_horizontal_rule_action(
+        &mut self,
+        block_id: BlockId,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.policy.editing.enabled {
+            return;
+        }
+        let spec = OverlaySpec::new(
+            HORIZONTAL_RULE_ACTION_OVERLAY_ID,
+            OverlayAnchor::Block { block_id },
+            move |overlay: &OverlayRenderContext<'_>, _window: &mut Window, _cx: &mut App| {
+                build_horizontal_rule_action_pill(block_id, overlay.view.clone(), overlay.theme)
+            },
+        )
+        .with_placement(OverlayPlacement {
+            preferred_side: OverlaySide::Above,
+            align: OverlayAlign::End,
+            gap_px: 4.0,
+            offscreen: OverlayOffscreenBehavior::Dismiss,
+            ..OverlayPlacement::below_start()
+        })
+        .with_z_layer(OverlayZLayer::Interactive)
+        .with_dismiss_policy(OverlayDismissPolicy {
+            on_outside_click: true,
+            on_blur: true,
+            on_scroll: true,
+            on_selection_change: false,
+            on_document_edit: true,
+            hover_bridge: false,
+        });
+        self.set_overlay(spec, cx);
+    }
+
     /// Returns the currently displayed hover popup target, if any.
     pub fn active_hover_popup(&self) -> Option<&HoverPopupTarget> {
         self.hover_popup.active_target.as_ref()
@@ -215,7 +374,67 @@ impl RichDocumentView {
                     target: target.clone(),
                 })
             }
-            _ => None,
+            _ => {
+                let pos = hit.pos.as_ref()?;
+                if let Some(block_id) = pos.leaf_block_id()
+                    && let Some(inline) = self
+                        .document
+                        .find_block(block_id)
+                        .and_then(|block| block.kind.inline_content())
+                    && let Some(entry) = inline.objects.iter().find(|entry| {
+                        entry.byte_offset == pos.offset
+                            || entry.byte_offset + crate::model::inline::OBJECT_REPLACEMENT_UTF8_LEN
+                                == pos.offset
+                    })
+                    && let Some(anchor_id) =
+                        crate::model::anchors::footnote_reference_id(&entry.object)
+                {
+                    let number = self
+                        .document
+                        .anchors
+                        .footnotes()
+                        .position(|note| note.id == anchor_id)
+                        .map(|index| (index + 1) as u32)
+                        .unwrap_or(1);
+                    let preview = self
+                        .document
+                        .anchors
+                        .footnote(anchor_id)
+                        .and_then(|note| self.document.find_block(note.block_id))
+                        .and_then(|block| block.kind.children())
+                        .map(|children| {
+                            children
+                                .iter()
+                                .filter_map(|child| {
+                                    child
+                                        .kind
+                                        .inline_content()
+                                        .map(|content| content.text.trim())
+                                })
+                                .filter(|text| !text.is_empty())
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .unwrap_or_default();
+                    return Some(HoverPopupTarget::FootnoteRef {
+                        block_id,
+                        object_id: entry.id,
+                        anchor_id,
+                        number,
+                        preview,
+                    });
+                }
+                let top_id = pos.top_level_block_id()?;
+                let note = self
+                    .document
+                    .anchors
+                    .footnotes()
+                    .find(|note| note.block_id == top_id)?;
+                Some(HoverPopupTarget::FootnoteBody {
+                    block_id: top_id,
+                    anchor_id: note.id,
+                })
+            }
         }
     }
 
@@ -296,6 +515,8 @@ impl RichDocumentView {
         self.hover_popup.active_target = Some(target.clone());
         let anchor = target.anchor();
         let custom_renderer = self.hover_popup.renderer.clone();
+        let editing_enabled = self.policy.editing.enabled;
+        let has_link_edit_handler = self.hover_popup.link_edit_handler.is_some();
         let spec = OverlaySpec::new(
             HOVER_POPUP_OVERLAY_ID,
             anchor,
@@ -313,7 +534,7 @@ impl RichDocumentView {
                 {
                     return element;
                 }
-                build_default_hover_popup(&context)
+                build_default_hover_popup(&context, editing_enabled, has_link_edit_handler)
             },
         )
         .with_placement(
@@ -326,80 +547,8 @@ impl RichDocumentView {
             on_scroll: true,
             on_selection_change: false,
             on_document_edit: true,
-            hover_bridge: false,
+            hover_bridge: true,
         });
         self.set_overlay(spec, cx);
-    }
-}
-
-fn build_default_hover_popup(context: &HoverPopupContext<'_>) -> AnyElement {
-    let theme = context.theme;
-    let viewport_width = f32::from(context.viewport_bounds.size.width);
-    let max_width = (viewport_width - 16.0).clamp(1.0, DEFAULT_HOVER_POPUP_MAX_WIDTH_PX);
-    let pad_x = (theme.ui.spacing_sm * 1.1).max(6.0);
-    let pad_y = (theme.ui.spacing_xs * 1.25).max(4.0);
-
-    match context.target {
-        HoverPopupTarget::Link { target, .. } => {
-            let title = target
-                .title
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty());
-
-            let container = div()
-                .id("rich-hover-popup-link")
-                .max_w(px(max_width))
-                .px(px(pad_x))
-                .py(px(pad_y))
-                .font_family(theme.ui.font_family.clone())
-                .rounded(px(theme.ui.popover_radius))
-                .bg(theme.ui.popover_background)
-                .border_1()
-                .border_color(theme.ui.popover_border)
-                .shadow(theme.ui.popover_shadow.clone())
-                .flex()
-                .flex_col()
-                .gap(px((theme.ui.spacing_xs * 0.5).max(2.0)));
-
-            if let Some(title) = title {
-                container
-                    .child(
-                        div()
-                            .w_full()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_size(px(theme.ui.text_sm))
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .text_color(theme.canvas.text)
-                            .child(title.to_string()),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_size(px(theme.ui.text_xs))
-                            .text_color(theme.canvas.muted_text)
-                            .child(target.href.clone()),
-                    )
-                    .into_any_element()
-            } else {
-                container
-                    .child(
-                        div()
-                            .w_full()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_size(px(theme.ui.text_xs))
-                            .text_color(theme.canvas.text)
-                            .child(target.href.clone()),
-                    )
-                    .into_any_element()
-            }
-        }
     }
 }

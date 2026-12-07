@@ -38,6 +38,8 @@ impl RichDocumentView {
             return;
         }
         self.dismiss_hover_popup(cx);
+        self.dismiss_table_controls(cx);
+        self.dismiss_selection_toolbar(cx);
         self.dismiss_overlays_where(|spec| spec.dismiss.on_outside_click, cx);
         cx.emit(RichDocumentEvent::ContextMenuRequested {
             position: event.position,
@@ -102,6 +104,8 @@ impl RichDocumentView {
             (raw_x, raw_y)
         };
         self.dismiss_hover_popup(cx);
+        self.dismiss_table_controls(cx);
+        self.dismiss_selection_toolbar(cx);
         self.dismiss_overlays_where(|spec| spec.dismiss.on_scroll, cx);
         self.dispatch_command(RichCommand::ScrollBy { delta_x, delta_y }, cx);
     }
@@ -116,6 +120,8 @@ impl RichDocumentView {
             return;
         }
         self.dismiss_hover_popup(cx);
+        self.dismiss_table_controls(cx);
+        self.dismiss_selection_toolbar(cx);
         self.dismiss_overlays_where(|spec| spec.dismiss.on_scroll, cx);
         let local = event.position - self.last_viewport_bounds.origin;
         self.dispatch_command(
@@ -153,6 +159,8 @@ impl RichDocumentView {
         }
         window.focus(&self.focus_handle, cx);
         self.dismiss_hover_popup(cx);
+        self.dismiss_table_controls(cx);
+        self.dismiss_selection_toolbar(cx);
         self.dismiss_overlays_where(|spec| spec.dismiss.on_outside_click, cx);
         self.ime_preedit = None;
         self.history.break_coalescing();
@@ -288,6 +296,20 @@ impl RichDocumentView {
             return;
         }
 
+        if self.policy.editing.enabled
+            && let Some(block_id) = hit.pos.top_level_block_id()
+            && self
+                .document
+                .find_block(block_id)
+                .is_some_and(|block| block.kind.is_horizontal_rule())
+        {
+            self.active_chip_popover = None;
+            self.selected_image = None;
+            self.show_horizontal_rule_action(block_id, cx);
+            cx.notify();
+            return;
+        }
+
         // Inspect clicked inline atomic objects (images for resize handles, smart chips for popovers).
         let clicked_object = hit.hit.inline_object.and_then(|object_id| {
             let block_id = hit.pos.leaf_block_id()?;
@@ -306,13 +328,18 @@ impl RichDocumentView {
         self.pending_chip = None;
         match clicked_object {
             Some((block_id, object_id, InlineObject::Image { asset_id, .. }))
-                if self.policy.can_resize_images() && !self.is_image_unavailable(&asset_id) =>
+                if self.policy.editing.enabled =>
             {
-                self.selected_image = Some(SelectedInlineImage {
-                    block_id,
-                    object_id,
-                });
+                if self.policy.can_resize_images() && !self.is_image_unavailable(&asset_id) {
+                    self.selected_image = Some(SelectedInlineImage {
+                        block_id,
+                        object_id,
+                    });
+                } else {
+                    self.selected_image = None;
+                }
                 self.active_chip_popover = None;
+                self.show_image_action_bar(block_id, object_id, cx);
             }
             Some((block_id, object_id, InlineObject::SmartChip { .. }))
                 if self.policy.can_activate_smart_chips() =>

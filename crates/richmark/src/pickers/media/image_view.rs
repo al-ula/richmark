@@ -20,7 +20,7 @@ use gpui_rich::gpui::{
     asset::{ImageAssetError, decode_bundled_image, decode_image_asset},
     overlay::OverlayId,
     theme::{RichTheme, UiTheme},
-    view::RichDocumentView,
+    view::{ImageEditRequest, RichDocumentView},
 };
 use gpui_rich::model::inline::{ImageAssetId, ImageAssetSource};
 use std::path::PathBuf;
@@ -55,6 +55,7 @@ pub(super) struct ImagePickerView {
     preview: ImagePreviewState,
     preview_generation: u64,
     _preview_task: Option<Task<()>>,
+    edit_target: Option<ImageEditRequest>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -63,11 +64,32 @@ impl ImagePickerView {
     pub(super) fn new(
         view: Entity<RichDocumentView>,
         base_dir: Option<PathBuf>,
+        edit_target: Option<ImageEditRequest>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let source_input = cx.new(|cx| InputState::new(window, cx).placeholder("URL or path"));
-        let alt_input = cx.new(|cx| InputState::new(window, cx).placeholder("Alt text (optional)"));
+        let initial_src = edit_target
+            .as_ref()
+            .map(|target| target.source.clone())
+            .unwrap_or_default();
+        let initial_alt = edit_target
+            .as_ref()
+            .map(|target| target.alt.clone())
+            .unwrap_or_default();
+        let source_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("URL or path");
+            if !initial_src.is_empty() {
+                state.set_value(initial_src, window, cx);
+            }
+            state
+        });
+        let alt_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("Alt text (optional)");
+            if !initial_alt.is_empty() {
+                state.set_value(initial_alt, window, cx);
+            }
+            state
+        });
 
         let source_focus = source_input.read(cx).focus_handle(cx);
         window.focus(&source_focus, cx);
@@ -113,6 +135,7 @@ impl ImagePickerView {
             preview: ImagePreviewState::Idle,
             preview_generation: 0,
             _preview_task: None,
+            edit_target,
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![source_sub, alt_sub],
         }
@@ -337,7 +360,13 @@ impl ImagePickerView {
         let alt = self.alt_input.read(cx).value().to_string();
         let document_focus = self.view.read(cx).focus_handle(cx);
         self.view.update(cx, |document_view, document_context| {
-            commit_image(document_view, &source, &alt, document_context);
+            commit_image(
+                document_view,
+                &source,
+                &alt,
+                self.edit_target.as_ref(),
+                document_context,
+            );
         });
         window.focus(&document_focus, cx);
     }
@@ -538,11 +567,12 @@ impl Render for ImagePickerView {
                 .into_any_element(),
         );
 
+        let is_edit = self.edit_target.is_some();
         let footer_action = Button::new("richmark-image-insert")
             .primary()
             .xsmall()
             .disabled(!can_submit)
-            .label("Insert")
+            .label(if is_edit { "Save" } else { "Insert" })
             .on_click(cx.listener(|this, _, window, cx| {
                 this.confirm(window, cx);
             }))
@@ -551,7 +581,11 @@ impl Render for ImagePickerView {
         render_picker_shell(
             "richmark-image-picker",
             &self.focus_handle,
-            "Insert Image",
+            if is_edit {
+                "Edit Image"
+            } else {
+                "Insert Image"
+            },
             ui,
             body_children,
             footer_action,

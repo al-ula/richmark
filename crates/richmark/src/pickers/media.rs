@@ -19,9 +19,11 @@ use gpui_rich::gpui::{
         OverlayAnchor, OverlayDismissPolicy, OverlayId, OverlayKeyAction, OverlayKeyResult,
         OverlayPlacement, OverlaySpec, OverlayZLayer,
     },
-    view::{RichDocumentEvent, RichDocumentView},
+    view::{ImageEditRequest, LinkEditRequest, RichDocumentEvent, RichDocumentView},
 };
 use gpui_rich::model::command::{CommandOutcome, ExtensionCommand, ReadOnly, RichCommand};
+use gpui_rich::model::inline::ImageAssetId;
+use gpui_rich::model::style::LinkTarget;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -137,6 +139,30 @@ impl ExtensionPlugin for MediaPickerExtension {
         })?;
 
         let document_path = self.document_path;
+        let link_doc_path = Rc::clone(&document_path);
+        view.set_link_edit_handler(Some(Rc::new(
+            move |request, document_view, document_context| {
+                let base_dir = base_dir_for_document(&link_doc_path);
+                let headings = document_view
+                    .source_buffer()
+                    .map(|buffer| collect_heading_anchors(buffer.text()))
+                    .unwrap_or_default();
+                document_view.set_overlay(
+                    build_link_picker_overlay_spec(headings, base_dir, Some(request.clone())),
+                    document_context,
+                );
+            },
+        )));
+        let image_doc_path = Rc::clone(&document_path);
+        view.set_image_edit_handler(Some(Rc::new(
+            move |request, document_view, document_context| {
+                let base_dir = base_dir_for_document(&image_doc_path);
+                document_view.set_overlay(
+                    build_image_picker_overlay_spec(base_dir, Some(request.clone())),
+                    document_context,
+                );
+            },
+        )));
         view_context
             .subscribe_self(move |document_view, event, document_context| {
                 if let RichDocumentEvent::CommandExecuted {
@@ -154,12 +180,12 @@ impl ExtensionPlugin for MediaPickerExtension {
                             .map(|buffer| collect_heading_anchors(buffer.text()))
                             .unwrap_or_default();
                         document_view.set_overlay(
-                            build_link_picker_overlay_spec(headings, base_dir),
+                            build_link_picker_overlay_spec(headings, base_dir, None),
                             document_context,
                         );
                     } else if *command_id == OpenImagePicker::ID {
                         document_view.set_overlay(
-                            build_image_picker_overlay_spec(base_dir),
+                            build_image_picker_overlay_spec(base_dir, None),
                             document_context,
                         );
                     }
@@ -175,6 +201,7 @@ pub(super) fn commit_link(
     document_view: &mut RichDocumentView,
     url: &str,
     label: &str,
+    edit_target: Option<&LinkEditRequest>,
     document_context: &mut Context<RichDocumentView>,
 ) {
     document_view.remove_overlay(&OverlayId::new(LINK_PICKER_OVERLAY_ID), document_context);
@@ -184,16 +211,32 @@ pub(super) fn commit_link(
     }
     let label = label.trim();
     let effective_label = if label.is_empty() { url } else { label };
-    document_view.dispatch_command(
-        RichCommand::extension(InsertLink::new(url, effective_label)),
-        document_context,
-    );
+    if let Some(target) = edit_target {
+        document_view.dispatch_command(
+            RichCommand::UpdateLinkRange {
+                block_id: target.block_id,
+                range: target.range.clone(),
+                text: Some(effective_label.to_owned()),
+                target: Some(LinkTarget {
+                    href: url.to_owned(),
+                    title: target.target.title.clone(),
+                }),
+            },
+            document_context,
+        );
+    } else {
+        document_view.dispatch_command(
+            RichCommand::extension(InsertLink::new(url, effective_label)),
+            document_context,
+        );
+    }
 }
 
 pub(super) fn commit_image(
     document_view: &mut RichDocumentView,
     url: &str,
     alt: &str,
+    edit_target: Option<&ImageEditRequest>,
     document_context: &mut Context<RichDocumentView>,
 ) {
     document_view.remove_overlay(&OverlayId::new(IMAGE_PICKER_OVERLAY_ID), document_context);
@@ -207,10 +250,24 @@ pub(super) fn commit_image(
     } else {
         alt.to_owned()
     };
-    document_view.dispatch_command(
-        RichCommand::extension(InsertImage::new(url, effective_alt)),
-        document_context,
-    );
+    if let Some(target) = edit_target {
+        if let Ok(asset_id) = ImageAssetId::new(url) {
+            document_view.dispatch_command(
+                RichCommand::UpdateInlineImage {
+                    block_id: target.block_id,
+                    object_id: target.object_id,
+                    asset_id,
+                    alt: effective_alt,
+                },
+                document_context,
+            );
+        }
+    } else {
+        document_view.dispatch_command(
+            RichCommand::extension(InsertImage::new(url, effective_alt)),
+            document_context,
+        );
+    }
 }
 
 fn picker_dismiss_policy() -> OverlayDismissPolicy {
@@ -224,14 +281,22 @@ fn picker_dismiss_policy() -> OverlayDismissPolicy {
 fn build_link_picker_overlay_spec(
     headings: Vec<HeadingAnchorCandidate>,
     base_dir: Option<PathBuf>,
+    edit_target: Option<LinkEditRequest>,
 ) -> OverlaySpec {
     let picker_entity: Rc<RefCell<Option<Entity<LinkPickerView>>>> = Rc::new(RefCell::new(None));
     let render_entity = Rc::clone(&picker_entity);
     let key_entity = Rc::clone(&picker_entity);
+    let anchor = edit_target
+        .as_ref()
+        .map(|target| OverlayAnchor::TextRange {
+            block_id: target.block_id,
+            range: target.range.clone(),
+        })
+        .unwrap_or(OverlayAnchor::Caret);
 
     OverlaySpec::new(
         OverlayId::new(LINK_PICKER_OVERLAY_ID),
-        OverlayAnchor::Caret,
+        anchor,
         move |overlay_context, window, application| {
             let mut slot = render_entity.borrow_mut();
             let entity = slot
@@ -239,8 +304,10 @@ fn build_link_picker_overlay_spec(
                     let view_entity = overlay_context.view.clone();
                     let candidates = headings.clone();
                     let dir = base_dir.clone();
-                    application
-                        .new(|cx| LinkPickerView::new(view_entity, candidates, dir, window, cx))
+                    let edit = edit_target.clone();
+                    application.new(|cx| {
+                        LinkPickerView::new(view_entity, candidates, dir, edit, window, cx)
+                    })
                 })
                 .clone();
             entity.into_any_element()
@@ -285,21 +352,32 @@ fn build_link_picker_overlay_spec(
     )
 }
 
-fn build_image_picker_overlay_spec(base_dir: Option<PathBuf>) -> OverlaySpec {
+fn build_image_picker_overlay_spec(
+    base_dir: Option<PathBuf>,
+    edit_target: Option<ImageEditRequest>,
+) -> OverlaySpec {
     let picker_entity: Rc<RefCell<Option<Entity<ImagePickerView>>>> = Rc::new(RefCell::new(None));
     let render_entity = Rc::clone(&picker_entity);
     let key_entity = Rc::clone(&picker_entity);
+    let anchor = edit_target
+        .as_ref()
+        .map(|target| OverlayAnchor::InlineObject {
+            block_id: target.block_id,
+            object_id: target.object_id,
+        })
+        .unwrap_or(OverlayAnchor::Caret);
 
     OverlaySpec::new(
         OverlayId::new(IMAGE_PICKER_OVERLAY_ID),
-        OverlayAnchor::Caret,
+        anchor,
         move |overlay_context, window, application| {
             let mut slot = render_entity.borrow_mut();
             let entity = slot
                 .get_or_insert_with(|| {
                     let view_entity = overlay_context.view.clone();
                     let dir = base_dir.clone();
-                    application.new(|cx| ImagePickerView::new(view_entity, dir, window, cx))
+                    let edit = edit_target.clone();
+                    application.new(|cx| ImagePickerView::new(view_entity, dir, edit, window, cx))
                 })
                 .clone();
             entity.into_any_element()

@@ -259,6 +259,22 @@ impl RichDocumentView {
                 width_pt,
                 height_pt,
             } => self.execute_resize_inline_image(*block_id, *object_id, *width_pt, *height_pt, cx),
+            RichCommand::UpdateInlineImage {
+                block_id,
+                object_id,
+                asset_id,
+                alt,
+            } => self.execute_update_inline_image(
+                *block_id,
+                *object_id,
+                asset_id.clone(),
+                alt.clone(),
+                cx,
+            ),
+            RichCommand::DeleteInlineObject {
+                block_id,
+                object_id,
+            } => self.execute_delete_inline_object(*block_id, *object_id, cx),
             RichCommand::Delete { direction, unit } => {
                 self.execute_delete(*direction, *unit, source, cx)
             }
@@ -272,6 +288,18 @@ impl RichDocumentView {
             RichCommand::ClearFormatting => self.execute_clear_formatting(cx),
             RichCommand::AdjustFontSize(delta_pt) => self.execute_adjust_font_size(*delta_pt, cx),
             RichCommand::SetLink(target) => self.execute_set_link(target.clone(), cx),
+            RichCommand::UpdateLinkRange {
+                block_id,
+                range,
+                text,
+                target,
+            } => self.execute_update_link_range(
+                *block_id,
+                range.clone(),
+                text.clone(),
+                target.clone(),
+                cx,
+            ),
             RichCommand::SetBlockStyle(style) => self.execute_set_block_style(style, cx),
             RichCommand::UpdateNamedStyle { style_id, style } => {
                 self.execute_update_named_style(*style_id, style.clone(), cx)
@@ -287,6 +315,7 @@ impl RichDocumentView {
                 self.execute_set_code_block_language_for(*block_id, language.clone(), cx)
             }
             RichCommand::InsertHorizontalRule => self.execute_insert_horizontal_rule(cx),
+            RichCommand::DeleteBlock { block_id } => self.execute_delete_block(*block_id, cx),
             RichCommand::InsertTable {
                 rows,
                 columns,

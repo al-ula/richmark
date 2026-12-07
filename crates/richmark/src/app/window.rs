@@ -6,11 +6,12 @@ use super::commands::{
 };
 use crate::RichmarkApp;
 use crate::chrome::{
-    render_binary_notice, render_external_change_ribbon, render_footer_bar, render_sidebar,
-    render_tab_bar, render_title_bar,
+    build_editor_context_menu, render_binary_notice, render_external_change_ribbon,
+    render_footer_bar, render_sidebar, render_tab_bar, render_title_bar,
 };
 use gpui_kit::base::FocusableExt as _;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
@@ -30,7 +31,14 @@ impl Render for RichmarkApp {
         let footer_bar = render_footer_bar(self, context);
         let active_pane: Option<AnyElement> = self.active_tab().map(|tab| {
             if let Some(view) = tab.document_view() {
-                RichEditor::new(view).focus_ring(false).into_any_element()
+                let menu_view = view.clone();
+                div()
+                    .size_full()
+                    .child(RichEditor::new(view).focus_ring(false))
+                    .context_menu(move |menu, window, application| {
+                        build_editor_context_menu(menu, &menu_view, window, application)
+                    })
+                    .into_any_element()
             } else {
                 render_binary_notice(tab, context)
             }

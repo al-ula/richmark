@@ -142,6 +142,20 @@ pub struct TableColumnDividerHit {
     pub total_width_px: f32,
 }
 
+/// Hit-test result for the hover strip outside the top edge of a table column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableColumnHeaderHit {
+    pub table_id: BlockId,
+    pub col: usize,
+}
+
+/// Hit-test result for the hover strip outside the right edge of a table row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableRowHandleHit {
+    pub table_id: BlockId,
+    pub row: usize,
+}
+
 /// Resolved minimum-height strategy for [`PaperSheetGeometry`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ResolvedPaperMinHeight {

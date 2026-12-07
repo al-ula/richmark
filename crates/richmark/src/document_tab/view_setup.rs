@@ -50,6 +50,9 @@ pub(crate) fn configure_document_view(
     ) {
         log_registration_error("media picker extension", &error);
     }
+    view.set_selection_toolbar_link_handler(Some(Rc::new(|document_view, cx| {
+        document_view.dispatch_extension_command(crate::pickers::media::OpenLinkPicker, cx);
+    })));
     if let Err(error) = view.install_extension(RichmarkSlashExtension::new(), view_context) {
         log_registration_error("slash command extension", &error);
     }

@@ -21,6 +21,35 @@ impl RichDocumentView {
             let mut end = start.clone();
             end.offset += crate::model::inline::OBJECT_REPLACEMENT_CHAR.len_utf8();
             self.source_offset(&start)?..self.source_offset(&end)?
+        } else if let RichCommand::UpdateInlineImage {
+            block_id,
+            object_id,
+            ..
+        }
+        | RichCommand::DeleteInlineObject {
+            block_id,
+            object_id,
+        } = command
+        {
+            let inline = self.document.find_block(*block_id)?.kind.inline_content()?;
+            let entry = inline.object_by_id(*object_id)?;
+            let start = self
+                .document
+                .doc_pos_for_block(*block_id, entry.byte_offset)?;
+            let mut end = start.clone();
+            end.offset += crate::model::inline::OBJECT_REPLACEMENT_CHAR.len_utf8();
+            self.source_offset(&start)?..self.source_offset(&end)?
+        } else if let RichCommand::UpdateLinkRange {
+            block_id, range, ..
+        } = command
+        {
+            let start = self.document.doc_pos_for_block(*block_id, range.start)?;
+            let end = self.document.doc_pos_for_block(*block_id, range.end)?;
+            self.source_offset(&start)?..self.source_offset(&end)?
+        } else if let RichCommand::DeleteBlock { block_id } = command {
+            let line = self.document.top_level_index(*block_id)?;
+            let offset = source.lines().get(line)?.start;
+            offset..offset
         } else if let RichCommand::ToggleChecklistItem(block_id) = command {
             let line = self.document.top_level_index(*block_id)?;
             let offset = source.lines().get(line)?.start;
@@ -32,6 +61,23 @@ impl RichDocumentView {
                 .and_then(|pos| self.source_offset(&pos))
                 .or_else(|| {
                     let line = self.document.top_level_index(*block_id)?;
+                    Some(source.lines().get(line)?.start)
+                })?;
+            offset..offset
+        } else if let RichCommand::Grid(grid_command) = command
+            && let Some(table_id) = grid_command.explicit_table_id()
+        {
+            let offset = self
+                .document
+                .find_block(table_id)
+                .and_then(|block| block.kind.table_block())
+                .and_then(|table| table.rows.first())
+                .and_then(|row| row.cells.first())
+                .and_then(|cell| cell.blocks.first())
+                .and_then(|block| self.document.doc_pos_for_block(block.id, 0))
+                .and_then(|pos| self.source_offset(&pos))
+                .or_else(|| {
+                    let line = self.document.top_level_index(table_id)?;
                     Some(source.lines().get(line)?.start)
                 })?;
             offset..offset

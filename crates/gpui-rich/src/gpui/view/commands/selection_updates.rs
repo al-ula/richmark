@@ -163,6 +163,7 @@ impl RichDocumentView {
         self.selection = next_selection;
         self.refresh_source_reveal();
         self.dismiss_overlays_where(|spec| spec.dismiss.on_selection_change, cx);
+        self.sync_selection_toolbar(cx);
         cx.emit(RichDocumentEvent::SelectionChanged {
             selection: self.selection.clone().map(Box::new),
         });

@@ -1,5 +1,8 @@
 //! Table structure commands and rectangular grid editing on [`RichDocumentView`].
 
+mod controls;
+pub(crate) use controls::TableControlsState;
+
 use super::*;
 use crate::model::clipboard::ClipboardTable;
 use crate::model::edit::GridCommand;

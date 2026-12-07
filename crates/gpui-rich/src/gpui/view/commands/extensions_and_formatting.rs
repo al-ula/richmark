@@ -219,6 +219,180 @@ impl RichDocumentView {
         CommandOutcome::Executed
     }
 
+    pub(super) fn execute_update_inline_image(
+        &mut self,
+        block_id: BlockId,
+        object_id: InlineObjectId,
+        asset_id: crate::model::inline::ImageAssetId,
+        alt: String,
+        cx: &mut Context<Self>,
+    ) -> CommandOutcome {
+        let Some(existing) = self
+            .document
+            .find_block(block_id)
+            .and_then(|block| block.kind.inline_content())
+            .and_then(|inline| inline.object_by_id(object_id))
+            .map(|entry| entry.object.clone())
+        else {
+            return CommandOutcome::NoOp;
+        };
+        let InlineObject::Image {
+            width_pt,
+            height_pt,
+            valign,
+            ..
+        } = existing
+        else {
+            return CommandOutcome::NoOp;
+        };
+        let selection_before = self.selection.clone();
+        let transaction = Transaction::new(vec![Step::UpdateInlineObject {
+            block_id,
+            object_id,
+            object: InlineObject::Image {
+                asset_id,
+                alt,
+                width_pt,
+                height_pt,
+                valign,
+            },
+        }])
+        .with_selections(selection_before.clone(), selection_before);
+        self.apply_transaction_grouped(transaction, Some(HistoryMergeGroup::Atomic), cx);
+        CommandOutcome::Executed
+    }
+
+    pub(super) fn execute_delete_inline_object(
+        &mut self,
+        block_id: BlockId,
+        object_id: InlineObjectId,
+        cx: &mut Context<Self>,
+    ) -> CommandOutcome {
+        let Some(entry_offset) = self
+            .document
+            .find_block(block_id)
+            .and_then(|block| block.kind.inline_content())
+            .and_then(|inline| inline.object_by_id(object_id))
+            .map(|entry| entry.byte_offset)
+        else {
+            return CommandOutcome::NoOp;
+        };
+        let end_offset = entry_offset + crate::model::inline::OBJECT_REPLACEMENT_UTF8_LEN;
+        let selection_before = self.selection.clone();
+        let next_selection = self
+            .document
+            .doc_pos_for_block(block_id, entry_offset)
+            .map(|pos| DocumentSelection::caret(pos, Affinity::Downstream));
+        let transaction = Transaction::new(vec![Step::DeleteRange {
+            block_id,
+            range: entry_offset..end_offset,
+        }])
+        .with_selections(selection_before, next_selection);
+        self.selected_image = None;
+        self.overlays.remove(&OverlayId::from(
+            crate::gpui::overlay::IMAGE_ACTION_BAR_OVERLAY_ID,
+        ));
+        self.apply_transaction_grouped(transaction, Some(HistoryMergeGroup::Atomic), cx);
+        CommandOutcome::Executed
+    }
+
+    pub(super) fn execute_update_link_range(
+        &mut self,
+        block_id: BlockId,
+        range: Range<usize>,
+        text: Option<String>,
+        target: Option<LinkTarget>,
+        cx: &mut Context<Self>,
+    ) -> CommandOutcome {
+        let Some(inline) = self
+            .document
+            .find_block(block_id)
+            .and_then(|block| block.kind.inline_content())
+        else {
+            return CommandOutcome::NoOp;
+        };
+        if range.start >= range.end || range.end > inline.len() {
+            return CommandOutcome::NoOp;
+        }
+        let mut base_style = inline.style_at(range.start);
+        base_style.link = target.clone();
+        let selection_before = self.selection.clone();
+        let steps = if let Some(replacement_text) = text {
+            let mut steps = vec![Step::DeleteRange {
+                block_id,
+                range: range.clone(),
+            }];
+            if !replacement_text.is_empty() {
+                steps.push(Step::InsertText {
+                    block_id,
+                    offset: range.start,
+                    text: replacement_text,
+                    style: Some(base_style),
+                });
+            }
+            steps
+        } else {
+            let patch = InlineStyle {
+                link: target,
+                ..InlineStyle::default()
+            };
+            vec![Step::ApplyInlineStyle {
+                block_id,
+                range,
+                style: patch,
+            }]
+        };
+        let transaction =
+            Transaction::new(steps).with_selections(selection_before.clone(), selection_before);
+        self.dismiss_hover_popup(cx);
+        self.apply_transaction_grouped(transaction, Some(HistoryMergeGroup::Atomic), cx);
+        CommandOutcome::Executed
+    }
+
+    pub(super) fn execute_delete_block(
+        &mut self,
+        block_id: BlockId,
+        cx: &mut Context<Self>,
+    ) -> CommandOutcome {
+        let Some(index) = self.document.top_level_index(block_id) else {
+            return CommandOutcome::NoOp;
+        };
+        let selection_before = self.selection.clone();
+        let mut steps = vec![Step::RemoveBlock { index }];
+        let selection_after = if self.document.blocks.len() <= 1 {
+            let next_id = self.document.alloc_block_id();
+            steps.push(Step::InsertBlock {
+                index: 0,
+                block: BlockNode::new(
+                    next_id,
+                    BlockKind::paragraph(InlineContent::empty()),
+                    BlockStyle::default(),
+                ),
+            });
+            Some(DocumentSelection::caret(
+                DocPos::top_level(next_id, 0),
+                Affinity::Downstream,
+            ))
+        } else {
+            let target_index = index.min(self.document.blocks.len() - 2);
+            self.document
+                .blocks
+                .iter()
+                .enumerate()
+                .filter(|&(block_index, _)| block_index != index)
+                .nth(target_index)
+                .and_then(|(_, block)| self.document.doc_pos_for_block(block.id, 0))
+                .map(|pos| DocumentSelection::caret(pos, Affinity::Downstream))
+        };
+        self.overlays.remove(&OverlayId::from(
+            crate::gpui::overlay::HORIZONTAL_RULE_ACTION_OVERLAY_ID,
+        ));
+        let transaction =
+            Transaction::new(steps).with_selections(selection_before, selection_after);
+        self.apply_transaction_grouped(transaction, Some(HistoryMergeGroup::Atomic), cx);
+        CommandOutcome::Executed
+    }
+
     pub(super) fn set_collapsed_stored_marks(
         &mut self,
         marks: InlineStyle,

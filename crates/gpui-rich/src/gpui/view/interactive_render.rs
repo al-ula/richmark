@@ -67,6 +67,12 @@ impl Render for RichDocumentView {
                         this.hovered_link = false;
                         cx.notify();
                     }
+                    if !this.table_controls.column_toolbar_hovered
+                        && !this.table_controls.row_handle_hovered
+                        && this.table_controls.active_row_menu.is_none()
+                    {
+                        this.dismiss_table_controls(cx);
+                    }
                 }
             }))
             .on_action(cx.listener(|this, _: &Copy, _window, cx| {

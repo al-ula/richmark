@@ -478,6 +478,107 @@ impl<B: GlyphBackend> FlowLayout<B> {
         None
     }
 
+    /// Hit-tests the external hover strip directly above each column of cached top-level tables.
+    pub fn hit_test_table_column_top(
+        &self,
+        canvas_point: Point,
+        doc: &Document,
+        viewport_width: f32,
+        zoom: f32,
+        strip_height_px: f32,
+    ) -> Option<TableColumnHeaderHit> {
+        if doc.blocks.is_empty() || strip_height_px <= 0.0 {
+            return None;
+        }
+        let content_y = (canvas_point.y - self.top_padding_px).max(0.0);
+        let mut cursor = self.height_index.index_at_y(content_y);
+        let mut checked_visible = 0usize;
+        while cursor < doc.blocks.len() && checked_visible < 3 {
+            let idx = cursor;
+            cursor += 1;
+            if !self.is_visible(idx) {
+                continue;
+            }
+            checked_visible += 1;
+            let Some(block) = doc.blocks.get(idx) else {
+                continue;
+            };
+            if block.kind.table_block().is_none() {
+                continue;
+            }
+            let Some(layout) = self.cache.get_latest(block.id) else {
+                continue;
+            };
+            let Some(table) = layout.table_layout() else {
+                continue;
+            };
+            let content_origin = layout.content_origin();
+            let (block_x, _) =
+                resolve_block_horizontal_span(viewport_width, &doc.config, block.width_mode, zoom);
+            let table_x = block_x + content_origin.x;
+            let table_y = self.block_y(idx) + content_origin.y;
+            if canvas_point.y < table_y - strip_height_px || canvas_point.y > table_y + 4.0 {
+                continue;
+            }
+            let mut acc_x = table_x;
+            for (col, &width) in table.column_widths.iter().enumerate() {
+                if canvas_point.x >= acc_x && canvas_point.x < acc_x + width {
+                    return Some(TableColumnHeaderHit {
+                        table_id: block.id,
+                        col,
+                    });
+                }
+                acc_x += width;
+            }
+        }
+        None
+    }
+
+    /// Hit-tests the external hover strip directly to the right of each row of cached top-level tables.
+    pub fn hit_test_table_row_right(
+        &self,
+        canvas_point: Point,
+        doc: &Document,
+        viewport_width: f32,
+        zoom: f32,
+        strip_width_px: f32,
+    ) -> Option<TableRowHandleHit> {
+        if doc.blocks.is_empty() || strip_width_px <= 0.0 {
+            return None;
+        }
+        let content_y = (canvas_point.y - self.top_padding_px).max(0.0);
+        let mut idx = self.height_index.index_at_y(content_y);
+        while idx < doc.blocks.len() && !self.is_visible(idx) {
+            idx += 1;
+        }
+        let block = doc.blocks.get(idx)?;
+        block.kind.table_block()?;
+        let layout = self.cache.get_latest(block.id)?;
+        let table = layout.table_layout()?;
+        let content_origin = layout.content_origin();
+        let (block_x, _) =
+            resolve_block_horizontal_span(viewport_width, &doc.config, block.width_mode, zoom);
+        let table_right = block_x + content_origin.x + table.total_width;
+        let table_y = self.block_y(idx) + content_origin.y;
+        if canvas_point.x < table_right - 4.0 || canvas_point.x > table_right + strip_width_px {
+            return None;
+        }
+        if canvas_point.y < table_y || canvas_point.y > table_y + table.total_height {
+            return None;
+        }
+        let mut acc_y = table_y;
+        for (row, &height) in table.row_heights.iter().enumerate() {
+            if canvas_point.y >= acc_y && canvas_point.y < acc_y + height {
+                return Some(TableRowHandleHit {
+                    table_id: block.id,
+                    row,
+                });
+            }
+            acc_y += height;
+        }
+        None
+    }
+
     /// Returns the canvas-space rectangle of an inline object inside the visible blocks.
     pub fn inline_object_rect_in_visible(
         &self,

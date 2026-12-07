@@ -140,6 +140,18 @@ pub enum RichCommand {
         width_pt: f32,
         height_pt: f32,
     },
+    /// Updates the source asset and alt text of an inline image while preserving its dimensions.
+    UpdateInlineImage {
+        block_id: BlockId,
+        object_id: InlineObjectId,
+        asset_id: crate::model::inline::ImageAssetId,
+        alt: String,
+    },
+    /// Deletes an inline atomic object (such as an image) from `block_id`.
+    DeleteInlineObject {
+        block_id: BlockId,
+        object_id: InlineObjectId,
+    },
     Delete {
         direction: MoveDirection,
         unit: MoveUnit,
@@ -154,6 +166,13 @@ pub enum RichCommand {
     ClearFormatting,
     AdjustFontSize(f32),
     SetLink(Option<LinkTarget>),
+    /// Updates or removes a hyperlink over an explicit UTF-8 byte range inside `block_id`.
+    UpdateLinkRange {
+        block_id: BlockId,
+        range: std::ops::Range<usize>,
+        text: Option<String>,
+        target: Option<LinkTarget>,
+    },
     SetBlockStyle(BlockStyle),
     UpdateNamedStyle {
         style_id: StyleId,
@@ -170,6 +189,10 @@ pub enum RichCommand {
         language: Option<String>,
     },
     InsertHorizontalRule,
+    /// Deletes a specific top-level block (such as a horizontal rule leaf block).
+    DeleteBlock {
+        block_id: BlockId,
+    },
     InsertTable {
         rows: usize,
         columns: usize,
@@ -254,6 +277,8 @@ impl RichCommand {
             | Self::ReplaceWithInlineObject { .. }
             | Self::ToggleChecklistItem(_)
             | Self::ResizeInlineImage { .. }
+            | Self::UpdateInlineImage { .. }
+            | Self::DeleteInlineObject { .. }
             | Self::Delete { .. }
             | Self::SplitBlock
             | Self::ExitBlock
@@ -265,6 +290,7 @@ impl RichCommand {
             | Self::ClearFormatting
             | Self::AdjustFontSize(_)
             | Self::SetLink(_)
+            | Self::UpdateLinkRange { .. }
             | Self::SetBlockStyle(_)
             | Self::UpdateNamedStyle { .. }
             | Self::SetHeading(_)
@@ -274,6 +300,7 @@ impl RichCommand {
             | Self::SetCodeBlockLanguage(_)
             | Self::SetCodeBlockLanguageFor { .. }
             | Self::InsertHorizontalRule
+            | Self::DeleteBlock { .. }
             | Self::InsertTable { .. }
             | Self::SetTextAlign(_)
             | Self::PasteHtml { .. }
@@ -326,6 +353,8 @@ impl RichCommand {
             Self::ReplaceWithInlineObject { .. } => "rich.edit.replace_with_inline_object",
             Self::ToggleChecklistItem(_) => "rich.edit.toggle_checklist_item",
             Self::ResizeInlineImage { .. } => "rich.edit.resize_inline_image",
+            Self::UpdateInlineImage { .. } => "rich.edit.update_inline_image",
+            Self::DeleteInlineObject { .. } => "rich.edit.delete_inline_object",
             Self::Delete { .. } => "rich.edit.delete",
             Self::SplitBlock => "rich.edit.split_block",
             Self::ExitBlock => "rich.edit.exit_block",
@@ -337,6 +366,7 @@ impl RichCommand {
             Self::ClearFormatting => "rich.format.clear_formatting",
             Self::AdjustFontSize(_) => "rich.format.adjust_font_size",
             Self::SetLink(_) => "rich.format.set_link",
+            Self::UpdateLinkRange { .. } => "rich.format.update_link_range",
             Self::SetBlockStyle(_) => "rich.format.set_block_style",
             Self::UpdateNamedStyle { .. } => "rich.format.update_named_style",
             Self::SetHeading(_) => "rich.format.set_heading",
@@ -346,6 +376,7 @@ impl RichCommand {
             Self::SetCodeBlockLanguage(_) => "rich.format.set_code_block_language",
             Self::SetCodeBlockLanguageFor { .. } => "rich.format.set_code_block_language_for",
             Self::InsertHorizontalRule => "rich.edit.insert_horizontal_rule",
+            Self::DeleteBlock { .. } => "rich.edit.delete_block",
             Self::InsertTable { .. } => "rich.table.insert",
             Self::SetTextAlign(_) => "rich.format.set_text_align",
             Self::PasteHtml { .. } => "rich.clipboard.paste_html",

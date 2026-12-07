@@ -2,6 +2,7 @@
 
 mod close_confirm;
 mod command_launcher;
+mod editor_context_menu;
 mod keymap;
 mod menu;
 mod panes;
@@ -12,6 +13,7 @@ pub use self::close_confirm::{
     UnsavedDocumentEntry, open_multi_close_dialog, open_single_close_dialog,
 };
 pub use self::command_launcher::open_command_launcher;
+pub use self::editor_context_menu::build_editor_context_menu;
 pub use self::keymap::open_keymap_dialog;
 use self::menu::render_app_menu;
 pub use self::panes::{

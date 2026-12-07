@@ -32,6 +32,24 @@ pub const HOVER_POPUP_OVERLAY_ID: &str = "gpui_rich.hover_popup";
 /// Built-in overlay identifier for the code block language picker popover.
 pub const CODE_BLOCK_LANGUAGE_PICKER_OVERLAY_ID: &str = "gpui_rich.code_block_language_picker";
 
+/// Built-in overlay identifier for the hovered table column toolbar above a column.
+pub const TABLE_COLUMN_TOOLBAR_OVERLAY_ID: &str = "gpui_rich.table_column_toolbar";
+
+/// Built-in overlay identifier for the hovered table row pill handle beside a row.
+pub const TABLE_ROW_HANDLE_OVERLAY_ID: &str = "gpui_rich.table_row_handle";
+
+/// Built-in overlay identifier for the table row action menu.
+pub const TABLE_ROW_MENU_OVERLAY_ID: &str = "gpui_rich.table_row_menu";
+
+/// Built-in overlay identifier for the floating selection formatting bubble toolbar.
+pub const SELECTION_TOOLBAR_OVERLAY_ID: &str = "gpui_rich.selection_toolbar";
+
+/// Built-in overlay identifier for the selected image action bar.
+pub const IMAGE_ACTION_BAR_OVERLAY_ID: &str = "gpui_rich.image_action_bar";
+
+/// Built-in overlay identifier for the selected horizontal rule action pill.
+pub const HORIZONTAL_RULE_ACTION_OVERLAY_ID: &str = "gpui_rich.horizontal_rule_action";
+
 /// Stable identifier for a registered anchored overlay on [`RichDocumentView`].
 ///
 /// Updating an overlay with the same [`OverlayId`] replaces it in place without flicker.

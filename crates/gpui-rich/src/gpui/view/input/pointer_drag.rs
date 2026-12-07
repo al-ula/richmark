@@ -222,6 +222,25 @@ impl RichDocumentView {
                 self.hovered_code_language = hovered_code_language;
                 cx.notify();
             }
+            if self.policy.editing.enabled {
+                let col_strip_h = pt_to_px(28.0, self.zoom).max(24.0);
+                let row_strip_w = pt_to_px(26.0, self.zoom).max(22.0);
+                let col_hit = self.flow.hit_test_table_column_top(
+                    canvas_point,
+                    &self.document,
+                    viewport_width,
+                    self.zoom,
+                    col_strip_h,
+                );
+                let row_hit = self.flow.hit_test_table_row_right(
+                    canvas_point,
+                    &self.document,
+                    viewport_width,
+                    self.zoom,
+                    row_strip_w,
+                );
+                self.update_table_hover_controls(col_hit, row_hit, cx);
+            }
             return;
         }
 
@@ -286,6 +305,7 @@ impl RichDocumentView {
         self.dragging = false;
         self.drag_origin = None;
         self.drag_anchor_pos = None;
+        self.sync_selection_toolbar(cx);
         if !self.drag_moved
             && let Some((block_id, object_id)) = self.pending_chip.take()
         {
@@ -327,6 +347,7 @@ impl RichDocumentView {
         self.dragging = false;
         self.drag_origin = None;
         self.drag_anchor_pos = None;
+        self.sync_selection_toolbar(cx);
         self.drag_moved = false;
         self.pending_chip = None;
         self.pending_link = None;

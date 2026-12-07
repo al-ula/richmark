@@ -13,7 +13,11 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
     SharedString, Subscription, Window, div,
 };
-use gpui_rich::gpui::{overlay::OverlayId, theme::RichTheme, view::RichDocumentView};
+use gpui_rich::gpui::{
+    overlay::OverlayId,
+    theme::RichTheme,
+    view::{LinkEditRequest, RichDocumentView},
+};
 use std::path::PathBuf;
 
 const MAX_AUTOCOMPLETE_ITEMS: usize = 6;
@@ -35,6 +39,7 @@ pub(super) struct LinkPickerView {
     /// Remembers `(href, heading_title)` when a heading was picked from autocomplete so leaving
     /// the label field empty still uses the human-readable heading title.
     picked_heading: Option<(String, String)>,
+    edit_target: Option<LinkEditRequest>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -44,12 +49,32 @@ impl LinkPickerView {
         view: Entity<RichDocumentView>,
         headings: Vec<HeadingAnchorCandidate>,
         base_dir: Option<PathBuf>,
+        edit_target: Option<LinkEditRequest>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let url_input = cx.new(|cx| InputState::new(window, cx).placeholder("URL or #heading"));
-        let label_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Link text (optional)"));
+        let initial_url = edit_target
+            .as_ref()
+            .map(|target| target.target.href.clone())
+            .unwrap_or_default();
+        let initial_label = edit_target
+            .as_ref()
+            .map(|target| target.text.clone())
+            .unwrap_or_default();
+        let url_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("URL or #heading");
+            if !initial_url.is_empty() {
+                state.set_value(initial_url, window, cx);
+            }
+            state
+        });
+        let label_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("Link text (optional)");
+            if !initial_label.is_empty() {
+                state.set_value(initial_label, window, cx);
+            }
+            state
+        });
 
         let url_focus = url_input.read(cx).focus_handle(cx);
         window.focus(&url_focus, cx);
@@ -89,6 +114,7 @@ impl LinkPickerView {
             autocomplete_dismissed: false,
             suppress_url_change: false,
             picked_heading: None,
+            edit_target,
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![url_sub, label_sub],
         }
@@ -220,7 +246,13 @@ impl LinkPickerView {
         };
         let document_focus = self.view.read(cx).focus_handle(cx);
         self.view.update(cx, |document_view, document_context| {
-            commit_link(document_view, trimmed_url, &label, document_context);
+            commit_link(
+                document_view,
+                trimmed_url,
+                &label,
+                self.edit_target.as_ref(),
+                document_context,
+            );
         });
         window.focus(&document_focus, cx);
     }
@@ -308,11 +340,12 @@ impl Render for LinkPickerView {
                 .into_any_element(),
         );
 
+        let is_edit = self.edit_target.is_some();
         let footer_action = Button::new("richmark-link-insert")
             .primary()
             .xsmall()
             .disabled(!can_submit)
-            .label("Insert")
+            .label(if is_edit { "Save" } else { "Insert" })
             .on_click(cx.listener(|this, _, window, cx| {
                 this.confirm(window, cx);
             }))
@@ -321,7 +354,7 @@ impl Render for LinkPickerView {
         render_picker_shell(
             "richmark-link-picker",
             &self.focus_handle,
-            "Insert Link",
+            if is_edit { "Edit Link" } else { "Insert Link" },
             ui,
             body_children,
             footer_action,

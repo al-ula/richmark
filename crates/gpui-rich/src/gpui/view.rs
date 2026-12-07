@@ -72,6 +72,8 @@ mod input;
 mod navigation;
 pub(crate) use navigation::reveal_scroll_for_rect;
 mod queries;
+mod selection_toolbar;
+pub use selection_toolbar::{SelectionLinkHandler, SelectionToolbarConfig};
 mod source;
 mod structure;
 mod table;
@@ -81,7 +83,10 @@ pub use actions::*;
 pub use canvas_drag::CanvasDragSource;
 pub use code_language_picker::{CodeBlockLanguagePickerRenderer, CodeBlockLanguagePickerSnapshot};
 pub use components::{DropdownMenuRenderer, DropdownMenuSnapshot};
-pub use hover_popup::{HoverPopupConfig, HoverPopupContext, HoverPopupRenderer, HoverPopupTarget};
+pub use hover_popup::{
+    HoverPopupConfig, HoverPopupContext, HoverPopupRenderer, HoverPopupTarget, ImageEditHandler,
+    ImageEditRequest, LinkEditHandler, LinkEditRequest,
+};
 pub(crate) use input::image_resize_handle_rects;
 use input::{
     extract_clipboard_fragment, extract_clipboard_html, is_external_uri, last_text_pos_in_nodes,
@@ -546,8 +551,10 @@ pub struct RichDocumentView {
     pub(crate) overlays: OverlayRegistry,
     pub(crate) completion: CompletionManager,
     pub(crate) hover_popup: hover_popup::HoverPopupState,
+    pub(crate) selection_toolbar: selection_toolbar::SelectionToolbarState,
     pub(crate) hovered_column_divider: Option<TableColumnDividerHit>,
     pub(crate) table_column_drag: Option<TableColumnDrag>,
+    pub(crate) table_controls: table::TableControlsState,
     pub(crate) asset_provider: Option<Arc<dyn AssetProvider>>,
     pub(crate) asset_cache: HashMap<ImageAssetId, LoadedAsset>,
     asset_tasks: HashMap<ImageAssetId, Task<()>>,

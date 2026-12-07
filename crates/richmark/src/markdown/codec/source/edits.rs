@@ -1,3 +1,8 @@
+mod grid;
+mod media;
+
+use self::grid::plan_markdown_grid_edit;
+use self::media::{plan_markdown_image_edit, plan_markdown_link_edit};
 use super::super::blocks::quote_prefix;
 use super::super::inline::{parse_markdown_inline_into, parse_markdown_inline_math};
 use super::super::links::MarkdownLinkContext;
@@ -281,6 +286,33 @@ pub(crate) fn plan_markdown_source_edit(
             Some(vec![SourceEdit {
                 range: target_cell,
                 text: marker.to_owned(),
+            }])
+        }
+        RichCommand::Grid(grid_command) => {
+            plan_markdown_grid_edit(source, target_line, selection.start, grid_command)
+        }
+        RichCommand::UpdateInlineImage { asset_id, alt, .. } => {
+            plan_markdown_image_edit(source, selection, Some((asset_id.as_str(), alt.as_str())))
+        }
+        RichCommand::DeleteInlineObject { .. } => plan_markdown_image_edit(source, selection, None),
+        RichCommand::UpdateLinkRange { text, target, .. } => {
+            plan_markdown_link_edit(source, selection, text.as_deref(), target.as_ref())
+        }
+        RichCommand::DeleteBlock { .. } => {
+            let line_range = source.lines().get(target_line)?.clone();
+            let delete_range = if let Some(next) = source.lines().get(target_line + 1) {
+                line_range.start..next.start
+            } else if let Some(prev) = target_line
+                .checked_sub(1)
+                .and_then(|prev| source.lines().get(prev))
+            {
+                prev.end..line_range.end
+            } else {
+                line_range
+            };
+            Some(vec![SourceEdit {
+                range: delete_range,
+                text: String::new(),
             }])
         }
         _ => None,
