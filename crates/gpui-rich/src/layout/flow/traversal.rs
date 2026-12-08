@@ -465,11 +465,12 @@ pub(super) fn block_contains_id(block: &BlockNode, target: BlockId) -> bool {
 pub(super) fn estimate_block_metrics(
     block: &BlockNode,
     sheet: &crate::model::style::StyleSheet,
+    chrome_metrics: crate::layout::block::BlockChromeMetrics,
     max_width: f32,
     zoom: f32,
 ) -> BlockMetrics {
-    let space_before = pt_to_px(block.style.resolved_space_before(sheet), zoom);
-    let space_after = pt_to_px(block.style.resolved_space_after(sheet), zoom);
+    let mut space_before = pt_to_px(block.style.resolved_space_before(sheet), zoom);
+    let mut space_after = pt_to_px(block.style.resolved_space_after(sheet), zoom);
     let base_line = pt_to_px(16.0, zoom);
 
     let est_height = match &block.kind {
@@ -498,7 +499,15 @@ pub(super) fn estimate_block_metrics(
             }
         }
         BlockKind::Container { children, .. } => (children.len().max(1) as f32) * base_line * 1.4,
-        BlockKind::Grid { table, .. } => (table.rows.len().max(1) as f32) * pt_to_px(30.0, zoom),
+        BlockKind::Grid { table, .. } => {
+            space_before = space_before.max(pt_to_px(
+                chrome_metrics.table_space_before_pt.max(0.0),
+                zoom,
+            ));
+            space_after =
+                space_after.max(pt_to_px(chrome_metrics.table_space_after_pt.max(0.0), zoom));
+            (table.rows.len().max(1) as f32) * pt_to_px(30.0, zoom)
+        }
         BlockKind::Leaf { .. } => {
             if block.kind.is_horizontal_rule() {
                 pt_to_px(12.0, zoom)

@@ -226,6 +226,10 @@ pub struct BlockChromeMetrics {
     pub blockquote_rail_width_pt: f32,
     pub horizontal_rule_height_pt: f32,
     pub table_min_row_height_pt: f32,
+    /// Minimum vertical spacing reserved above table blocks.
+    pub table_space_before_pt: f32,
+    /// Minimum vertical spacing reserved below table blocks.
+    pub table_space_after_pt: f32,
 }
 
 impl Default for BlockChromeMetrics {
@@ -246,6 +250,8 @@ impl Default for BlockChromeMetrics {
             blockquote_rail_width_pt: 3.0,
             horizontal_rule_height_pt: 12.0,
             table_min_row_height_pt: 24.0,
+            table_space_before_pt: 18.0,
+            table_space_after_pt: 18.0,
         }
     }
 }

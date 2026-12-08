@@ -239,7 +239,7 @@ impl RichDocumentView {
                 cx.notify();
             }
             if self.policy.editing.enabled {
-                let col_strip_h = pt_to_px(28.0, self.zoom).max(24.0);
+                let col_strip_h = pt_to_px(4.5, self.zoom).max(5.0);
                 let row_strip_w = pt_to_px(26.0, self.zoom).max(22.0);
                 let col_hit = self.flow.hit_test_table_column_top(
                     canvas_point,

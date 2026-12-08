@@ -475,8 +475,14 @@ fn interactive_checklist_code_copy_and_table_divider_hit_tests() {
         Some(language_rect.translate(code_vis.x, code_vis.y))
     );
 
-    // Table column divider hit test.
+    // Table column divider and column hover strip hit tests.
     let table_vis = visible.iter().find(|v| v.id == table_id).unwrap();
+    let code_bottom = code_vis.y + code_vis.layout.height;
+    assert!(
+        table_vis.y - code_bottom + 0.01
+            >= gpui_rich::layout::geometry::pt_to_px(metrics.table_space_before_pt, 1.0),
+        "expected table top spacing above table"
+    );
     let BlockLayoutKind::Table(table_layout) = &table_vis.layout.kind else {
         panic!("expected table layout");
     };
@@ -489,4 +495,18 @@ fn interactive_checklist_code_copy_and_table_divider_hit_tests() {
         .expect("expected column divider hit");
     assert_eq!(divider.table_id, table_id);
     assert_eq!(divider.column_index, 0);
+
+    // Hovering inside the preceding block must never trigger the table column toolbar.
+    let above_block_pt = Point::new(table_vis.x + 12.0, code_bottom - 2.0);
+    assert_eq!(
+        flow.hit_test_table_column_top(above_block_pt, &doc, 900.0, 1.0, 80.0),
+        None
+    );
+    // Hovering directly above column 0 inside the table spacing triggers column 0.
+    let col_strip_pt = Point::new(table_vis.x + 12.0, table_vis.y - 6.0);
+    let col_hit = flow
+        .hit_test_table_column_top(col_strip_pt, &doc, 900.0, 1.0, 24.0)
+        .expect("expected table column top hover hit");
+    assert_eq!(col_hit.table_id, table_id);
+    assert_eq!(col_hit.col, 0);
 }

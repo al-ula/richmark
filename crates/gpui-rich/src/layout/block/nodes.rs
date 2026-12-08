@@ -514,6 +514,13 @@ pub fn layout_block<S: TextShaper>(
             }
         }
         BlockKind::Grid { kind, data, table } => {
+            let chrome_metrics = cache.chrome_metrics;
+            let table_space_before_px = space_before_px.max(pt_to_px(
+                chrome_metrics.table_space_before_pt.max(0.0),
+                zoom,
+            ));
+            let table_space_after_px =
+                space_after_px.max(pt_to_px(chrome_metrics.table_space_after_pt.max(0.0), zoom));
             if kind.as_ref() == block_kinds::TABLE {
                 let t_layout = layout_table(table, sheet, config, max_width, zoom, cache, shaper);
                 let total_h = t_layout.total_height;
@@ -523,8 +530,8 @@ pub fn layout_block<S: TextShaper>(
                     version: block.version,
                     width: total_w,
                     height: total_h,
-                    space_before_px: space_before_px.max(pt_to_px(6.0, zoom)),
-                    space_after_px: space_after_px.max(pt_to_px(10.0, zoom)),
+                    space_before_px: table_space_before_px,
+                    space_after_px: table_space_after_px,
                     kind: BlockLayoutKind::Table(t_layout),
                 }
             } else {
@@ -544,8 +551,8 @@ pub fn layout_block<S: TextShaper>(
                     version: block.version,
                     width: total_w,
                     height: total_h,
-                    space_before_px: space_before_px.max(pt_to_px(6.0, zoom)),
-                    space_after_px: space_after_px.max(pt_to_px(10.0, zoom)),
+                    space_before_px: table_space_before_px,
+                    space_after_px: table_space_after_px,
                     kind: BlockLayoutKind::CustomGrid {
                         kind: kind.clone(),
                         data: data.clone(),

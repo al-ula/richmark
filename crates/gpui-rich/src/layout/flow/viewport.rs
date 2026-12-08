@@ -135,8 +135,13 @@ impl<B: GlyphBackend> FlowLayout<B> {
             } else if !geometry_changed && let Some(prev) = prev_metrics.get(&block.id) {
                 self.metrics.push(*prev);
             } else {
-                self.metrics
-                    .push(estimate_block_metrics(block, &effective_sheet, max_w, zoom));
+                self.metrics.push(estimate_block_metrics(
+                    block,
+                    &effective_sheet,
+                    self.cache.chrome_metrics(),
+                    max_w,
+                    zoom,
+                ));
             }
         }
 
@@ -518,7 +523,17 @@ impl<B: GlyphBackend> FlowLayout<B> {
                 resolve_block_horizontal_span(viewport_width, &doc.config, block.width_mode, zoom);
             let table_x = block_x + content_origin.x;
             let table_y = self.block_y(idx) + content_origin.y;
-            if canvas_point.y < table_y - strip_height_px || canvas_point.y > table_y + 4.0 {
+            let min_y = self
+                .prev_visible(idx)
+                .and_then(|prev_idx| {
+                    self.metrics
+                        .get(prev_idx)
+                        .map(|metrics| self.block_y(prev_idx) + metrics.content_height)
+                })
+                .map_or(table_y - strip_height_px, |prev_bottom| {
+                    (table_y - strip_height_px).max(prev_bottom)
+                });
+            if canvas_point.y < min_y || canvas_point.y > table_y + 4.0 {
                 continue;
             }
             let mut acc_x = table_x;
