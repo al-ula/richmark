@@ -117,8 +117,8 @@ impl CompletionProvider for WikilinkCompletionProvider {
     fn query(
         &self,
         context: &CompletionQueryContext<'_>,
-        view: WeakEntity<RichDocumentView>,
-        cx: &mut App,
+        _view: WeakEntity<RichDocumentView>,
+        _cx: &mut App,
     ) -> CompletionQueryResult {
         let query = context.query();
         if query.contains(['|', '[', ']']) {
@@ -140,14 +140,9 @@ impl CompletionProvider for WikilinkCompletionProvider {
         if let Some((note_query, heading_query)) = query.split_once('#') {
             let trimmed_note = note_query.trim();
             if trimmed_note.is_empty() {
-                let headings = view
-                    .upgrade()
-                    .and_then(|entity| {
-                        entity
-                            .read(cx)
-                            .source_buffer()
-                            .map(|buffer| extract_outline_headings(buffer.text()))
-                    })
+                let headings = context
+                    .source_text()
+                    .map(extract_outline_headings)
                     .unwrap_or_default();
                 let mut items = Vec::new();
                 for (idx, heading) in headings.into_iter().enumerate() {
@@ -166,7 +161,7 @@ impl CompletionProvider for WikilinkCompletionProvider {
                         );
                     }
                 }
-                items.sort_by(|left, right| right.score.cmp(&left.score));
+                items.sort_by_key(|item| std::cmp::Reverse(item.score));
                 items.truncate(MAX_COMPLETION_ITEMS);
                 return CompletionQueryResult::Ready(items);
             }
@@ -201,7 +196,7 @@ impl CompletionProvider for WikilinkCompletionProvider {
                     );
                 }
             }
-            items.sort_by(|left, right| right.score.cmp(&left.score));
+            items.sort_by_key(|item| std::cmp::Reverse(item.score));
             items.truncate(MAX_COMPLETION_ITEMS);
             return CompletionQueryResult::Ready(items);
         }
@@ -481,6 +476,12 @@ fn describe_wikilink_target(
         return (format!("{raw_target} (no open folder)"), true);
     };
     let active_path = normalized_doc_path(document_path);
+    if !active_path
+        .as_deref()
+        .is_some_and(|path| index.contains_path(path))
+    {
+        return (format!("{raw_target} (outside open folder)"), true);
+    }
     match index.resolve_wikilink(raw_target, active_path.as_deref()) {
         WikilinkResolution::SameDocumentHeading { heading } => (format!("#{heading}"), false),
         WikilinkResolution::ResolvedNote {

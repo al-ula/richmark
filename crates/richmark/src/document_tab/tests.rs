@@ -143,6 +143,33 @@ fn slash_commands_commit_to_markdown_in_one_undo_step() {
                         editor.remove_overlay(&OverlayId::new(overlay_id), context);
                     });
                 }
+
+                // Same-document heading completion (`[[#`) must query headings from the
+                // completion context document without re-entrantly reading RichDocumentView.
+                let heading_source = "# Overview\n\n[[#".to_owned();
+                let heading_caret = heading_source.len();
+                window
+                    .update(application, |_, window, application| {
+                        let focus = editor.read(application).focus_handle.clone();
+                        window.focus(&focus, application);
+                        editor.update(application, |editor, context| {
+                            editor.set_source_buffer(
+                                SourceBuffer::new(heading_source.clone()),
+                                context,
+                            );
+                            editor.select_source(heading_caret, heading_caret, context);
+                            assert!(editor.trigger_completion(context));
+                        });
+                        window.draw(application).clear(application);
+                        focus.dispatch_action(&Enter, window, application);
+                    })
+                    .expect("accept heading wikilink completion");
+                editor.update(application, |editor, _context| {
+                    assert_eq!(
+                        editor.source_buffer().expect("source").text(),
+                        "# Overview\n\n[[#Overview]]",
+                    );
+                });
             }));
             finished.send(result).expect("report headless test result");
             application

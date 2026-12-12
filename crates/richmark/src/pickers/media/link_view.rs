@@ -249,7 +249,7 @@ impl LinkPickerView {
                     ))
                 })
                 .collect();
-            matched.sort_by(|left, right| right.0.cmp(&left.0));
+            matched.sort_by_key(|entry| std::cmp::Reverse(entry.0));
             return matched
                 .into_iter()
                 .take(MAX_AUTOCOMPLETE_ITEMS)
@@ -276,7 +276,7 @@ impl LinkPickerView {
                 ))
             })
             .collect();
-        matched.sort_by(|left, right| right.0.cmp(&left.0));
+        matched.sort_by_key(|entry| std::cmp::Reverse(entry.0));
         matched
             .into_iter()
             .take(MAX_AUTOCOMPLETE_ITEMS)

@@ -22,6 +22,7 @@ fn make_context<'doc>(
         caret_offset: trigger_start + 1 + query.len(),
         document,
         selection: None,
+        source_text: None,
     }
 }
 

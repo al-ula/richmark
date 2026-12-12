@@ -104,8 +104,8 @@ impl BookIndexHandle {
 impl BookIndex {
     /// Builds a [`BookIndex`] from preloaded `(absolute_path, source)` pairs under `root`.
     pub fn from_sources(root: PathBuf, sources: Vec<(PathBuf, String)>) -> Self {
-        let mut entries: Vec<(BookNoteEntry, Vec<(String, Option<String>)>)> =
-            Vec::with_capacity(sources.len());
+        type RawWikilinks = Vec<(String, Option<String>)>;
+        let mut entries: Vec<(BookNoteEntry, RawWikilinks)> = Vec::with_capacity(sources.len());
 
         for (absolute_path, source) in sources {
             let Some(entry) = build_note_entry(&root, absolute_path, &source) else {
@@ -211,6 +211,11 @@ impl BookIndex {
     /// Canonical filesystem path of the book root.
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Returns whether `path` resides strictly inside this book's root directory.
+    pub fn contains_path(&self, path: &Path) -> bool {
+        path != self.root && path.starts_with(&self.root)
     }
 
     /// All indexed Markdown notes sorted by relative path.

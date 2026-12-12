@@ -96,6 +96,11 @@ fn resolves_root_first_folder_index_and_unique_stem_fallback() {
         index.plan_create_path("../escape", Some(&root.join("intro.md"))),
         None
     );
+
+    assert!(index.contains_path(&root.join("intro.md")));
+    assert!(!index.contains_path(&root));
+    assert!(!index.contains_path(Path::new("/book-other/intro.md")));
+    assert!(!index.contains_path(Path::new("/elsewhere/intro.md")));
 }
 
 #[test]

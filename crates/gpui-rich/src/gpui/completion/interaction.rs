@@ -454,6 +454,7 @@ impl RichDocumentView {
             caret_offset: detected.caret_offset,
             document: &self.document,
             selection: self.selection.as_ref(),
+            source_text: self.source_buffer().map(|buffer| buffer.text()),
         };
 
         for provider_index in provider_indices {
