@@ -1,4 +1,4 @@
-use crate::markdown::codec::MarkdownCodecConfig;
+use crate::markdown::codec::{MarkdownCodecConfig, decode_wikilink_href, format_wikilink_markdown};
 use gpui_rich::model::anchors::{AnchorId, FOOTNOTE_BODY_KIND, footnote_reference_id_from_payload};
 use gpui_rich::model::block::{
     BlockId, BlockKind, BlockNode, Document, ListId, ListKind, TableBlock, block_kinds,
@@ -415,7 +415,7 @@ fn encode_markdown_inline(
             }
         }
         if let Some(link) = &style.link {
-            formatted = format_markdown_link(&formatted, link);
+            formatted = format_markdown_link(&formatted, link, config);
         }
         output.push_str(&formatted);
     }
@@ -444,7 +444,12 @@ fn format_markdown_code_span(code: &str) -> String {
     }
 }
 
-fn format_markdown_link(label: &str, link: &LinkTarget) -> String {
+fn format_markdown_link(label: &str, link: &LinkTarget, config: MarkdownCodecConfig) -> String {
+    if config.wikilinks
+        && let Some(target) = decode_wikilink_href(&link.href)
+    {
+        return format_wikilink_markdown(target, Some(label), false);
+    }
     let destination = format_markdown_destination(&link.href);
     match &link.title {
         Some(title) => {

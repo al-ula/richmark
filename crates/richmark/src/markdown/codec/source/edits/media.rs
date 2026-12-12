@@ -1,3 +1,4 @@
+use super::super::super::links::{decode_wikilink_href, format_wikilink_markdown, parse_wikilink};
 use gpui_rich::model::source::{SourceBuffer, SourceEdit};
 use gpui_rich::model::style::LinkTarget;
 use std::ops::Range;
@@ -27,7 +28,7 @@ pub(super) fn plan_markdown_image_edit(
     }])
 }
 
-/// Plans a Markdown source edit updating or unlinking an inline link covering `selection`.
+/// Plans a Markdown source edit updating or unlinking an inline link or wikilink covering `selection`.
 pub(super) fn plan_markdown_link_edit(
     source: &SourceBuffer,
     selection: Range<usize>,
@@ -35,25 +36,40 @@ pub(super) fn plan_markdown_link_edit(
     target: Option<&LinkTarget>,
 ) -> Option<Vec<SourceEdit>> {
     let text = source.text();
-    let (full_range, existing_label) = expand_markdown_link_range(text, selection)?;
-    let label = replacement_text.unwrap_or(&existing_label);
+    let expanded = expand_markdown_link_range(text, selection)?;
+    let label = replacement_text.unwrap_or(&expanded.label);
     let next_text = match target {
         Some(link) => {
-            let href = link.href.trim();
-            if href.is_empty() {
-                label.to_owned()
-            } else if href.contains(char::is_whitespace) || href.contains(['(', ')']) {
-                format!("[{label}](<{href}>)")
+            if let Some(wiki_target) = decode_wikilink_href(&link.href) {
+                let trimmed = wiki_target.trim();
+                if trimmed.is_empty() {
+                    label.to_owned()
+                } else {
+                    format_wikilink_markdown(trimmed, Some(label), expanded.escaped_pipe)
+                }
             } else {
-                format!("[{label}]({href})")
+                let href = link.href.trim();
+                if href.is_empty() {
+                    label.to_owned()
+                } else if href.contains(char::is_whitespace) || href.contains(['(', ')']) {
+                    format!("[{label}](<{href}>)")
+                } else {
+                    format!("[{label}]({href})")
+                }
             }
         }
         None => label.to_owned(),
     };
     Some(vec![SourceEdit {
-        range: full_range,
+        range: expanded.range,
         text: next_text,
     }])
+}
+
+struct ExpandedLink {
+    range: Range<usize>,
+    label: String,
+    escaped_pipe: bool,
 }
 
 fn expand_markdown_image_range(text: &str, selection: Range<usize>) -> Option<Range<usize>> {
@@ -71,18 +87,44 @@ fn expand_markdown_image_range(text: &str, selection: Range<usize>) -> Option<Ra
     (end >= selection.end).then_some(open..end)
 }
 
-fn expand_markdown_link_range(
-    text: &str,
-    selection: Range<usize>,
-) -> Option<(Range<usize>, String)> {
+fn expand_markdown_link_range(text: &str, selection: Range<usize>) -> Option<ExpandedLink> {
     let current = text.get(selection.clone())?;
+    if let Some(parsed) = parse_wikilink(current)
+        && parsed.consumed == current.len()
+    {
+        return Some(ExpandedLink {
+            range: selection,
+            label: parsed.display.to_owned(),
+            escaped_pipe: parsed.escaped_pipe,
+        });
+    }
+    // Check whether `selection` lies inside a wikilink (`[[target]]` or `[[target|alias]]`).
+    if let Some(before) = text.get(..selection.start)
+        && let Some(open) = before.rfind("[[")
+        && !(open > 0 && text.as_bytes().get(open - 1) == Some(&b'!'))
+        && let Some(after) = text.get(open..)
+        && let Some(parsed) = parse_wikilink(after)
+    {
+        let end = open + parsed.consumed;
+        if end >= selection.end {
+            return Some(ExpandedLink {
+                range: open..end,
+                label: parsed.display.to_owned(),
+                escaped_pipe: parsed.escaped_pipe,
+            });
+        }
+    }
     // Case 1: `selection` already covers `[label](url)`
     if current.starts_with('[')
         && current.ends_with(')')
         && let Some(mid) = current.find("](")
     {
         let label = current.get(1..mid)?.to_owned();
-        return Some((selection, label));
+        return Some(ExpandedLink {
+            range: selection,
+            label,
+            escaped_pipe: false,
+        });
     }
     // Case 2: `selection` covers the visible label inside `[label](url)`
     let before = text.get(..selection.start)?;
@@ -99,5 +141,9 @@ fn expand_markdown_link_range(
         return None;
     }
     let label = text.get(open + 1..open + mid)?.to_owned();
-    Some((open..end, label))
+    Some(ExpandedLink {
+        range: open..end,
+        label,
+        escaped_pipe: false,
+    })
 }

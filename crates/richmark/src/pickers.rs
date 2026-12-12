@@ -3,3 +3,4 @@
 pub mod footnote;
 pub mod media;
 pub mod table;
+pub mod wikilink;

@@ -274,8 +274,10 @@ impl RichmarkApp {
                                 path.display()
                             );
                         }
+                        let saved_source = source.clone();
                         tab.record_saved_path(path.clone(), source, context);
                         tab.set_read_only(false, context);
+                        app.update_book_index_note(&path, &saved_source, context);
                         app.record_recent_file(path);
                         app.persist_state_now(context);
                         context.notify();
@@ -406,7 +408,15 @@ impl RichmarkApp {
                 watch_path.display()
             );
         }
-        let mut tab = DocumentTab::new(id, title, path, source, self.soft_breaks_visible, context);
+        let mut tab = DocumentTab::new_with_book(
+            id,
+            title,
+            path,
+            source,
+            self.soft_breaks_visible,
+            self.book_index.clone(),
+            context,
+        );
         tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
         tab.set_collapsible_headings(self.collapsible_headings, context);
         tab.apply_presentation(&self.presentation, context);

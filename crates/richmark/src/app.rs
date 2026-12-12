@@ -2,6 +2,7 @@
 //!
 //! App chrome uses the active gpui-kit theme; each tab's editor uses its gpui-rich projection.
 
+mod book_links;
 mod close;
 pub mod commands;
 #[cfg(not(target_family = "wasm"))]
@@ -24,11 +25,11 @@ use self::directory::spawn_directory_watch_task;
 use self::files::spawn_file_watch_task;
 #[cfg(not(target_family = "wasm"))]
 use self::theme_settings::{ThemeDirectoryWatcher, spawn_theme_watch_task};
+use crate::book::{BookIndexHandle, NavigationHistory};
 #[cfg(not(target_family = "wasm"))]
 use crate::directory_tree::{DirectoryWatcher, OpenDirectory, normalize_path};
 use crate::document_tab::{
     DocumentStats, DocumentTab, OutlineHeading, StatusMetric, next_active_index_after_close,
-    resolve_heading_anchor_offset,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::file_watcher::FileWatcher;
@@ -60,6 +61,8 @@ pub struct RichmarkApp {
     pub(crate) open_directory: Option<OpenDirectory>,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) directory_edit: Option<directory::DirectoryEditState>,
+    pub(crate) book_index: BookIndexHandle,
+    pub(crate) navigation_history: NavigationHistory,
     footer_visible: bool,
     soft_breaks_visible: bool,
     hard_break_markers_visible: bool,
@@ -140,7 +143,18 @@ impl RichmarkApp {
                 theme_settings::follow_appearance(window.appearance(), context)
             });
 
-        let initial_tab = DocumentTab::new_untitled(1, "Untitled", source.into(), false, context);
+        let book_index = BookIndexHandle::new();
+        let mut initial_tab = DocumentTab::new_untitled(
+            1,
+            "Untitled",
+            source.into(),
+            false,
+            book_index.clone(),
+            context,
+        );
+        initial_tab.set_link_activated_handler(context, |app, href, context| {
+            app.handle_editor_link_activated(href, context);
+        });
         if let Some(view) = initial_tab.document_view() {
             let initial_focus = view.read(context).focus_handle.clone();
             window.focus(&initial_focus, context);
@@ -210,6 +224,8 @@ impl RichmarkApp {
             open_directory: None,
             #[cfg(not(target_family = "wasm"))]
             directory_edit: None,
+            book_index,
+            navigation_history: NavigationHistory::default(),
             footer_visible: true,
             soft_breaks_visible: false,
             hard_break_markers_visible: false,
@@ -548,7 +564,15 @@ impl RichmarkApp {
                 let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id() == tab_id) else {
                     return CommandOutcome::NoOp;
                 };
+                #[cfg(not(target_family = "wasm"))]
+                let updated_path = tab.path().map(std::path::Path::to_path_buf);
+                #[cfg(not(target_family = "wasm"))]
+                let updated_source = source.clone();
                 if tab.apply_external_change(source, context) {
+                    #[cfg(not(target_family = "wasm"))]
+                    if let Some(path) = updated_path {
+                        self.update_book_index_note(&path, &updated_source, context);
+                    }
                     context.notify();
                     CommandOutcome::Executed
                 } else {
@@ -760,34 +784,14 @@ impl RichmarkApp {
                 context.notify();
                 CommandOutcome::Executed
             }
-            AppCommand::ActivateLink(href) => {
-                let Some(tab) = self.active_tab() else {
-                    return CommandOutcome::Unsupported;
-                };
-                let Some(view) = tab.document_view() else {
-                    return CommandOutcome::Unsupported;
-                };
-                if href.starts_with('#') {
-                    let Some(offset) = tab
-                        .source(context)
-                        .and_then(|source| resolve_heading_anchor_offset(source, &href))
-                    else {
-                        return CommandOutcome::NoOp;
-                    };
-                    view.update(context, |view, view_context| {
-                        view.jump_to_source(offset, view_context);
-                    });
-                    context.notify();
-                    CommandOutcome::Executed
-                } else {
-                    view.update(context, |view, view_context| {
-                        view.dispatch_command(
-                            gpui_rich::model::command::RichCommand::OpenLink(href),
-                            view_context,
-                        )
-                    })
-                }
-            }
+            AppCommand::ActivateLink(href) => self.activate_link_command(href, context),
+            #[cfg(not(target_family = "wasm"))]
+            AppCommand::CreateBookNote {
+                path,
+                relative_path,
+            } => self.create_book_note(path, relative_path, context),
+            AppCommand::NavigateBack => self.navigate_back(context),
+            AppCommand::NavigateForward => self.navigate_forward(context),
             AppCommand::Editor(command) => {
                 let Some(view) = self.active_tab().and_then(DocumentTab::document_view) else {
                     return CommandOutcome::Unsupported;
@@ -1080,6 +1084,7 @@ impl RichmarkApp {
             title,
             String::new(),
             self.soft_breaks_visible,
+            self.book_index.clone(),
             context,
         );
         tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);

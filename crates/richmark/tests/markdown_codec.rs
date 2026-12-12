@@ -177,6 +177,7 @@ fn markdown_codec_roundtrips_equations_and_preserves_currency() {
     let disabled = MarkdownCodec::with_config(MarkdownCodecConfig {
         mermaid_fences: true,
         math_expressions: false,
+        ..MarkdownCodecConfig::default()
     });
     let plain = disabled
         .decode(&EncodedDocument::<MarkdownFormat>::from_raw(
@@ -462,4 +463,120 @@ https://example.com/a&amp; mailto:dev@example.com [ref][nextline]\n\n\
 
     let re_encoded = MarkdownCodec.encode(&doc).expect("encode inline");
     assert!(re_encoded.as_str().contains("`` `tick` ``"));
+}
+
+#[test]
+fn wikilink_codec_source_projection_and_edit_roundtrip() {
+    use gpui_rich::model::command::RichCommand;
+    use gpui_rich::model::source::{SourceBuffer, SourcePresentation};
+    use gpui_rich::model::style::LinkTarget;
+    use richmark::markdown::codec::{MarkdownSourcePresentation, encode_wikilink_href};
+
+    let markdown = "See [[chapters/intro]], [[chapters/intro#Setup|Start Here]], [[#Local]], `[[code]]`, \\[[esc]], and ![[img.png]].";
+    let encoded = EncodedDocument::<MarkdownFormat>::from_raw(markdown);
+    let doc = MarkdownCodec.decode(&encoded).expect("decode wikilinks");
+    let inline = doc.blocks()[0].kind().inline_content().expect("paragraph");
+
+    let links: Vec<(&str, &str)> = inline
+        .spans
+        .iter()
+        .filter_map(|span| {
+            let link = span.style.link.as_ref()?;
+            Some((&inline.text[span.range.clone()], link.href.as_str()))
+        })
+        .collect();
+    assert_eq!(
+        links,
+        vec![
+            ("chapters/intro", "wikilink:chapters/intro"),
+            ("Start Here", "wikilink:chapters/intro#Setup"),
+            ("#Local", "wikilink:#Local"),
+        ]
+    );
+    assert!(inline.text.contains("[[code]]"));
+    assert!(inline.text.contains("[[esc]]"));
+    assert!(inline.text.contains("![[img.png]]"));
+
+    let re_encoded = MarkdownCodec.encode(&doc).expect("encode wikilinks");
+    assert!(re_encoded.as_str().contains("[[chapters/intro]]"));
+    assert!(
+        re_encoded
+            .as_str()
+            .contains("[[chapters/intro#Setup|Start Here]]")
+    );
+    assert!(re_encoded.as_str().contains("[[#Local]]"));
+
+    // Source projection hides `[[` / `[[target|` and `]]` while preserving exact source offsets.
+    let mut presentation = MarkdownSourcePresentation::default().with_paragraph_mode(true);
+    let source = SourceBuffer::new("Read [[chapters/intro|Guide]] now.".to_owned());
+    let projected = presentation.project_rich(&source, None);
+    let line = &projected.lines[0];
+    let inline_presentation = &projected.inline_styles[0];
+    let text = source.text();
+    assert!(inline_presentation.spans.iter().any(|span| {
+        &text[span.range.clone()] == "Guide"
+            && span.style.link.as_ref().map(|link| link.href.as_str())
+                == Some("wikilink:chapters/intro")
+    }));
+    let hidden_slices: Vec<&str> = line
+        .hidden
+        .iter()
+        .map(|range| &text[range.clone()])
+        .collect();
+    assert_eq!(hidden_slices, vec!["[[chapters/intro|", "]]"]);
+
+    // Editing and unlinking a wikilink via `UpdateLinkRange` rewrites `[[...]]` cleanly.
+    let start = source.text().find("Guide").expect("Guide offset");
+    let end = start + "Guide".len();
+    let edit_plan = presentation
+        .plan_edit(
+            &source,
+            start..end,
+            &RichCommand::UpdateLinkRange {
+                block_id: gpui_rich::model::block::BlockId(0),
+                range: start..end,
+                text: Some("Overview".to_owned()),
+                target: Some(LinkTarget {
+                    href: encode_wikilink_href("chapters/overview"),
+                    title: None,
+                }),
+            },
+        )
+        .expect("plan wikilink edit");
+    assert_eq!(edit_plan.len(), 1);
+    assert_eq!(edit_plan[0].text, "[[chapters/overview|Overview]]");
+
+    let unlink_plan = presentation
+        .plan_edit(
+            &source,
+            start..end,
+            &RichCommand::UpdateLinkRange {
+                block_id: gpui_rich::model::block::BlockId(0),
+                range: start..end,
+                text: None,
+                target: None,
+            },
+        )
+        .expect("plan wikilink unlink");
+    assert_eq!(unlink_plan.len(), 1);
+    assert_eq!(unlink_plan[0].text, "Guide");
+
+    // Opting out leaves `[[...]]` as plain text.
+    let disabled = MarkdownCodec::with_config(MarkdownCodecConfig {
+        wikilinks: false,
+        ..MarkdownCodecConfig::default()
+    });
+    let plain = disabled
+        .decode(&EncodedDocument::<MarkdownFormat>::from_raw(
+            "Keep [[plain]] literal.",
+        ))
+        .expect("decode without wikilinks");
+    let plain_inline = plain.blocks()[0].kind().inline_content().expect("inline");
+    assert!(
+        plain_inline
+            .spans
+            .iter()
+            .all(|span| span.style.link.is_none())
+    );
+    assert!(plain_inline.text.contains("[[plain]]"));
 }

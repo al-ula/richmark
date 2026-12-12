@@ -88,6 +88,8 @@ pub enum CompletionTrigger {
         prefix: SharedStr,
         boundary: PrefixBoundary,
         allow_spaces: bool,
+        /// Optional closing delimiter that terminates an earlier `prefix` occurrence on the line.
+        closed_by: Option<SharedStr>,
     },
     /// Fires automatically after typing at least `min_chars` contiguous identifier characters.
     WordPrefix { min_chars: usize },
@@ -102,6 +104,7 @@ impl CompletionTrigger {
             prefix: prefix.into(),
             boundary: PrefixBoundary::LineStartOrWhitespace,
             allow_spaces: false,
+            closed_by: None,
         }
     }
 
@@ -111,7 +114,25 @@ impl CompletionTrigger {
             prefix: prefix.into(),
             boundary: PrefixBoundary::LineStartOrWhitespace,
             allow_spaces: true,
+            closed_by: None,
         }
+    }
+
+    /// Sets the boundary requirement for a [`Self::Prefix`] trigger.
+    pub fn with_boundary(mut self, next_boundary: PrefixBoundary) -> Self {
+        if let Self::Prefix { boundary, .. } = &mut self {
+            *boundary = next_boundary;
+        }
+        self
+    }
+
+    /// Sets an optional closing delimiter for a [`Self::Prefix`] trigger so already-closed
+    /// spans earlier on the same line do not match.
+    pub fn with_closed_by(mut self, delimiter: impl Into<SharedStr>) -> Self {
+        if let Self::Prefix { closed_by, .. } = &mut self {
+            *closed_by = Some(delimiter.into());
+        }
+        self
     }
 
     /// Creates a word-prefix auto-trigger activating after `min_chars` word characters.

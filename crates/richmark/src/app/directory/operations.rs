@@ -258,6 +258,7 @@ impl RichmarkApp {
                 watcher.sync_directories(&watched);
             }
         }
+        self.update_book_index_note(&target, "", context);
         context.notify();
         self.open_file_path(target, false, context)
     }
@@ -319,6 +320,7 @@ impl RichmarkApp {
             return CommandOutcome::NoOp;
         }
 
+        let pre_rename_index = self.book_index.get();
         let old_normalized = normalize_path(&path);
         if target.exists() && normalize_path(&target) != old_normalized {
             self.report_error(
@@ -338,6 +340,8 @@ impl RichmarkApp {
 
         let new_normalized = normalize_path(&target);
         self.remap_tabs_after_rename(&old_normalized, &new_normalized, context);
+        self.navigation_history
+            .remap_renamed_paths(&old_normalized, &new_normalized);
 
         if let Some(directory) = self.open_directory.as_mut() {
             directory.remap_renamed_paths(&old_normalized, &new_normalized);
@@ -347,6 +351,12 @@ impl RichmarkApp {
                 watcher.sync_directories(&watched);
             }
         }
+        self.rewrite_wikilinks_after_rename(
+            pre_rename_index,
+            old_normalized,
+            new_normalized,
+            context,
+        );
         context.notify();
         CommandOutcome::Executed
     }
@@ -380,6 +390,7 @@ impl RichmarkApp {
                 watcher.sync_directories(&watched);
             }
         }
+        self.refresh_book_index(context);
         context.notify();
         CommandOutcome::Executed
     }
@@ -413,6 +424,7 @@ impl RichmarkApp {
                 watcher.sync_directories(&watched);
             }
         }
+        self.refresh_book_index(context);
         context.notify();
         CommandOutcome::Executed
     }

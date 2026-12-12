@@ -10,7 +10,8 @@ fn colon_trigger_matches_emojiname_and_ignores_prose_colons() {
             5,
             ":",
             PrefixBoundary::LineStartOrWhitespace,
-            false
+            false,
+            None,
         )
         .is_none()
     );
@@ -20,7 +21,8 @@ fn colon_trigger_matches_emojiname_and_ignores_prose_colons() {
             16,
             ":",
             PrefixBoundary::LineStartOrWhitespace,
-            false
+            false,
+            None,
         )
         .is_none()
     );
@@ -30,6 +32,7 @@ fn colon_trigger_matches_emojiname_and_ignores_prose_colons() {
         ":",
         PrefixBoundary::LineStartOrWhitespace,
         false,
+        None,
     );
     assert!(hit.is_some());
     if let Some(detected) = hit {

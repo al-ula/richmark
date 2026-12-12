@@ -94,7 +94,10 @@ pub(super) fn paint_text_fragment(
         if width <= 0.0 {
             continue;
         }
-        let decoration_color = run_color_for_range(&decoration.doc_range);
+        let decoration_color =
+            foreground_override_for_byte(&fragment_foregrounds, decoration.doc_range.start)
+                .map(|override_color| theme.resolve_text_color(override_color))
+                .unwrap_or_else(|| run_color_for_range(&decoration.doc_range));
 
         if let Some(underline) = decoration.underline {
             let (color, wavy) = match underline {

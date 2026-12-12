@@ -2,6 +2,8 @@
 
 mod close_confirm;
 mod command_launcher;
+#[cfg(not(target_family = "wasm"))]
+mod create_note_confirm;
 mod editor_context_menu;
 mod keymap;
 mod menu;
@@ -13,6 +15,8 @@ pub use self::close_confirm::{
     UnsavedDocumentEntry, open_multi_close_dialog, open_single_close_dialog,
 };
 pub use self::command_launcher::open_command_launcher;
+#[cfg(not(target_family = "wasm"))]
+pub use self::create_note_confirm::open_create_note_dialog;
 pub use self::editor_context_menu::build_editor_context_menu;
 pub use self::keymap::open_keymap_dialog;
 use self::menu::render_app_menu;
@@ -42,11 +46,14 @@ icon_assets!(
         ChevronRight,
         Close,
         Code,
+        Copy,
+        ExternalLink,
         File,
         FilePlus,
         Folder,
         FolderOpen,
         Hash,
+        Link,
         Lock,
         Menu,
         Minus,
@@ -56,6 +63,7 @@ icon_assets!(
         PanelLeft,
         PanelLeftClose,
         PanelLeftOpen,
+        Pencil,
         Plus,
         Redo2,
         RefreshCw,
@@ -66,6 +74,7 @@ icon_assets!(
         Trash,
         TriangleAlert,
         Undo2,
+        Unlink,
         Upload,
         WindowClose,
         WindowMaximize,

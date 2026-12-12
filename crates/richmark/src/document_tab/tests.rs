@@ -38,6 +38,7 @@ fn slash_commands_commit_to_markdown_in_one_undo_step() {
                                 &mut editor,
                                 "markdown",
                                 std::rc::Rc::new(std::cell::RefCell::new(None)),
+                                crate::book::BookIndexHandle::new(),
                                 context,
                             );
                             editor

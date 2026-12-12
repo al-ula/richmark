@@ -110,7 +110,7 @@ impl RichmarkApp {
             self.recent_directories = state.recent_directories;
 
             if restore_directory && let Some(directory_state) = state.directory {
-                self.restore_directory_state(directory_state);
+                self.restore_directory_state(directory_state, context);
             }
 
             self.restore_native_tabs(state.tabs, state.active_tab_index, window, context);
@@ -127,6 +127,9 @@ impl RichmarkApp {
         }
 
         for tab in &mut self.tabs {
+            tab.set_link_activated_handler(context, |app, href, context| {
+                app.handle_editor_link_activated(href, context);
+            });
             tab.set_change_observer(context, |app, context| {
                 app.schedule_state_save(context);
             });
@@ -135,7 +138,11 @@ impl RichmarkApp {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn restore_directory_state(&mut self, directory_state: DirectoryState) {
+    fn restore_directory_state(
+        &mut self,
+        directory_state: DirectoryState,
+        context: &mut Context<Self>,
+    ) {
         let Ok(mut directory) = OpenDirectory::open(directory_state.root) else {
             return;
         };
@@ -144,6 +151,7 @@ impl RichmarkApp {
             watcher.sync_directories(&directory.watched_directories());
         }
         self.open_directory = Some(directory);
+        self.refresh_book_index(context);
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -199,17 +207,19 @@ impl RichmarkApp {
                                     disk_source,
                                     false,
                                     self.soft_breaks_visible,
+                                    self.book_index.clone(),
                                     context,
                                 );
                                 tab.set_recovery_id(Some(snapshot.id));
                                 tab
                             } else {
-                                DocumentTab::new(
+                                DocumentTab::new_with_book(
                                     id,
                                     title,
                                     Some(path.clone()),
                                     disk_source,
                                     self.soft_breaks_visible,
+                                    self.book_index.clone(),
                                     context,
                                 )
                             };
@@ -256,6 +266,7 @@ impl RichmarkApp {
                         String::new(),
                         true,
                         self.soft_breaks_visible,
+                        self.book_index.clone(),
                         context,
                     );
                     tab.set_recovery_id(Some(snapshot.id));
@@ -280,6 +291,7 @@ impl RichmarkApp {
                 String::new(),
                 snapshot.is_untitled,
                 self.soft_breaks_visible,
+                self.book_index.clone(),
                 context,
             );
             tab.set_recovery_id(Some(snapshot.id));
@@ -324,6 +336,7 @@ impl RichmarkApp {
                     entry.saved_source,
                     entry.is_untitled,
                     self.soft_breaks_visible,
+                    self.book_index.clone(),
                     context,
                 );
                 tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
@@ -358,12 +371,15 @@ impl RichmarkApp {
         self.next_untitled_number = max_number + 1;
     }
 
-    /// Attaches a change observer to `tab` when persistence is enabled so text edits are saved.
+    /// Attaches link activation and persistence observers to `tab`.
     pub(in crate::app) fn attach_tab_persistence(
         &self,
         tab: &mut DocumentTab,
         context: &mut Context<Self>,
     ) {
+        tab.set_link_activated_handler(context, |app, href, context| {
+            app.handle_editor_link_activated(href, context);
+        });
         if !self.persistence_enabled {
             return;
         }

@@ -3,6 +3,9 @@ use super::chrome::{
     AutocompletePrefix, render_autocomplete_list, render_autocomplete_row, render_picker_shell,
 };
 use super::{HeadingAnchorCandidate, LINK_PICKER_OVERLAY_ID, commit_link};
+use crate::book::{BookIndexHandle, WikilinkResolution};
+use crate::markdown::codec::decode_wikilink_href;
+use crate::pickers::wikilink::normalize_book_path;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Theme as BaseTheme;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -14,23 +17,31 @@ use gpui_kit::{
     SharedString, Subscription, Window, div,
 };
 use gpui_rich::gpui::{
+    completion::fuzzy_match_label,
     overlay::OverlayId,
     theme::RichTheme,
     view::{LinkEditRequest, RichDocumentView},
 };
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 const MAX_AUTOCOMPLETE_ITEMS: usize = 6;
 
 enum LinkCandidate {
     Heading(HeadingAnchorCandidate),
     Path(PathCandidate),
+    WikilinkNote { display: String, target: String },
+    WikilinkHeading { display: String, target: String },
 }
 
 pub(super) struct LinkPickerView {
     view: Entity<RichDocumentView>,
     headings: Vec<HeadingAnchorCandidate>,
     base_dir: Option<PathBuf>,
+    book_index: BookIndexHandle,
+    document_path: Rc<RefCell<Option<PathBuf>>>,
+    is_wikilink: bool,
     url_input: Entity<InputState>,
     label_input: Entity<InputState>,
     selected_index: usize,
@@ -45,31 +56,53 @@ pub(super) struct LinkPickerView {
 }
 
 impl LinkPickerView {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         view: Entity<RichDocumentView>,
         headings: Vec<HeadingAnchorCandidate>,
         base_dir: Option<PathBuf>,
+        book_index: BookIndexHandle,
+        document_path: Rc<RefCell<Option<PathBuf>>>,
         edit_target: Option<LinkEditRequest>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let initial_url = edit_target
+        let wikilink_target = edit_target
             .as_ref()
-            .map(|target| target.target.href.clone())
+            .and_then(|target| decode_wikilink_href(&target.target.href))
+            .map(str::to_owned);
+        let is_wikilink = wikilink_target.is_some();
+        let initial_url = wikilink_target
+            .or_else(|| {
+                edit_target
+                    .as_ref()
+                    .map(|target| target.target.href.clone())
+            })
             .unwrap_or_default();
         let initial_label = edit_target
             .as_ref()
             .map(|target| target.text.clone())
+            .filter(|label| !is_wikilink || label.trim() != initial_url.trim())
             .unwrap_or_default();
+        let url_placeholder = if is_wikilink {
+            "Note or #heading"
+        } else {
+            "URL or #heading"
+        };
+        let label_placeholder = if is_wikilink {
+            "Alias (optional)"
+        } else {
+            "Link text (optional)"
+        };
         let url_input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx).placeholder("URL or #heading");
+            let mut state = InputState::new(window, cx).placeholder(url_placeholder);
             if !initial_url.is_empty() {
                 state.set_value(initial_url, window, cx);
             }
             state
         });
         let label_input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx).placeholder("Link text (optional)");
+            let mut state = InputState::new(window, cx).placeholder(label_placeholder);
             if !initial_label.is_empty() {
                 state.set_value(initial_label, window, cx);
             }
@@ -108,6 +141,9 @@ impl LinkPickerView {
             view,
             headings,
             base_dir,
+            book_index,
+            document_path,
+            is_wikilink,
             url_input,
             label_input,
             selected_index: 0,
@@ -130,6 +166,9 @@ impl LinkPickerView {
         }
         let raw_query = self.url_input.read(cx).value();
         let trimmed = raw_query.trim();
+        if self.is_wikilink {
+            return self.wikilink_candidates(trimmed);
+        }
         if let Some(fragment) = trimmed.strip_prefix('#') {
             let query = fragment.to_lowercase();
             return self
@@ -154,6 +193,95 @@ impl LinkPickerView {
         .into_iter()
         .map(LinkCandidate::Path)
         .collect()
+    }
+
+    fn wikilink_candidates(&self, trimmed: &str) -> Vec<LinkCandidate> {
+        if let Some((note_query, heading_query)) = trimmed.split_once('#') {
+            let note_part = note_query.trim();
+            if note_part.is_empty() {
+                let query = heading_query.trim().to_lowercase();
+                return self
+                    .headings
+                    .iter()
+                    .filter(|heading| {
+                        query.is_empty()
+                            || heading.title.to_lowercase().contains(&query)
+                            || heading.slug.to_lowercase().contains(&query)
+                    })
+                    .take(MAX_AUTOCOMPLETE_ITEMS)
+                    .map(|heading| LinkCandidate::WikilinkHeading {
+                        display: heading.title.clone(),
+                        target: format!("#{}", heading.title),
+                    })
+                    .collect();
+            }
+            let Some(index) = self.book_index.get() else {
+                return Vec::new();
+            };
+            let active_path = self
+                .document_path
+                .borrow()
+                .as_deref()
+                .map(normalize_book_path);
+            let WikilinkResolution::ResolvedNote {
+                path,
+                canonical_target,
+                ..
+            } = index.resolve_wikilink(note_part, active_path.as_deref())
+            else {
+                return Vec::new();
+            };
+            let Some(note) = index.note_by_path(&path) else {
+                return Vec::new();
+            };
+            let query = heading_query.trim();
+            let mut matched: Vec<(i32, LinkCandidate)> = note
+                .headings
+                .iter()
+                .filter_map(|heading| {
+                    let (score, _) = fuzzy_match_label(query, heading)?;
+                    Some((
+                        score,
+                        LinkCandidate::WikilinkHeading {
+                            display: heading.clone(),
+                            target: format!("{canonical_target}#{heading}"),
+                        },
+                    ))
+                })
+                .collect();
+            matched.sort_by(|left, right| right.0.cmp(&left.0));
+            return matched
+                .into_iter()
+                .take(MAX_AUTOCOMPLETE_ITEMS)
+                .map(|(_, candidate)| candidate)
+                .collect();
+        }
+
+        let Some(index) = self.book_index.get() else {
+            return Vec::new();
+        };
+        let mut matched: Vec<(i32, LinkCandidate)> = index
+            .notes()
+            .iter()
+            .filter_map(|note| {
+                let stem_score = fuzzy_match_label(trimmed, &note.file_stem).map(|(s, _)| s + 8);
+                let path_score = fuzzy_match_label(trimmed, &note.canonical_target).map(|(s, _)| s);
+                let score = stem_score.max(path_score)?;
+                Some((
+                    score,
+                    LinkCandidate::WikilinkNote {
+                        display: note.canonical_target.clone(),
+                        target: note.canonical_target.clone(),
+                    },
+                ))
+            })
+            .collect();
+        matched.sort_by(|left, right| right.0.cmp(&left.0));
+        matched
+            .into_iter()
+            .take(MAX_AUTOCOMPLETE_ITEMS)
+            .map(|(_, candidate)| candidate)
+            .collect()
     }
 
     pub(super) fn move_selection(&mut self, delta: isize, window: &Window, cx: &mut Context<Self>) {
@@ -195,6 +323,15 @@ impl LinkPickerView {
                     let url_focus = self.url_input.read(cx).focus_handle(cx);
                     window.focus(&url_focus, cx);
                 }
+            }
+            LinkCandidate::WikilinkNote { target, .. }
+            | LinkCandidate::WikilinkHeading { target, .. } => {
+                self.picked_heading = None;
+                let next_value = target.clone();
+                self.url_input.update(cx, |input, input_cx| {
+                    input.set_value(next_value, window, input_cx);
+                });
+                self.autocomplete_dismissed = true;
             }
         }
         cx.notify();
@@ -315,6 +452,14 @@ impl Render for LinkPickerView {
                             }),
                             SharedString::from(path.display_name.clone()),
                         ),
+                        LinkCandidate::WikilinkNote { display, .. } => (
+                            AutocompletePrefix::Icon(IconName::File),
+                            SharedString::from(display.clone()),
+                        ),
+                        LinkCandidate::WikilinkHeading { display, .. } => (
+                            AutocompletePrefix::Icon(IconName::Hash),
+                            SharedString::from(display.clone()),
+                        ),
                     };
                     let picked = candidate;
                     render_autocomplete_row(
@@ -354,7 +499,13 @@ impl Render for LinkPickerView {
         render_picker_shell(
             "richmark-link-picker",
             &self.focus_handle,
-            if is_edit { "Edit Link" } else { "Insert Link" },
+            if self.is_wikilink {
+                "Edit Wikilink"
+            } else if is_edit {
+                "Edit Link"
+            } else {
+                "Insert Link"
+            },
             ui,
             body_children,
             footer_action,

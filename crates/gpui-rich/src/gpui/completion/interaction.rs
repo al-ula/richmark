@@ -290,6 +290,7 @@ impl RichDocumentView {
                     prefix,
                     boundary,
                     allow_spaces,
+                    closed_by,
                 } = trigger
                     && let Some(detected) = match_prefix_trigger(
                         &block_text,
@@ -297,6 +298,7 @@ impl RichDocumentView {
                         prefix.as_ref(),
                         *boundary,
                         *allow_spaces,
+                        closed_by.as_deref(),
                     )
                 {
                     match &mut best_prefix {

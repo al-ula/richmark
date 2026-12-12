@@ -154,6 +154,7 @@ pub(crate) fn match_prefix_trigger(
     prefix: &str,
     boundary: PrefixBoundary,
     allow_spaces: bool,
+    closed_by: Option<&str>,
 ) -> Option<DetectedTrigger> {
     if prefix.is_empty() || caret_offset > text.len() || !text.is_char_boundary(caret_offset) {
         return None;
@@ -167,6 +168,9 @@ pub(crate) fn match_prefix_trigger(
         let absolute_trigger_start = search_start + found;
         let query_start = absolute_trigger_start + prefix.len();
         let query = text.get(query_start..caret_offset)?;
+        if closed_by.is_some_and(|delimiter| !delimiter.is_empty() && query.contains(delimiter)) {
+            break;
+        }
         let spaces_valid = if allow_spaces {
             !query.contains('\n') && !query.contains("  ") && query.chars().count() <= 256
         } else {

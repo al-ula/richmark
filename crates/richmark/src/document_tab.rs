@@ -1,5 +1,6 @@
 //! Per-tab document state, editor initialization, and live document statistics.
 
+use crate::book::BookIndexHandle;
 use crate::markdown::source::MarkdownSourcePresentation;
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Subscription};
 use gpui_rich::gpui::view::{
@@ -11,6 +12,8 @@ use gpui_rich::model::command::RichCommand;
 #[cfg(not(target_family = "wasm"))]
 use gpui_rich::model::extensions::syntax::SetSourceLanguageCommand;
 use gpui_rich::model::source::SourceBuffer;
+#[cfg(not(target_family = "wasm"))]
+use gpui_rich::model::source::SourceEdit;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{
@@ -27,8 +30,8 @@ struct EditorTabState {
     pending_external_source: Option<String>,
     dismissed_external_source: Option<String>,
     document_view: Entity<RichDocumentView>,
-    #[cfg(not(target_family = "wasm"))]
     document_path: Rc<RefCell<Option<PathBuf>>>,
+    book_index: BookIndexHandle,
     hard_break_markers: Rc<Cell<bool>>,
     _observer: Subscription,
     _change_observer: Option<Subscription>,
@@ -62,6 +65,28 @@ impl DocumentTab {
         show_soft_breaks: bool,
         context: &mut Context<V>,
     ) -> Self {
+        Self::new_with_book(
+            id,
+            title,
+            path,
+            source,
+            show_soft_breaks,
+            BookIndexHandle::new(),
+            context,
+        )
+    }
+
+    /// Creates a new document tab wired to a shared [`BookIndexHandle`].
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_with_book<V: 'static>(
+        id: u64,
+        title: impl Into<SharedString>,
+        path: Option<PathBuf>,
+        source: String,
+        show_soft_breaks: bool,
+        book_index: BookIndexHandle,
+        context: &mut Context<V>,
+    ) -> Self {
         let title = title.into();
         let open_in_source_mode = should_open_in_source_mode(path.as_deref(), title.as_ref());
         let source_language = source_language_for_file(path.as_deref(), title.as_ref());
@@ -69,6 +94,9 @@ impl DocumentTab {
         let hard_break_markers = Rc::new(Cell::new(false));
         let document_path = Rc::new(RefCell::new(path.clone()));
         let document_path_for_view = Rc::clone(&document_path);
+        let document_path_for_presentation = Rc::clone(&document_path);
+        let book_index_for_view = book_index.clone();
+        let book_index_for_presentation = book_index.clone();
         let document_view = context.new(|view_context| {
             let mut view = RichDocumentView::new_source(SourceBuffer::new(source), view_context);
             view.configure(
@@ -81,7 +109,11 @@ impl DocumentTab {
                 Some(Box::new(
                     MarkdownSourcePresentation::default()
                         .with_visible_soft_breaks(show_soft_breaks)
-                        .with_hard_break_markers(Rc::clone(&hard_break_markers)),
+                        .with_hard_break_markers(Rc::clone(&hard_break_markers))
+                        .with_book_context(
+                            book_index_for_presentation,
+                            document_path_for_presentation,
+                        ),
                 )),
                 view_context,
             );
@@ -89,6 +121,7 @@ impl DocumentTab {
                 &mut view,
                 &source_language,
                 document_path_for_view,
+                book_index_for_view,
                 view_context,
             );
             view.set_asset_provider(
@@ -149,8 +182,8 @@ impl DocumentTab {
                 pending_external_source: None,
                 dismissed_external_source: None,
                 document_view,
-                #[cfg(not(target_family = "wasm"))]
                 document_path,
+                book_index,
                 hard_break_markers,
                 _observer: observer,
                 _change_observer: None,
@@ -178,9 +211,18 @@ impl DocumentTab {
         title: impl Into<SharedString>,
         source: String,
         show_soft_breaks: bool,
+        book_index: BookIndexHandle,
         context: &mut Context<V>,
     ) -> Self {
-        let mut tab = Self::new(id, title, None, source, show_soft_breaks, context);
+        let mut tab = Self::new_with_book(
+            id,
+            title,
+            None,
+            source,
+            show_soft_breaks,
+            book_index,
+            context,
+        );
         tab.is_untitled = true;
         tab
     }
@@ -194,9 +236,18 @@ impl DocumentTab {
         saved_source: String,
         is_untitled: bool,
         show_soft_breaks: bool,
+        book_index: BookIndexHandle,
         context: &mut Context<V>,
     ) -> Self {
-        let mut tab = Self::new(id, title, path, source, show_soft_breaks, context);
+        let mut tab = Self::new_with_book(
+            id,
+            title,
+            path,
+            source,
+            show_soft_breaks,
+            book_index,
+            context,
+        );
         tab.is_untitled = is_untitled;
         if let Some(state) = tab.editor_state_mut() {
             state.saved_source = saved_source;
@@ -216,6 +267,49 @@ impl DocumentTab {
             callback(app, app_context);
         });
         state._change_observer = Some(subscription);
+    }
+
+    pub(crate) fn set_link_activated_handler<V: 'static>(
+        &mut self,
+        context: &mut Context<V>,
+        callback: impl Fn(&mut V, String, &mut Context<V>) + 'static,
+    ) {
+        let Some(state) = self.editor_state_mut() else {
+            return;
+        };
+        let subscription = context.subscribe(
+            &state.document_view,
+            move |app, _view, event: &RichDocumentEvent, app_context| {
+                if let RichDocumentEvent::LinkActivated { href } = event {
+                    callback(app, href.clone(), app_context);
+                }
+            },
+        );
+        state._link_subscription = subscription;
+    }
+
+    /// Applies an atomic batch of source edits to this tab's editor view.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn apply_source_edits<V: 'static>(
+        &self,
+        edits: Vec<SourceEdit>,
+        context: &mut Context<V>,
+    ) -> bool {
+        let Some(state) = self.editor_state() else {
+            return false;
+        };
+        state.document_view.update(context, |view, view_context| {
+            let Some(revision) = view.source_buffer().map(|buffer| buffer.revision()) else {
+                return false;
+            };
+            match view.apply_source_edits(revision, edits, view_context) {
+                Ok(applied) => applied,
+                Err(error) => {
+                    eprintln!("richmark: failed to apply wikilink source edits: {error:?}");
+                    false
+                }
+            }
+        })
     }
 
     fn editor_state(&self) -> Option<&EditorTabState> {
@@ -297,7 +391,11 @@ impl DocumentTab {
                 Some(Box::new(
                     MarkdownSourcePresentation::default()
                         .with_visible_soft_breaks(visible)
-                        .with_hard_break_markers(Rc::clone(&state.hard_break_markers)),
+                        .with_hard_break_markers(Rc::clone(&state.hard_break_markers))
+                        .with_book_context(
+                            state.book_index.clone(),
+                            Rc::clone(&state.document_path),
+                        ),
                 )),
                 view_context,
             );

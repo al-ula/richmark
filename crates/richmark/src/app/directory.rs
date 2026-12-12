@@ -145,6 +145,7 @@ impl RichmarkApp {
         self.sidebar_open = true;
         self.sidebar_panel = SidebarPanel::Files;
         self.record_recent_directory(root);
+        self.refresh_book_index(context);
         context.notify();
         CommandOutcome::Executed
     }
@@ -155,9 +156,11 @@ impl RichmarkApp {
         }
         self.open_directory = None;
         self.directory_edit = None;
+        self.book_index.set(None);
         if let Some(watcher) = self.directory_watcher.as_mut() {
             watcher.clear();
         }
+        self.notify_all_editor_views(context);
         context.notify();
         CommandOutcome::Executed
     }
@@ -171,6 +174,7 @@ impl RichmarkApp {
         if let Some(watcher) = self.directory_watcher.as_mut() {
             watcher.sync_directories(&watched);
         }
+        self.refresh_book_index(context);
         context.notify();
         CommandOutcome::Executed
     }
@@ -299,7 +303,15 @@ impl RichmarkApp {
                 watch_path.display()
             );
         }
-        let mut tab = DocumentTab::new(id, title, path, source, self.soft_breaks_visible, context);
+        let mut tab = DocumentTab::new_with_book(
+            id,
+            title,
+            path,
+            source,
+            self.soft_breaks_visible,
+            self.book_index.clone(),
+            context,
+        );
         tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
         tab.set_collapsible_headings(self.collapsible_headings, context);
         tab.apply_presentation(&self.presentation, context);
@@ -362,6 +374,7 @@ impl RichmarkApp {
             if let Some(watcher) = self.directory_watcher.as_mut() {
                 watcher.sync_directories(&watched);
             }
+            self.refresh_book_index(context);
             context.notify();
         }
     }

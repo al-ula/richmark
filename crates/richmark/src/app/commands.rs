@@ -4,6 +4,7 @@ use super::keymap::{KeymapSnapshot, init_keymap};
 use super::persistence::KeymapConfig;
 use super::presentation::{DocumentLayoutMode, PageSizePreset, PresentationSettings};
 use crate::RichmarkApp;
+use crate::book::BacklinkEntry;
 use crate::document_tab::{DocumentStats, OutlineHeading, StatusMetric};
 use gpui_kit::component::ThemeMode;
 use gpui_kit::{App, SharedString};
@@ -231,6 +232,16 @@ pub enum AppCommand {
     /// Ensure `keymap.json` exists and open it in the system default application.
     #[cfg(not(target_family = "wasm"))]
     OpenKeymapFile,
+    /// Create a missing book note inside the open directory root and open it in a permanent tab.
+    #[cfg(not(target_family = "wasm"))]
+    CreateBookNote {
+        path: PathBuf,
+        relative_path: String,
+    },
+    /// Jump to the previous recorded link navigation location.
+    NavigateBack,
+    /// Jump to the next recorded link navigation location.
+    NavigateForward,
     /// Run an editor command through the active editor's normal user dispatch path.
     Editor(RichCommand),
 }
@@ -561,6 +572,39 @@ impl AppQuery for ActivePresentationSettings {
 
     fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
         app.presentation().clone()
+    }
+}
+
+/// Incoming wikilinks targeting the active document from other notes in the open book.
+pub struct ActiveBacklinks;
+
+impl AppQuery for ActiveBacklinks {
+    type Output = Vec<BacklinkEntry>;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.active_backlinks()
+    }
+}
+
+/// Whether the app-level link navigation history can step backward.
+pub struct CanNavigateBack;
+
+impl AppQuery for CanNavigateBack {
+    type Output = bool;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.navigation_history.can_go_back()
+    }
+}
+
+/// Whether the app-level link navigation history can step forward.
+pub struct CanNavigateForward;
+
+impl AppQuery for CanNavigateForward {
+    type Output = bool;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.navigation_history.can_go_forward()
     }
 }
 

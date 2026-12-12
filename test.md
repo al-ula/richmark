@@ -2,7 +2,7 @@
 
 A comprehensive Markdown test document covering every formatting, layout, and diagram feature supported by Richmark.
 
-Jump to a section: [Headings](#headings), [Inline Formatting](#inline-formatting), [Links and Autolinks](#links-and-autolinks), [Lists](#lists), [Blockquotes](#blockquotes), [Code Blocks](#code-blocks), [Tables](#tables), [Mathematics](#mathematics), [Mermaid Diagrams](#mermaid-diagrams), [Flowchart.js Diagrams](#flowchartjs-diagrams), [Images](#images), and [Footnotes](#footnotes).
+Jump to a section: [Headings](#headings), [Inline Formatting](#inline-formatting), [Links and Autolinks](#links-and-autolinks), [Wikilinks](#wikilinks), [Lists](#lists), [Blockquotes](#blockquotes), [Code Blocks](#code-blocks), [Tables](#tables), [Mathematics](#mathematics), [Mermaid Diagrams](#mermaid-diagrams), [Flowchart.js Diagrams](#flowchartjs-diagrams), [Images](#images), and [Footnotes](#footnotes).
 
 ---
 
@@ -92,6 +92,31 @@ so the next line also starts after a hard line break.
 - Bare mailto autolink: mailto:dev@example.com
 - Trailing punctuation & entity trimming: (https://example.com/wiki_(test)), https://example.com/item&amp;
 - Unsafe scheme stays literal: [Blocked](javascript:alert(1))
+
+---
+
+## Wikilinks
+
+Open the repository root folder to resolve these links against the project book.
+
+### Resolved Book Links
+
+- Root note: [[AGENTS]]
+- Root note with alias: [[AGENTS|Workspace Agent Rules]]
+- Root note heading jump: [[AGENTS#Rust Coding Guidelines]]
+- Root note heading with alias: [[AGENTS#Testing & Build Strategy|Testing Guidelines]]
+- Book-root-relative nested note: [[crates/richmark/examples/docs_viewer_web/README]]
+- Nested note heading with alias: [[crates/richmark/examples/docs_viewer_web/README#Build & Run|Web Viewer Setup]]
+- Folder index resolution (`README.md`): [[crates/richmark/examples/docs_viewer_web]]
+- Unique-stem fallback: [[README]]
+- Same-document heading: [[#Headings]] and [[#Tables|Jump to Tables]]
+
+### Unresolved and Literal Cases
+
+- Missing note (muted styling, prompts to create on click): [[docs/planned-note]]
+- Missing note with alias: [[docs/planned-note|Planned Note Draft]]
+- Missing heading in existing note: [[AGENTS#Nonexistent Section]]
+- Escaped and code literals stay plain text: `[[AGENTS]]`, \[[AGENTS]], and ![[diagram.png]]
 
 ---
 
@@ -270,6 +295,7 @@ echo "Nested code fence inside Markdown"
 | Multi-line cell | Center | 100% | First line<br>Second line |
 | Inline math | Center | 100% | $\int_0^1 x^2\,dx = \frac{1}{3}$ |
 | Links | Center | 100% | [CommonMark][example-site] |
+| Wikilinks | Center | 100% | [[AGENTS#Rust Coding Guidelines\|Rust Guidelines]] |
 
 ### Compact Numeric Table
 

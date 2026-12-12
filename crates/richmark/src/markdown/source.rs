@@ -1,24 +1,37 @@
 //! Richmark's source-edit commands and Markdown presentation configuration.
 
+use crate::book::{BookIndexHandle, WikilinkResolution};
+use crate::document_tab::{heading_slug, resolve_heading_anchor_offset};
 use crate::flowchart::fence_codec;
-use crate::markdown::codec::MarkdownSourcePresentation as RichMarkdownPresentation;
+use crate::markdown::codec::{
+    MarkdownSourcePresentation as RichMarkdownPresentation, decode_wikilink_href,
+    split_wikilink_target,
+};
 use gpui_rich::model::{
     block::BlockNode,
     command::RichCommand,
-    decoration::{BlockByteOffset, DecorationWriter},
+    decoration::{BlockByteOffset, BlockByteRange, DecorationWriter, InlineDecorationStyle},
     selection::Affinity,
     source::{
         SourceBuffer, SourceChangeSet, SourceEdit, SourceLinePresentation, SourcePresentation,
         SourceRichPresentation, SourceTextMap,
     },
+    style::RgbaColor,
 };
-use std::{cell::Cell, ops::Range, rc::Rc};
+use std::path::PathBuf;
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::Rc,
+};
 
 /// Configures Markdown projection and app-specific editing commands.
 #[derive(Clone, Debug)]
 pub struct MarkdownSourcePresentation {
     presentation: RichMarkdownPresentation,
     hard_break_markers: Rc<Cell<bool>>,
+    book_index: BookIndexHandle,
+    document_path: Rc<RefCell<Option<PathBuf>>>,
 }
 
 impl Default for MarkdownSourcePresentation {
@@ -28,6 +41,8 @@ impl Default for MarkdownSourcePresentation {
                 .with_paragraph_mode(true)
                 .with_fence_codec(fence_codec()),
             hard_break_markers: Rc::default(),
+            book_index: BookIndexHandle::new(),
+            document_path: Rc::default(),
         }
     }
 }
@@ -41,6 +56,93 @@ impl MarkdownSourcePresentation {
     pub(crate) fn with_hard_break_markers(mut self, visible: Rc<Cell<bool>>) -> Self {
         self.hard_break_markers = visible;
         self
+    }
+
+    pub(crate) fn with_book_context(
+        mut self,
+        book_index: BookIndexHandle,
+        document_path: Rc<RefCell<Option<PathBuf>>>,
+    ) -> Self {
+        self.book_index = book_index;
+        self.document_path = document_path;
+        self
+    }
+
+    fn decorate_unresolved_wikilinks(
+        &self,
+        source_text: &str,
+        inline: &gpui_rich::model::inline::InlineContent,
+        writer: &mut DecorationWriter<'_>,
+    ) {
+        let index = self.book_index.get();
+        let active_path = self
+            .document_path
+            .borrow()
+            .as_deref()
+            .map(crate::pickers::wikilink::normalize_book_path);
+
+        for span in &inline.spans {
+            let Some(link) = span.style.link.as_ref() else {
+                continue;
+            };
+            let Some(raw_target) = decode_wikilink_href(&link.href) else {
+                continue;
+            };
+            if is_wikilink_resolved(
+                raw_target,
+                source_text,
+                index.as_deref(),
+                active_path.as_deref(),
+            ) {
+                continue;
+            }
+            if let Err(error) = writer.push_inline(
+                BlockByteRange::from_usize_range(span.range.clone()),
+                InlineDecorationStyle::new().with_foreground(RgbaColor::MUTED),
+            ) {
+                #[cfg(target_family = "wasm")]
+                log::warn!("richmark: skipped invalid wikilink decoration range: {error:?}");
+                #[cfg(not(target_family = "wasm"))]
+                eprintln!("richmark: skipped invalid wikilink decoration range: {error:?}");
+            }
+        }
+    }
+}
+
+fn is_wikilink_resolved(
+    raw_target: &str,
+    source_text: &str,
+    index: Option<&crate::book::BookIndex>,
+    active_document_path: Option<&std::path::Path>,
+) -> bool {
+    let (note_part, heading_part) = split_wikilink_target(raw_target);
+    if note_part.is_empty() {
+        return heading_part.is_some_and(|heading| {
+            resolve_heading_anchor_offset(source_text, &format!("#{heading}")).is_some()
+        });
+    }
+    let Some(index) = index else {
+        return false;
+    };
+    match index.resolve_wikilink(raw_target, active_document_path) {
+        WikilinkResolution::SameDocumentHeading { heading } => {
+            resolve_heading_anchor_offset(source_text, &format!("#{heading}")).is_some()
+        }
+        WikilinkResolution::ResolvedNote { path, heading, .. } => {
+            let Some(expected_heading) = heading else {
+                return true;
+            };
+            let Some(note) = index.note_by_path(&path) else {
+                return false;
+            };
+            let expected_lower = expected_heading.trim().to_lowercase();
+            let expected_slug = heading_slug(&expected_heading);
+            note.headings.iter().any(|candidate| {
+                candidate.trim().to_lowercase() == expected_lower
+                    || (!expected_slug.is_empty() && heading_slug(candidate) == expected_slug)
+            })
+        }
+        WikilinkResolution::MissingNote { .. } => false,
     }
 }
 
@@ -68,12 +170,15 @@ impl SourcePresentation for MarkdownSourcePresentation {
         block: &BlockNode,
         writer: &mut DecorationWriter<'_>,
     ) {
-        if !self.hard_break_markers.get() {
-            return;
-        }
         let Some(inline) = block.kind().inline_content() else {
             return;
         };
+
+        self.decorate_unresolved_wikilinks(source.text(), inline, writer);
+
+        if !self.hard_break_markers.get() {
+            return;
+        }
         for change in &mapping.substitutions {
             if inline.text.get(change.new.clone()) != Some("\n") {
                 continue;

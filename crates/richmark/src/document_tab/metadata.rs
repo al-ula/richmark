@@ -1,4 +1,5 @@
 use crate::document_tab::{DocumentStats, OutlineHeading};
+use crate::markdown::codec::parse_wikilink;
 use gpui_kit::SharedString;
 use std::collections::HashMap;
 
@@ -32,8 +33,12 @@ pub fn resolve_heading_anchor_offset(source: &str, fragment: &str) -> Option<usi
     {
         return Some(offset);
     }
+    let target_slug = heading_slug(&target);
     let mut seen: HashMap<String, usize> = HashMap::new();
     for heading in extract_outline_headings(source) {
+        if heading.text.as_ref().trim().to_lowercase() == target {
+            return Some(heading.content_offset);
+        }
         let base = heading_slug(heading.text.as_ref());
         let count = seen.entry(base.clone()).or_insert(0);
         let candidate = if *count == 0 {
@@ -42,7 +47,7 @@ pub fn resolve_heading_anchor_offset(source: &str, fragment: &str) -> Option<usi
             format!("{base}-{count}")
         };
         *count += 1;
-        if candidate == target {
+        if candidate == target || (!target_slug.is_empty() && candidate == target_slug) {
             return Some(heading.content_offset);
         }
     }
@@ -298,6 +303,16 @@ fn strip_inline_markdown(input: &str) -> String {
         {
             output.push_str(inner);
             index = after_angle;
+            continue;
+        }
+
+        if byte == b'['
+            && bytes.get(index + 1) == Some(&b'[')
+            && let Some(rest) = input.get(index..)
+            && let Some(parsed) = parse_wikilink(rest)
+        {
+            output.push_str(parsed.display);
+            index += parsed.consumed;
             continue;
         }
 

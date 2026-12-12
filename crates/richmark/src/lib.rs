@@ -1,6 +1,7 @@
 //! Richmark source-preserving Markdown editor shared across native desktop and WebAssembly targets.
 
 pub mod app;
+pub mod book;
 pub mod chrome;
 #[cfg(not(target_family = "wasm"))]
 pub mod cli;

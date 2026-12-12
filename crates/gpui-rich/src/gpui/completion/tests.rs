@@ -8,6 +8,7 @@ fn prefix_trigger_respects_whitespace_boundary_and_rejects_urls() {
         "/",
         PrefixBoundary::LineStartOrWhitespace,
         false,
+        None,
     );
     assert_eq!(
         found,
@@ -26,6 +27,7 @@ fn prefix_trigger_respects_whitespace_boundary_and_rejects_urls() {
         "/",
         PrefixBoundary::LineStartOrWhitespace,
         false,
+        None,
     );
     assert!(url.is_none());
 
@@ -35,8 +37,38 @@ fn prefix_trigger_respects_whitespace_boundary_and_rejects_urls() {
         "@",
         PrefixBoundary::LineStartOrWhitespace,
         false,
+        None,
     );
     assert!(email.is_none());
+
+    let closed = match_prefix_trigger(
+        "See [[intro]] and text",
+        22,
+        "[[",
+        PrefixBoundary::Any,
+        true,
+        Some("]]"),
+    );
+    assert!(closed.is_none());
+
+    let open_after_closed = match_prefix_trigger(
+        "See [[intro]] and [[next",
+        24,
+        "[[",
+        PrefixBoundary::Any,
+        true,
+        Some("]]"),
+    );
+    assert_eq!(
+        open_after_closed,
+        Some(DetectedTrigger {
+            trigger: CompletionTriggerKind::Prefix(SharedStr::from("[[")),
+            trigger_start: 18,
+            query_start: 20,
+            caret_offset: 24,
+            allow_spaces: true,
+        })
+    );
 }
 
 #[test]

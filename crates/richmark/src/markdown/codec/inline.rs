@@ -6,7 +6,7 @@ pub(super) use self::entities::{decode_entities_in_string, parse_html_entity};
 use super::MarkdownCodecConfig;
 use super::links::{
     FootnoteTarget, MarkdownLinkContext, normalize_label, parse_angle_autolink,
-    parse_bare_autolink, parse_footnote_reference, parse_link_or_image,
+    parse_bare_autolink, parse_footnote_reference, parse_link_or_image, parse_wikilink,
 };
 use gpui_rich::model::anchors::footnote_reference;
 use gpui_rich::model::extensions::equation::{InlineEquationData, InlineEquationSpec};
@@ -325,6 +325,10 @@ pub(super) fn parse_markdown_inline_into(
                 InlineObject::custom::<InlineEquationSpec>(InlineEquationData::new(math_source))
             });
             consumed
+        } else if config.wikilinks && rest.starts_with("![[") {
+            // Keep `![[` out of scope as literal text so its inner `[[` is not parsed as a wikilink.
+            cursor += 3;
+            continue;
         } else if rest.starts_with("![")
             && let Some((alt, target, consumed)) = parse_link_or_image(rest, 2, links)
             && let Ok(asset_id) = ImageAssetId::new(&target.href)
@@ -340,6 +344,19 @@ pub(super) fn parse_markdown_inline_into(
                 }
             });
             consumed
+        } else if config.wikilinks
+            && active_style.link.is_none()
+            && rest.starts_with("[[")
+            && let Some(parsed) = parse_wikilink(rest)
+        {
+            flush_literal(output, literal_start, cursor);
+            let display_start = offset + parsed.display_range.start;
+            let display_end = offset + parsed.display_range.end;
+            let style = active_style.merge(&style_with_link(parsed.link_target()));
+            output.syntax(offset..display_start);
+            output.text(parsed.display, display_start..display_end, &style);
+            output.syntax(display_end..offset + parsed.consumed);
+            parsed.consumed
         } else if rest.starts_with("[^")
             && let Some((label, consumed)) = parse_footnote_reference(rest)
             && let Some((footnote_object, footnote_style)) =

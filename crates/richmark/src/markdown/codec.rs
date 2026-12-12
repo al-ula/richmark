@@ -10,6 +10,10 @@ mod writer;
 
 use self::blocks::{parse_markdown_blocks, project_markdown_source};
 pub(crate) use self::links::parse_footnote_definition;
+pub use self::links::{
+    ParsedWikilink, ScannedWikilink, WIKILINK_SCHEME, decode_wikilink_href, encode_wikilink_href,
+    format_wikilink_markdown, parse_wikilink, scan_wikilinks_in_markdown, split_wikilink_target,
+};
 use self::source::{
     complete_markdown_source_fence, plan_markdown_source_edit, serialize_markdown_source_block,
 };
@@ -197,6 +201,9 @@ pub struct MarkdownCodecConfig {
     /// When `true` (default), `$$ ... $$` / ```` ```math ```` blocks and `$ ... $` inline spans
     /// round-trip with [`gpui_rich::model::extensions::equation::EquationBlockSpec`] and [`gpui_rich::model::extensions::equation::InlineEquationSpec`].
     pub math_expressions: bool,
+    /// When `true` (default), `[[target]]`, `[[target|alias]]`, and `[[target#heading]]`
+    /// wikilinks decode into `wikilink:` links and round-trip back to `[[...]]`.
+    pub wikilinks: bool,
 }
 
 impl Default for MarkdownCodecConfig {
@@ -204,6 +211,7 @@ impl Default for MarkdownCodecConfig {
         Self {
             mermaid_fences: true,
             math_expressions: true,
+            wikilinks: true,
         }
     }
 }

@@ -1,9 +1,11 @@
 //! Editor view extension setup for newly created document tabs.
 
+use crate::book::BookIndexHandle;
 use crate::flowchart::FlowchartBackend;
 use crate::pickers::footnote::FootnotePickerExtension;
 use crate::pickers::media::MediaPickerExtension;
 use crate::pickers::table::TablePickerExtension;
+use crate::pickers::wikilink::WikilinkExtension;
 use crate::slash_commands::RichmarkSlashExtension;
 use gpui_kit::Context;
 use gpui_rich::gpui::{
@@ -26,6 +28,7 @@ pub(crate) fn configure_document_view(
     view: &mut RichDocumentView,
     source_language: &str,
     document_path: Rc<RefCell<Option<PathBuf>>>,
+    book_index: BookIndexHandle,
     view_context: &mut Context<RichDocumentView>,
 ) {
     if let Err(error) = view.install_emoji(view_context) {
@@ -45,10 +48,16 @@ pub(crate) fn configure_document_view(
         log_registration_error("footnote picker extension", &error);
     }
     if let Err(error) = view.install_extension(
-        MediaPickerExtension::with_document_path(document_path),
+        MediaPickerExtension::with_context(Rc::clone(&document_path), book_index.clone()),
         view_context,
     ) {
         log_registration_error("media picker extension", &error);
+    }
+    if let Err(error) = view.install_extension(
+        WikilinkExtension::new(document_path, book_index),
+        view_context,
+    ) {
+        log_registration_error("wikilink extension", &error);
     }
     view.set_selection_toolbar_link_handler(Some(Rc::new(|document_view, cx| {
         document_view.dispatch_extension_command(crate::pickers::media::OpenLinkPicker, cx);

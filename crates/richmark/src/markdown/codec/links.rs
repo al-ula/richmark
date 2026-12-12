@@ -1,6 +1,11 @@
 mod autolinks;
+mod wikilinks;
 
 pub(super) use self::autolinks::{parse_angle_autolink, parse_bare_autolink};
+pub use self::wikilinks::{
+    ParsedWikilink, ScannedWikilink, WIKILINK_SCHEME, decode_wikilink_href, encode_wikilink_href,
+    format_wikilink_markdown, parse_wikilink, scan_wikilinks_in_markdown, split_wikilink_target,
+};
 use super::MarkdownCodecConfig;
 use super::inline::decode_entities_in_string;
 use super::source::edits::{is_code_fence_close, parse_code_fence_open};

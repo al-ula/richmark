@@ -10,7 +10,9 @@ mod link_view;
 
 use self::image_view::ImagePickerView;
 use self::link_view::LinkPickerView;
+use crate::book::BookIndexHandle;
 use crate::document_tab::{extract_outline_headings, heading_slug};
+use crate::markdown::codec::{decode_wikilink_href, encode_wikilink_href};
 use crate::slash_commands::{InsertImage, InsertLink};
 use gpui_kit::{AppContext as _, Context, Entity, IntoElement as _};
 use gpui_rich::gpui::{
@@ -101,6 +103,7 @@ pub fn fallback_image_alt(source: &str) -> String {
 #[derive(Clone, Debug, Default)]
 pub struct MediaPickerExtension {
     document_path: Rc<RefCell<Option<PathBuf>>>,
+    book_index: BookIndexHandle,
 }
 
 impl MediaPickerExtension {
@@ -112,8 +115,47 @@ impl MediaPickerExtension {
     /// Creates a [`MediaPickerExtension`] bound to a live document path handle for local path
     /// autocomplete and relative browse formatting.
     pub fn with_document_path(document_path: Rc<RefCell<Option<PathBuf>>>) -> Self {
-        Self { document_path }
+        Self {
+            document_path,
+            book_index: BookIndexHandle::new(),
+        }
     }
+
+    /// Creates a [`MediaPickerExtension`] bound to both a live document path and the shared
+    /// [`BookIndexHandle`] for wikilink editing autocomplete.
+    pub fn with_context(
+        document_path: Rc<RefCell<Option<PathBuf>>>,
+        book_index: BookIndexHandle,
+    ) -> Self {
+        Self {
+            document_path,
+            book_index,
+        }
+    }
+}
+
+pub(crate) fn open_link_picker_for_edit(
+    document_view: &mut RichDocumentView,
+    request: &LinkEditRequest,
+    document_path: &Rc<RefCell<Option<PathBuf>>>,
+    book_index: &BookIndexHandle,
+    document_context: &mut Context<RichDocumentView>,
+) {
+    let base_dir = base_dir_for_document(document_path);
+    let headings = document_view
+        .source_buffer()
+        .map(|buffer| collect_heading_anchors(buffer.text()))
+        .unwrap_or_default();
+    document_view.set_overlay(
+        build_link_picker_overlay_spec(
+            headings,
+            base_dir,
+            book_index.clone(),
+            Rc::clone(document_path),
+            Some(request.clone()),
+        ),
+        document_context,
+    );
 }
 
 fn base_dir_for_document(document_path: &RefCell<Option<PathBuf>>) -> Option<PathBuf> {
@@ -139,16 +181,16 @@ impl ExtensionPlugin for MediaPickerExtension {
         })?;
 
         let document_path = self.document_path;
+        let book_index = self.book_index;
         let link_doc_path = Rc::clone(&document_path);
+        let link_book_index = book_index.clone();
         view.set_link_edit_handler(Some(Rc::new(
             move |request, document_view, document_context| {
-                let base_dir = base_dir_for_document(&link_doc_path);
-                let headings = document_view
-                    .source_buffer()
-                    .map(|buffer| collect_heading_anchors(buffer.text()))
-                    .unwrap_or_default();
-                document_view.set_overlay(
-                    build_link_picker_overlay_spec(headings, base_dir, Some(request.clone())),
+                open_link_picker_for_edit(
+                    document_view,
+                    request,
+                    &link_doc_path,
+                    &link_book_index,
                     document_context,
                 );
             },
@@ -163,6 +205,7 @@ impl ExtensionPlugin for MediaPickerExtension {
                 );
             },
         )));
+        let sub_book_index = book_index;
         view_context
             .subscribe_self(move |document_view, event, document_context| {
                 if let RichDocumentEvent::CommandExecuted {
@@ -180,7 +223,13 @@ impl ExtensionPlugin for MediaPickerExtension {
                             .map(|buffer| collect_heading_anchors(buffer.text()))
                             .unwrap_or_default();
                         document_view.set_overlay(
-                            build_link_picker_overlay_spec(headings, base_dir, None),
+                            build_link_picker_overlay_spec(
+                                headings,
+                                base_dir,
+                                sub_book_index.clone(),
+                                Rc::clone(&document_path),
+                                None,
+                            ),
                             document_context,
                         );
                     } else if *command_id == OpenImagePicker::ID {
@@ -209,16 +258,24 @@ pub(super) fn commit_link(
     if url.is_empty() {
         return;
     }
+    let is_wikilink = edit_target
+        .and_then(|target| decode_wikilink_href(&target.target.href))
+        .is_some();
     let label = label.trim();
     let effective_label = if label.is_empty() { url } else { label };
     if let Some(target) = edit_target {
+        let href = if is_wikilink {
+            encode_wikilink_href(url)
+        } else {
+            url.to_owned()
+        };
         document_view.dispatch_command(
             RichCommand::UpdateLinkRange {
                 block_id: target.block_id,
                 range: target.range.clone(),
                 text: Some(effective_label.to_owned()),
                 target: Some(LinkTarget {
-                    href: url.to_owned(),
+                    href,
                     title: target.target.title.clone(),
                 }),
             },
@@ -281,6 +338,8 @@ fn picker_dismiss_policy() -> OverlayDismissPolicy {
 fn build_link_picker_overlay_spec(
     headings: Vec<HeadingAnchorCandidate>,
     base_dir: Option<PathBuf>,
+    book_index: BookIndexHandle,
+    document_path: Rc<RefCell<Option<PathBuf>>>,
     edit_target: Option<LinkEditRequest>,
 ) -> OverlaySpec {
     let picker_entity: Rc<RefCell<Option<Entity<LinkPickerView>>>> = Rc::new(RefCell::new(None));
@@ -304,9 +363,20 @@ fn build_link_picker_overlay_spec(
                     let view_entity = overlay_context.view.clone();
                     let candidates = headings.clone();
                     let dir = base_dir.clone();
+                    let book = book_index.clone();
+                    let doc_path = Rc::clone(&document_path);
                     let edit = edit_target.clone();
                     application.new(|cx| {
-                        LinkPickerView::new(view_entity, candidates, dir, edit, window, cx)
+                        LinkPickerView::new(
+                            view_entity,
+                            candidates,
+                            dir,
+                            book,
+                            doc_path,
+                            edit,
+                            window,
+                            cx,
+                        )
                     })
                 })
                 .clone();
