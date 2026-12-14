@@ -4,9 +4,9 @@ use super::controls::{dispatch_setting_command, render_setting_control};
 use super::widgets::render_custom_margins_strip;
 use crate::RichmarkApp;
 use crate::app::commands::{
-    ActivePresentationSettings, ActiveStatusMetric, AppCommand, CollapsibleHeadings, FooterVisible,
-    HardBreakMarkersVisible, SoftBreaksVisible, ThemeSelection, ThemeSettings,
-    ThemeSettingsSnapshot,
+    ActiveLaunchBehavior, ActivePresentationSettings, ActiveStatusMetric, AppCommand,
+    CollapsibleHeadings, FooterVisible, HardBreakMarkersVisible, LaunchBehavior, SoftBreaksVisible,
+    ThemeSelection, ThemeSettings, ThemeSettingsSnapshot,
 };
 use crate::app::persistence::AppSettings;
 use crate::app::presentation::{DocumentLayoutMode, PresentationSettings};
@@ -22,16 +22,26 @@ use gpui_kit::{
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum SettingsCategory {
+    General,
     #[default]
     Appearance,
     Editor,
 }
 
 impl SettingsCategory {
-    pub(super) const ALL: [Self; 2] = [Self::Appearance, Self::Editor];
+    pub(super) const ALL: [Self; 3] = [Self::General, Self::Appearance, Self::Editor];
+
+    pub(super) const fn index(self) -> usize {
+        match self {
+            Self::General => 0,
+            Self::Appearance => 1,
+            Self::Editor => 2,
+        }
+    }
 
     pub(super) const fn label(self) -> &'static str {
         match self {
+            Self::General => "General",
             Self::Appearance => "Appearance",
             Self::Editor => "Editor",
         }
@@ -39,6 +49,7 @@ impl SettingsCategory {
 
     pub(super) const fn sections(self) -> &'static [SettingsSection] {
         match self {
+            Self::General => &[SettingsSection::Startup],
             Self::Appearance => &[SettingsSection::Theme, SettingsSection::Interface],
             Self::Editor => &[
                 SettingsSection::PageLayout,
@@ -53,6 +64,7 @@ impl SettingsCategory {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SettingsSection {
+    Startup,
     Theme,
     Interface,
     PageLayout,
@@ -65,6 +77,7 @@ pub(super) enum SettingsSection {
 impl SettingsSection {
     pub(super) const fn label(self) -> &'static str {
         match self {
+            Self::Startup => "Startup",
             Self::Theme => "Theme",
             Self::Interface => "Interface",
             Self::PageLayout => "Page & Layout",
@@ -78,6 +91,7 @@ impl SettingsSection {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SettingId {
+    LaunchBehavior,
     ThemeMode,
     LightTheme,
     DarkTheme,
@@ -111,6 +125,13 @@ pub(super) struct SettingItem {
 }
 
 pub(super) const SETTING_ITEMS: &[SettingItem] = &[
+    SettingItem {
+        id: SettingId::LaunchBehavior,
+        category: SettingsCategory::General,
+        section: SettingsSection::Startup,
+        title: "On launch",
+        keywords: "startup launch restore session last tabs open new blank document",
+    },
     SettingItem {
         id: SettingId::ThemeMode,
         category: SettingsCategory::Appearance,
@@ -290,6 +311,7 @@ pub(super) const SETTING_ITEMS: &[SettingItem] = &[
 ];
 
 pub(super) struct SettingsSnapshot {
+    pub(super) launch_behavior: LaunchBehavior,
     pub(super) theme: ThemeSettingsSnapshot,
     pub(super) footer_visible: bool,
     pub(super) status_metric: StatusMetric,
@@ -302,6 +324,7 @@ pub(super) struct SettingsSnapshot {
 impl SettingsSnapshot {
     pub(super) fn read(app: &RichmarkApp, context: &App) -> Self {
         Self {
+            launch_behavior: app.query(ActiveLaunchBehavior, context),
             theme: app.query(ThemeSettings, context),
             footer_visible: app.query(FooterVisible, context),
             status_metric: app.query(ActiveStatusMetric, context),
@@ -317,6 +340,7 @@ impl SettingsSnapshot {
         let dp = &defaults.presentation;
         let p = &self.presentation;
         match id {
+            SettingId::LaunchBehavior => self.launch_behavior != defaults.launch_behavior,
             SettingId::ThemeMode => self.theme.selection != defaults.theme_selection,
             SettingId::LightTheme => self.theme.light != self.theme.default_light,
             SettingId::DarkTheme => self.theme.dark != self.theme.default_dark,
@@ -360,6 +384,9 @@ impl SettingsSnapshot {
         let defaults = AppSettings::default();
         let dp = defaults.presentation;
         match id {
+            SettingId::LaunchBehavior => {
+                Some(AppCommand::SetLaunchBehavior(defaults.launch_behavior))
+            }
             SettingId::ThemeMode => Some(AppCommand::SetThemeSelection(defaults.theme_selection)),
             SettingId::LightTheme => Some(AppCommand::AssignTheme {
                 mode: ThemeMode::Light,
@@ -581,5 +608,12 @@ mod tests {
             .map(|item| item.id)
             .collect();
         assert_eq!(paged_matched, vec![SettingId::LayoutMode]);
+
+        let launch_matched: Vec<SettingId> = SETTING_ITEMS
+            .iter()
+            .filter(|item| matches_item(item, "launch"))
+            .map(|item| item.id)
+            .collect();
+        assert_eq!(launch_matched, vec![SettingId::LaunchBehavior]);
     }
 }

@@ -1,5 +1,6 @@
 //! Session restore, debounced persistence scheduling, and recovery sync for [`RichmarkApp`].
 
+use super::super::commands::LaunchBehavior;
 #[cfg(not(target_family = "wasm"))]
 use super::super::files::io::is_path_read_only;
 use super::super::theme_settings;
@@ -7,7 +8,9 @@ use super::super::theme_settings;
 use super::WebWorkspaceTab;
 use super::{AppSettings, AppState, SCHEMA_VERSION, SidebarState, save_settings, save_state};
 #[cfg(not(target_family = "wasm"))]
-use super::{DirectoryState, PersistedTab, RecoverySnapshot, WindowState, record_recent_path};
+use super::{
+    DirectoryState, PersistedTab, RecoverySnapshot, SessionLock, WindowState, record_recent_path,
+};
 use crate::RichmarkApp;
 #[cfg(not(target_family = "wasm"))]
 use crate::directory_tree::OpenDirectory;
@@ -24,16 +27,33 @@ use std::time::Duration;
 const STATE_SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
 
 impl RichmarkApp {
+    /// Returns true when this instance owns session-state writes (`state.json` and `recovery/`).
+    pub(in crate::app) fn owns_session(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.persistence_enabled && self.session_lock.is_some()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.persistence_enabled
+        }
+    }
+
     /// Applies persisted settings and restores session state, wiring window/quit flush hooks.
     pub(in crate::app) fn initialize_persistence(
         &mut self,
         settings: AppSettings,
         state: AppState,
         #[cfg(not(target_family = "wasm"))] restore_directory: bool,
+        #[cfg(not(target_family = "wasm"))] session_lock: Option<SessionLock>,
         window: &mut Window,
         context: &mut Context<Self>,
     ) {
         self.persistence_enabled = true;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.session_lock = session_lock;
+        }
         self.apply_persisted_settings(settings, context);
         self.restore_persisted_state(
             state,
@@ -45,17 +65,6 @@ impl RichmarkApp {
 
         #[cfg(not(target_family = "wasm"))]
         {
-            self.last_window_state = Some(WindowState::from_window_bounds(window.window_bounds()));
-            let bounds_subscription =
-                context.observe_window_bounds(window, |this, window, context| {
-                    let current = WindowState::from_window_bounds(window.window_bounds());
-                    if this.last_window_state != Some(current) {
-                        this.last_window_state = Some(current);
-                        this.schedule_state_save(context);
-                    }
-                });
-            self._window_bounds_subscription = Some(bounds_subscription);
-
             let weak_for_close = context.entity().downgrade();
             window.on_window_should_close(context, move |window, application| {
                 let Some(app_entity) = weak_for_close.upgrade() else {
@@ -66,11 +75,25 @@ impl RichmarkApp {
                 })
             });
 
-            let quit_subscription = context.on_app_quit(|app, context| {
-                app.persist_state_now(context);
-                async {}
-            });
-            self._app_quit_subscription = Some(quit_subscription);
+            if self.owns_session() {
+                self.last_window_state =
+                    Some(WindowState::from_window_bounds(window.window_bounds()));
+                let bounds_subscription =
+                    context.observe_window_bounds(window, |this, window, context| {
+                        let current = WindowState::from_window_bounds(window.window_bounds());
+                        if this.last_window_state != Some(current) {
+                            this.last_window_state = Some(current);
+                            this.schedule_state_save(context);
+                        }
+                    });
+                self._window_bounds_subscription = Some(bounds_subscription);
+
+                let quit_subscription = context.on_app_quit(|app, context| {
+                    app.persist_state_now(context);
+                    async {}
+                });
+                self._app_quit_subscription = Some(quit_subscription);
+            }
         }
     }
 
@@ -80,6 +103,7 @@ impl RichmarkApp {
         self.hard_break_markers_visible = settings.hard_break_markers_visible;
         self.collapsible_headings = settings.collapsible_headings;
         self.status_metric = settings.status_metric;
+        self.launch_behavior = settings.launch_behavior;
         self.presentation = settings.presentation.normalized();
         theme_settings::set_ui_font_overrides(
             self.presentation.ui_font_family.clone(),
@@ -101,38 +125,48 @@ impl RichmarkApp {
         window: &mut Window,
         context: &mut Context<Self>,
     ) {
-        self.sidebar_open = state.sidebar.open;
-        self.sidebar_panel = state.sidebar.panel;
+        let should_restore_session =
+            self.owns_session() && self.launch_behavior == LaunchBehavior::RestoreSession;
 
         #[cfg(not(target_family = "wasm"))]
         {
             self.recent_files = state.recent_files;
             self.recent_directories = state.recent_directories;
+        }
 
-            if restore_directory && let Some(directory_state) = state.directory {
-                self.restore_directory_state(directory_state, context);
+        if should_restore_session {
+            self.sidebar_open = state.sidebar.open;
+            self.sidebar_panel = state.sidebar.panel;
+
+            #[cfg(not(target_family = "wasm"))]
+            {
+                if restore_directory && let Some(directory_state) = state.directory {
+                    self.restore_directory_state(directory_state, context);
+                }
+                self.restore_native_tabs(state.tabs, state.active_tab_index, window, context);
             }
 
-            self.restore_native_tabs(state.tabs, state.active_tab_index, window, context);
+            #[cfg(target_family = "wasm")]
+            {
+                self.restore_web_workspace_tabs(
+                    state.workspace_tabs,
+                    state.active_tab_index,
+                    window,
+                    context,
+                );
+            }
         }
 
-        #[cfg(target_family = "wasm")]
-        {
-            self.restore_web_workspace_tabs(
-                state.workspace_tabs,
-                state.active_tab_index,
-                window,
-                context,
-            );
-        }
-
+        let observe_changes = self.owns_session();
         for tab in &mut self.tabs {
             tab.set_link_activated_handler(context, |app, href, context| {
                 app.handle_editor_link_activated(href, context);
             });
-            tab.set_change_observer(context, |app, context| {
-                app.schedule_state_save(context);
-            });
+            if observe_changes {
+                tab.set_change_observer(context, |app, context| {
+                    app.schedule_state_save(context);
+                });
+            }
         }
         context.notify();
     }
@@ -380,7 +414,7 @@ impl RichmarkApp {
         tab.set_link_activated_handler(context, |app, href, context| {
             app.handle_editor_link_activated(href, context);
         });
-        if !self.persistence_enabled {
+        if !self.owns_session() {
             return;
         }
         tab.set_change_observer(context, |app, context| {
@@ -423,6 +457,7 @@ impl RichmarkApp {
             hard_break_markers_visible: self.hard_break_markers_visible,
             collapsible_headings: self.collapsible_headings,
             status_metric: self.status_metric,
+            launch_behavior: self.launch_behavior,
             presentation: self.presentation.clone(),
         };
         save_settings(&settings);
@@ -430,7 +465,7 @@ impl RichmarkApp {
 
     /// Schedules a debounced session state (and recovery / web workspace) write.
     pub(in crate::app) fn schedule_state_save(&mut self, context: &mut Context<Self>) {
-        if !self.persistence_enabled {
+        if !self.owns_session() {
             return;
         }
         self.state_save_generation = self.state_save_generation.wrapping_add(1);
@@ -454,7 +489,7 @@ impl RichmarkApp {
 
     /// Writes session state (and native recovery snapshots or web workspace tabs) immediately.
     pub(crate) fn persist_state_now(&mut self, context: &App) {
-        if !self.persistence_enabled {
+        if !self.owns_session() {
             return;
         }
 

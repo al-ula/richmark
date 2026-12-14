@@ -15,6 +15,7 @@ const APP_DIR_NAME: &str = "richmark";
 const SETTINGS_FILE: &str = "settings.json";
 const KEYMAP_FILE: &str = "keymap.json";
 const STATE_FILE: &str = "state.json";
+const SESSION_LOCK_FILE: &str = "session.lock";
 const THEMES_DIR: &str = "themes";
 const RECOVERY_DIR: &str = "recovery";
 
@@ -60,12 +61,70 @@ impl PersistenceDirs {
         self.state.join(STATE_FILE)
     }
 
+    fn session_lock_path(&self) -> PathBuf {
+        self.state.join(SESSION_LOCK_FILE)
+    }
+
     fn recovery_dir(&self) -> PathBuf {
         self.state.join(RECOVERY_DIR)
     }
 
     fn recovery_path(&self, id: &str) -> PathBuf {
         self.recovery_dir().join(format!("{id}.json"))
+    }
+}
+
+/// Exclusive OS file lock held by the primary desktop process that owns `state.json` and `recovery/`.
+pub struct SessionLock {
+    _file: fs::File,
+}
+
+impl std::fmt::Debug for SessionLock {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("SessionLock(..)")
+    }
+}
+
+pub(super) fn try_acquire_session_lock() -> Option<SessionLock> {
+    let dirs = PersistenceDirs::resolve()?;
+    try_acquire_session_lock_in(&dirs)
+}
+
+fn try_acquire_session_lock_in(dirs: &PersistenceDirs) -> Option<SessionLock> {
+    if let Err(error) = fs::create_dir_all(&dirs.state) {
+        eprintln!(
+            "richmark: failed to create state directory {}: {error}",
+            dirs.state.display()
+        );
+        return None;
+    }
+    let path = dirs.session_lock_path();
+    let file = match fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(error) => {
+            eprintln!(
+                "richmark: failed to open session lock {}: {error}",
+                path.display()
+            );
+            return None;
+        }
+    };
+    match file.try_lock() {
+        Ok(()) => Some(SessionLock { _file: file }),
+        Err(fs::TryLockError::WouldBlock) => None,
+        Err(fs::TryLockError::Error(error)) => {
+            eprintln!(
+                "richmark: failed to lock session file {}: {error}",
+                path.display()
+            );
+            None
+        }
     }
 }
 
@@ -442,7 +501,7 @@ fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::commands::{SidebarPanel, ThemeSelection};
+    use crate::app::commands::{LaunchBehavior, SidebarPanel, ThemeSelection};
     use crate::app::persistence::{DirectoryState, PersistedTab, SidebarState};
     use crate::document_tab::StatusMetric;
     use tempfile::TempDir;
@@ -469,6 +528,7 @@ mod tests {
             hard_break_markers_visible: false,
             collapsible_headings: false,
             status_metric: StatusMetric::Characters,
+            launch_behavior: LaunchBehavior::NewDocument,
             presentation: Default::default(),
         };
         save_settings_to(&dirs, &settings);
@@ -568,5 +628,11 @@ mod tests {
 
         remove_recovery_snapshot_from(&dirs, "tab-b");
         assert!(load_recovery_snapshot_from(&dirs, "tab-b").is_none());
+
+        let first_lock = try_acquire_session_lock_in(&dirs);
+        assert!(first_lock.is_some());
+        assert!(try_acquire_session_lock_in(&dirs).is_none());
+        drop(first_lock);
+        assert!(try_acquire_session_lock_in(&dirs).is_some());
     }
 }

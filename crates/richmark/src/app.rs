@@ -18,7 +18,7 @@ pub(crate) mod syntax_theme;
 pub(crate) mod theme_settings;
 mod window;
 
-use self::commands::{AppCommand, AppQuery, SidebarPanel, SourceRevealed};
+use self::commands::{AppCommand, AppQuery, LaunchBehavior, SidebarPanel, SourceRevealed};
 #[cfg(not(target_family = "wasm"))]
 use self::directory::spawn_directory_watch_task;
 #[cfg(not(target_family = "wasm"))]
@@ -68,8 +68,11 @@ pub struct RichmarkApp {
     hard_break_markers_visible: bool,
     collapsible_headings: bool,
     status_metric: StatusMetric,
+    launch_behavior: LaunchBehavior,
     presentation: presentation::PresentationSettings,
     pub(super) persistence_enabled: bool,
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) session_lock: Option<persistence::SessionLock>,
     pub(super) state_save_generation: u64,
     pending_close: Option<close::PendingCloseSequence>,
     allow_window_close: bool,
@@ -120,11 +123,15 @@ impl RichmarkApp {
         context: &mut Context<Self>,
     ) -> Self {
         let mut app = Self::from_source(String::new(), window, context);
+        #[cfg(not(target_family = "wasm"))]
+        let session_lock = persistence::try_acquire_session_lock();
         app.initialize_persistence(
             settings,
             state,
             #[cfg(not(target_family = "wasm"))]
             true,
+            #[cfg(not(target_family = "wasm"))]
+            session_lock,
             window,
             context,
         );
@@ -231,8 +238,11 @@ impl RichmarkApp {
             hard_break_markers_visible: false,
             collapsible_headings: true,
             status_metric: StatusMetric::default(),
+            launch_behavior: LaunchBehavior::default(),
             presentation: presentation::PresentationSettings::default(),
             persistence_enabled: false,
+            #[cfg(not(target_family = "wasm"))]
+            session_lock: None,
             state_save_generation: 0,
             pending_close: None,
             allow_window_close: false,
@@ -288,6 +298,7 @@ impl RichmarkApp {
                 | AppCommand::SetSoftBreaksVisible(_)
                 | AppCommand::SetHardBreakMarkersVisible(_)
                 | AppCommand::SetCollapsibleHeadings(_)
+                | AppCommand::SetLaunchBehavior(_)
                 | AppCommand::SetStatusMetric(_)
                 | AppCommand::CycleStatusMetric
                 | AppCommand::SetLayoutMode(_)
@@ -436,6 +447,10 @@ impl RichmarkApp {
                 }
                 if self.status_metric != defaults.status_metric {
                     self.status_metric = defaults.status_metric;
+                    changed = true;
+                }
+                if self.launch_behavior != defaults.launch_behavior {
+                    self.launch_behavior = defaults.launch_behavior;
                     changed = true;
                 }
                 if self.presentation != defaults.presentation {
@@ -723,6 +738,14 @@ impl RichmarkApp {
                 context.notify();
                 CommandOutcome::Executed
             }
+            AppCommand::SetLaunchBehavior(behavior) => {
+                if self.launch_behavior == behavior {
+                    return CommandOutcome::NoOp;
+                }
+                self.launch_behavior = behavior;
+                context.notify();
+                CommandOutcome::Executed
+            }
             AppCommand::SetStatusMetric(metric) => {
                 if self.status_metric == metric {
                     return CommandOutcome::NoOp;
@@ -983,6 +1006,10 @@ impl RichmarkApp {
 
     pub(crate) fn status_metric(&self) -> StatusMetric {
         self.status_metric
+    }
+
+    pub(crate) fn launch_behavior(&self) -> LaunchBehavior {
+        self.launch_behavior
     }
 
     pub(crate) fn presentation(&self) -> &presentation::PresentationSettings {

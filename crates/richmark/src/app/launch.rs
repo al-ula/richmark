@@ -2,7 +2,7 @@
 
 use super::commands::{AppCommand, SidebarPanel, ThemeSelection};
 use super::files::io::is_path_read_only;
-use super::persistence::{self, AppSettings, AppState};
+use super::persistence::{self, AppSettings, AppState, SessionLock};
 use super::theme_settings;
 use crate::RichmarkApp;
 use crate::cli::{
@@ -41,8 +41,16 @@ impl RichmarkApp {
     ) -> Self {
         let settings = persistence::load_settings();
         let state = persistence::load_state();
+        let session_lock = persistence::try_acquire_session_lock();
         theme_settings::load_persisted_themes_and_settings(&settings, context);
-        Self::from_launch_config_with_persistence(config, settings, state, window, context)
+        Self::from_launch_config_with_persistence(
+            config,
+            settings,
+            state,
+            session_lock,
+            window,
+            context,
+        )
     }
 
     /// Creates a new [`RichmarkApp`] using preloaded `settings` and `state`, then applies `config`.
@@ -50,12 +58,20 @@ impl RichmarkApp {
         config: LaunchConfig,
         settings: AppSettings,
         state: AppState,
+        session_lock: Option<SessionLock>,
         window: &mut Window,
         context: &mut Context<Self>,
     ) -> Self {
         let restore_directory = config.directory.is_none();
         let mut app = Self::from_source(String::new(), window, context);
-        app.initialize_persistence(settings, state, restore_directory, window, context);
+        app.initialize_persistence(
+            settings,
+            state,
+            restore_directory,
+            session_lock,
+            window,
+            context,
+        );
         app.apply_launch_config(config, window, context);
         app
     }

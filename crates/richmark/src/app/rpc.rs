@@ -1,11 +1,11 @@
 //! Shared JSON RPC protocol for live Richmark sessions across native IPC and WebAssembly.
 
 use super::commands::{
-    ActiveDocumentStats, ActiveExternalChangePending, ActiveOutlineHeadings, ActiveSidebarPanel,
-    ActiveStatusMetric, ActiveTabIndex, ActiveTabIsBinary, ActiveTabIsReadOnly, ActiveWindowTitle,
-    AppCommand, CollapsibleHeadings, EditorQuery, FooterVisible, HardBreakMarkersVisible,
-    KeymapSettings, SidebarOpen, SidebarPanel, SoftBreaksVisible, SourceRevealed, TabCount,
-    ThemeSettings,
+    ActiveDocumentStats, ActiveExternalChangePending, ActiveLaunchBehavior, ActiveOutlineHeadings,
+    ActiveSidebarPanel, ActiveStatusMetric, ActiveTabIndex, ActiveTabIsBinary, ActiveTabIsReadOnly,
+    ActiveWindowTitle, AppCommand, CollapsibleHeadings, EditorQuery, FooterVisible,
+    HardBreakMarkersVisible, KeymapSettings, SidebarOpen, SidebarPanel, SoftBreaksVisible,
+    SourceRevealed, TabCount, ThemeSettings,
 };
 #[cfg(not(target_family = "wasm"))]
 use super::commands::{OpenDirectoryPath, RecentDirectories, RecentFiles};
@@ -31,6 +31,7 @@ pub enum RemoteQuery {
     SoftBreaksVisible,
     HardBreakMarkersVisible,
     CollapsibleHeadings,
+    ActiveLaunchBehavior,
     TabCount,
     ActiveTabIndex,
     ActiveTabIsBinary,
@@ -127,6 +128,9 @@ pub fn execute_remote_query(
         }
         RemoteQuery::CollapsibleHeadings => {
             serde_json::to_value(app.query(CollapsibleHeadings, context))
+        }
+        RemoteQuery::ActiveLaunchBehavior => {
+            serde_json::to_value(app.query(ActiveLaunchBehavior, context))
         }
         RemoteQuery::TabCount => serde_json::to_value(app.query(TabCount, context)),
         RemoteQuery::ActiveTabIndex => serde_json::to_value(app.query(ActiveTabIndex, context)),

@@ -50,6 +50,17 @@ pub enum SidebarPanel {
     Files,
 }
 
+/// Startup behavior when launching a primary Richmark session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchBehavior {
+    /// Reopen tabs, open directory, and recovery snapshots from the previous session.
+    #[default]
+    RestoreSession,
+    /// Start with a blank document without restoring the previous session.
+    NewDocument,
+}
+
 /// A change requested by an app control or host integration.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub enum AppCommand {
@@ -63,6 +74,8 @@ pub enum AppCommand {
     SetHardBreakMarkersVisible(bool),
     /// Enable or disable collapsible heading chevrons in Rich mode.
     SetCollapsibleHeadings(bool),
+    /// Configure whether a primary launch restores the previous session or opens a blank document.
+    SetLaunchBehavior(LaunchBehavior),
     /// Open a fresh empty document tab and make it active.
     NewTab,
     /// Open a document with `title`, optional filesystem `path`, and exact UTF-8 `source` in a new tab.
@@ -297,6 +310,17 @@ impl AppQuery for CollapsibleHeadings {
 
     fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
         app.collapsible_headings()
+    }
+}
+
+/// Configured startup behavior for primary sessions.
+pub struct ActiveLaunchBehavior;
+
+impl AppQuery for ActiveLaunchBehavior {
+    type Output = LaunchBehavior;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.launch_behavior()
     }
 }
 

@@ -53,6 +53,7 @@ fn main() {
             richmark::register_bundled_themes(context);
             let initial_settings = richmark::app::persistence::load_settings();
             let initial_keymap = richmark::app::persistence::load_keymap();
+            let session_lock = richmark::app::persistence::try_acquire_session_lock();
             let initial_state = richmark::app::persistence::load_state();
             richmark::app::persistence::apply_persisted_themes_and_settings(
                 &initial_settings,
@@ -77,12 +78,14 @@ fn main() {
             };
 
             let config = launch_config.take().unwrap_or_default();
+            let mut session_lock = session_lock;
             match gpui_kit::open_window(options, context, |window, context| {
                 context.new(|view_context| {
                     RichmarkApp::from_launch_config_with_persistence(
                         config,
                         initial_settings,
                         initial_state,
+                        session_lock.take(),
                         window,
                         view_context,
                     )

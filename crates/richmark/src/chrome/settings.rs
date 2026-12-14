@@ -33,8 +33,7 @@ const DIALOG_VERTICAL_CHROME_ALLOWANCE: f32 = 140.0;
 struct SettingsDialogState {
     active_category: SettingsCategory,
     active_section: Option<SettingsSection>,
-    appearance_expanded: bool,
-    editor_expanded: bool,
+    expanded: [bool; 3],
     available_fonts: Vec<SharedString>,
     search_input: Entity<InputState>,
     _search_subscription: Subscription,
@@ -70,17 +69,11 @@ fn collect_available_fonts(window: &Window) -> Vec<SharedString> {
 
 impl SettingsDialogState {
     fn is_expanded(&self, category: SettingsCategory) -> bool {
-        match category {
-            SettingsCategory::Appearance => self.appearance_expanded,
-            SettingsCategory::Editor => self.editor_expanded,
-        }
+        self.expanded[category.index()]
     }
 
     fn set_expanded(&mut self, category: SettingsCategory, expanded: bool) {
-        match category {
-            SettingsCategory::Appearance => self.appearance_expanded = expanded,
-            SettingsCategory::Editor => self.editor_expanded = expanded,
-        }
+        self.expanded[category.index()] = expanded;
     }
 }
 
@@ -107,8 +100,7 @@ pub fn open_settings_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, c
         SettingsDialogState {
             active_category: SettingsCategory::Appearance,
             active_section: Some(SettingsSection::Theme),
-            appearance_expanded: true,
-            editor_expanded: false,
+            expanded: [false, true, false],
             available_fonts,
             search_input: search_input.clone(),
             _search_subscription: search_subscription,
@@ -124,8 +116,7 @@ pub fn open_settings_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, c
         let dialog_state = state.read(context);
         let active_category = dialog_state.active_category;
         let active_section = dialog_state.active_section;
-        let appearance_expanded = dialog_state.appearance_expanded;
-        let editor_expanded = dialog_state.editor_expanded;
+        let expanded = dialog_state.expanded;
         let available_fonts = dialog_state.available_fonts.clone();
         let search_input = dialog_state.search_input.clone();
         let query = search_input.read(context).value().to_string();
@@ -148,8 +139,7 @@ pub fn open_settings_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, c
             &search_input,
             active_category,
             active_section,
-            appearance_expanded,
-            editor_expanded,
+            expanded,
             &query,
             context,
         );
@@ -280,14 +270,12 @@ pub fn open_settings_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, c
     });
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_sidebar(
     state: &Entity<SettingsDialogState>,
     search_input: &Entity<InputState>,
     active_category: SettingsCategory,
     active_section: Option<SettingsSection>,
-    appearance_expanded: bool,
-    editor_expanded: bool,
+    expanded: [bool; 3],
     query: &str,
     context: &App,
 ) -> AnyElement {
@@ -321,10 +309,7 @@ fn render_sidebar(
         .gap(px(2.0));
 
     for category in SettingsCategory::ALL {
-        let is_expanded = match category {
-            SettingsCategory::Appearance => appearance_expanded,
-            SettingsCategory::Editor => editor_expanded,
-        };
+        let is_expanded = expanded[category.index()];
         let match_count = count_category_matches(category, query);
         let is_row_active = !searching && active_category == category && !is_expanded;
 
@@ -478,6 +463,7 @@ fn render_content_pane(
         &SettingsCategory::ALL
     } else {
         match active_category {
+            SettingsCategory::General => &[SettingsCategory::General],
             SettingsCategory::Appearance => &[SettingsCategory::Appearance],
             SettingsCategory::Editor => &[SettingsCategory::Editor],
         }

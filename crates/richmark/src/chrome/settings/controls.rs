@@ -6,7 +6,7 @@ use super::widgets::{
     render_theme_picker, theme_options_for_slot,
 };
 use crate::RichmarkApp;
-use crate::app::commands::{AppCommand, ThemeSelection};
+use crate::app::commands::{AppCommand, LaunchBehavior, ThemeSelection};
 use crate::app::presentation::{
     DEFAULT_UI_FONT_SIZE_PX, DocumentLayoutMode, MAX_HEADING_FONT_SIZE_PT, MAX_LINE_SPACING,
     MAX_PARAGRAPH_FONT_SIZE_PT, MAX_PARAGRAPH_SPACING_PT, MAX_UI_FONT_SIZE_PX,
@@ -28,6 +28,32 @@ pub(super) fn render_setting_control(
     app: &WeakEntity<RichmarkApp>,
 ) -> AnyElement {
     match id {
+        SettingId::LaunchBehavior => {
+            let selected_index = match snapshot.launch_behavior {
+                LaunchBehavior::RestoreSession => 0,
+                LaunchBehavior::NewDocument => 1,
+            };
+            let target_app = app.clone();
+            TabBar::new("settings-launch-behavior")
+                .segmented()
+                .small()
+                .selected_index(selected_index)
+                .on_click(move |index: &usize, window, application| {
+                    let behavior = match index {
+                        1 => LaunchBehavior::NewDocument,
+                        _ => LaunchBehavior::RestoreSession,
+                    };
+                    dispatch_setting(
+                        &target_app,
+                        AppCommand::SetLaunchBehavior(behavior),
+                        window,
+                        application,
+                    );
+                })
+                .child(Tab::new().label("Restore session"))
+                .child(Tab::new().label("New document"))
+                .into_any_element()
+        }
         SettingId::ThemeMode => {
             let selection_index = match snapshot.theme.selection {
                 ThemeSelection::Auto => 0,
@@ -496,6 +522,7 @@ pub(super) fn dispatch_setting_command(
             AppCommand::SetHardBreakMarkersVisible(*visible)
         }
         AppCommand::SetCollapsibleHeadings(enabled) => AppCommand::SetCollapsibleHeadings(*enabled),
+        AppCommand::SetLaunchBehavior(behavior) => AppCommand::SetLaunchBehavior(*behavior),
         AppCommand::SetLayoutMode(mode) => AppCommand::SetLayoutMode(*mode),
         AppCommand::SetPageSize(size) => AppCommand::SetPageSize(*size),
         AppCommand::SetMargins(edges) => AppCommand::SetMargins(*edges),

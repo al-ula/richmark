@@ -10,10 +10,12 @@ mod session;
 #[cfg(target_family = "wasm")]
 mod web;
 
-use super::commands::{SidebarPanel, ThemeSelection};
+use super::commands::{LaunchBehavior, SidebarPanel, ThemeSelection};
 use super::presentation::PresentationSettings;
 use crate::document_tab::StatusMetric;
 use gpui_kit::{Bounds, Point, Size, WindowBounds, px};
+#[cfg(not(target_family = "wasm"))]
+pub use native::SessionLock;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 #[cfg(not(target_family = "wasm"))]
@@ -51,6 +53,8 @@ pub struct AppSettings {
     pub collapsible_headings: bool,
     /// Active document metric shown in the footer status bar.
     pub status_metric: StatusMetric,
+    /// Startup behavior when launching a primary session.
+    pub launch_behavior: LaunchBehavior,
     /// Document layout, margins, typography, and font preferences.
     pub presentation: PresentationSettings,
 }
@@ -67,6 +71,7 @@ impl Default for AppSettings {
             hard_break_markers_visible: false,
             collapsible_headings: true,
             status_metric: StatusMetric::default(),
+            launch_behavior: LaunchBehavior::default(),
             presentation: PresentationSettings::default(),
         }
     }
@@ -417,6 +422,14 @@ pub fn prune_recovery_snapshots(active_ids: &HashSet<String>) {
     native::prune_recovery_snapshots(active_ids);
 }
 
+/// Attempts to claim exclusive ownership of the persisted native desktop session.
+///
+/// Returns `None` when another live Richmark process already holds the lock.
+#[cfg(not(target_family = "wasm"))]
+pub fn try_acquire_session_lock() -> Option<SessionLock> {
+    native::try_acquire_session_lock()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,6 +449,7 @@ mod tests {
             hard_break_markers_visible: true,
             collapsible_headings: false,
             status_metric: StatusMetric::WordsAndCharacters,
+            launch_behavior: LaunchBehavior::NewDocument,
             presentation: PresentationSettings::default(),
         };
         let encoded = serde_json::to_string(&custom).expect("serialize settings");
