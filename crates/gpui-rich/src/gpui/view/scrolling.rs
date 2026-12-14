@@ -1,5 +1,88 @@
 use super::*;
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RichScrollMetrics {
+    pub viewport_bounds: Bounds<Pixels>,
+    pub content_size: GpuiSize<Pixels>,
+    pub scroll_x: f32,
+    pub scroll_y: f32,
+    pub pending_scroll: Option<(f32, f32)>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct RichScrollbarHandle(Rc<Cell<RichScrollMetrics>>);
+
+impl RichScrollbarHandle {
+    pub(super) fn sync_from_view(
+        &self,
+        viewport_bounds: Bounds<Pixels>,
+        canvas_width: f32,
+        total_height: f32,
+        scroll_x: f32,
+        scroll_y: f32,
+    ) {
+        let viewport_width = f32::from(viewport_bounds.size.width).max(0.0);
+        let viewport_height = f32::from(viewport_bounds.size.height).max(0.0);
+        // Avoid showing a scrollbar for sub-pixel layout rounding when content fits.
+        let content_width = if canvas_width > viewport_width + 1.0 {
+            canvas_width
+        } else {
+            viewport_width
+        };
+        let content_height = if total_height > viewport_height + 1.0 {
+            total_height
+        } else {
+            viewport_height
+        };
+        let mut metrics = self.0.get();
+        metrics.viewport_bounds = viewport_bounds;
+        metrics.content_size = size(px(content_width), px(content_height));
+        if metrics.pending_scroll.is_none() {
+            metrics.scroll_x = scroll_x;
+            metrics.scroll_y = scroll_y;
+        }
+        self.0.set(metrics);
+    }
+
+    pub(super) fn take_pending_scroll(&self) -> Option<(f32, f32)> {
+        let mut metrics = self.0.get();
+        let pending = metrics.pending_scroll.take()?;
+        self.0.set(metrics);
+        Some(pending)
+    }
+}
+
+impl ScrollbarHandle for RichScrollbarHandle {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.0.get().viewport_bounds
+    }
+
+    fn offset(&self) -> GpuiPoint<Pixels> {
+        let metrics = self.0.get();
+        point(px(-metrics.scroll_x), px(-metrics.scroll_y))
+    }
+
+    fn set_offset(&self, offset: GpuiPoint<Pixels>) {
+        let mut metrics = self.0.get();
+        let max_x = (f32::from(metrics.content_size.width)
+            - f32::from(metrics.viewport_bounds.size.width))
+        .max(0.0);
+        let max_y = (f32::from(metrics.content_size.height)
+            - f32::from(metrics.viewport_bounds.size.height))
+        .max(0.0);
+        let next_x = (-f32::from(offset.x)).clamp(0.0, max_x);
+        let next_y = (-f32::from(offset.y)).clamp(0.0, max_y);
+        metrics.scroll_x = next_x;
+        metrics.scroll_y = next_y;
+        metrics.pending_scroll = Some((next_x, next_y));
+        self.0.set(metrics);
+    }
+
+    fn content_size(&self) -> GpuiSize<Pixels> {
+        self.0.get().content_size
+    }
+}
+
 impl RichDocumentView {
     pub(super) fn apply_zoom(
         &mut self,
@@ -51,6 +134,7 @@ impl RichDocumentView {
         &mut self,
         anchor: Option<crate::layout::flow::ScrollAnchor>,
     ) {
+        self.premeasurement.mark_dirty();
         let viewport_width: f32 = self.last_viewport_bounds.size.width.into();
         let viewport_height: f32 = self.last_viewport_bounds.size.height.into();
         if viewport_width <= 1.0 {

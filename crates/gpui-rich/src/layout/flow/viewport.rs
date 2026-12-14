@@ -141,6 +141,8 @@ impl<B: GlyphBackend> FlowLayout<B> {
                     self.cache.chrome_metrics(),
                     max_w,
                     zoom,
+                    &self.image_dimensions,
+                    self.leaf_height_estimator.as_deref(),
                 ));
             }
         }

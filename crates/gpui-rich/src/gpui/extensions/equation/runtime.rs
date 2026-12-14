@@ -297,6 +297,7 @@ pub(super) struct EquationRuntimeState {
     pub(super) block_editors: HashMap<BlockId, Entity<EquationBlockSourceEditor>>,
     pub(super) pending_inline_editor: Option<(BlockId, InlineObjectId)>,
     pub(super) active_inline_editor: Option<ActiveInlineEditor>,
+    pub(super) hovered_block: Option<BlockId>,
     pub(super) copied_block: Option<BlockId>,
     pub(super) copy_reset_task: Option<Task<()>>,
 }
@@ -326,6 +327,7 @@ impl EquationRuntimeState {
             block_editors: HashMap::new(),
             pending_inline_editor: None,
             active_inline_editor: None,
+            hovered_block: None,
             copied_block: None,
             copy_reset_task: None,
         }

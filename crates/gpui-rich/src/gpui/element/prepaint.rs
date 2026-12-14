@@ -5,8 +5,12 @@ use self::overlays::{
     resolve_placeholder, resolve_preedit_overlay, resolve_selected_image_overlay,
 };
 use super::decorations::{VisibleDecorations, collect_visible_decorations};
-use super::hosted_elements::{AnchoredOverlays, CanvasFrame, PrepaintedCustomNodes};
+use super::hosted_elements::{
+    AnchoredOverlays, CanvasFrame, HorizontalRuleHoverTrigger, HoverTriggers, ImageHoverTrigger,
+    PrepaintedCustomNodes,
+};
 use super::*;
+use crate::gpui::view::{PinnedHoverTarget, SelectedInlineImage};
 
 impl RichDocumentElement {
     pub(super) fn prepaint_canvas(
@@ -30,7 +34,8 @@ impl RichDocumentElement {
             decoration_overlays,
             image_assets,
             selected_image_overlay,
-            hovered_image_trigger,
+            image_hover_triggers,
+            horizontal_rule_triggers,
             column_divider_guide,
             reorder_guide,
             file_drop_caret,
@@ -60,8 +65,10 @@ impl RichDocumentElement {
             view.last_viewport_bounds = bounds;
             let scrollbar_scrolled = view.apply_pending_scrollbar_scroll();
             let focused = view.focus_handle.is_focused(window);
-            view.sync_focus_state(focused, cx);
+            let contains_focus = focused || view.focus_handle.contains_focused(window, cx);
+            view.sync_focus_state(focused, contains_focus, cx);
             view.refresh_source_reveal();
+            view.ensure_background_premeasurement(cx);
 
             let horizontal =
                 resolve_horizontal_metrics(viewport_width, &view.document.config, view.zoom);
@@ -83,7 +90,8 @@ impl RichDocumentElement {
                 .with_components(&view.document.components)
                 .with_optional_font_resolver(view.font_resolver.as_deref())
                 .with_ui_font_family(theme.ui.font_family.clone())
-                .with_image_assets(&view.asset_cache, view.asset_provider.is_some());
+                .with_image_assets(&view.asset_cache, view.asset_provider.is_some())
+                .with_image_dimensions(&view.premeasurement.image_dimensions);
             let mut visible = Vec::new();
             let reveal_pos = match pending_reveal {
                 Some(pos) if viewport_width <= 1.0 || viewport_height <= 1.0 => {
@@ -206,32 +214,96 @@ impl RichDocumentElement {
             }
 
             let selected_image_overlay = resolve_selected_image_overlay(view, &visible, &policy);
-            let hovered_image_trigger = if view.image_resize_drag.is_none() {
-                view.hovered_image.and_then(|hovered| {
-                    let rect = view.flow.inline_object_rect_in_visible(
-                        hovered.block_id,
-                        hovered.object_id,
+            let mut image_hover_triggers = Vec::new();
+            if view.image_resize_drag.is_none() {
+                let pinned_image = match view.pinned_hover_target {
+                    Some(PinnedHoverTarget::InlineObject {
+                        block_id,
+                        object_id,
+                    }) => Some(SelectedInlineImage {
+                        block_id,
+                        object_id,
+                    }),
+                    _ => None,
+                };
+                let mut candidates = Vec::new();
+                if let Some(pinned) = pinned_image {
+                    candidates.push((pinned, true));
+                }
+                if let Some(hovered) = view.hovered_image
+                    && pinned_image != Some(hovered)
+                {
+                    candidates.push((hovered, false));
+                }
+                let can_edit =
+                    policy.editing.enabled && view.hover_popup.image_edit_handler.is_some();
+                let can_delete = policy.editing.enabled;
+                for (target, is_pinned) in candidates {
+                    let Some(rect) = view.flow.inline_object_rect_in_visible(
+                        target.block_id,
+                        target.object_id,
                         &visible,
-                    )?;
-                    let can_zoom = view
+                    ) else {
+                        continue;
+                    };
+                    if !is_pinned && (rect.width < 56.0 || rect.height < 36.0) {
+                        continue;
+                    }
+                    let Some(can_zoom) = view
                         .document
-                        .find_block(hovered.block_id)
+                        .find_block(target.block_id)
                         .and_then(|block| block.kind.inline_content())
-                        .and_then(|inline| inline.object_by_id(hovered.object_id))
-                        .is_some_and(|entry| match &entry.object {
-                            InlineObject::Image { asset_id, .. } => matches!(
+                        .and_then(|inline| inline.object_by_id(target.object_id))
+                        .and_then(|entry| match &entry.object {
+                            InlineObject::Image { asset_id, .. } => Some(matches!(
                                 view.asset_cache.get(asset_id),
                                 Some(LoadedAsset::Ready(_))
-                            ),
-                            _ => false,
+                            )),
+                            _ => None,
+                        })
+                    else {
+                        continue;
+                    };
+                    if can_edit || can_zoom || can_delete {
+                        image_hover_triggers.push(ImageHoverTrigger {
+                            target,
+                            rect,
+                            can_edit,
+                            can_zoom,
+                            can_delete,
                         });
-                    let can_delete = policy.editing.enabled;
-                    (rect.width >= 56.0 && rect.height >= 36.0 && (can_zoom || can_delete))
-                        .then_some((hovered, rect, can_zoom, can_delete))
-                })
-            } else {
-                None
-            };
+                    }
+                }
+            }
+            let mut horizontal_rule_triggers = Vec::new();
+            if policy.editing.enabled {
+                let pinned_hr = match view.pinned_hover_target {
+                    Some(PinnedHoverTarget::Block(block_id))
+                        if view
+                            .document
+                            .find_block(block_id)
+                            .is_some_and(|block| block.kind.is_horizontal_rule()) =>
+                    {
+                        Some(block_id)
+                    }
+                    _ => None,
+                };
+                let mut hr_ids = Vec::new();
+                if let Some(block_id) = pinned_hr {
+                    hr_ids.push(block_id);
+                }
+                if let Some(block_id) = view.hovered_horizontal_rule
+                    && pinned_hr != Some(block_id)
+                {
+                    hr_ids.push(block_id);
+                }
+                for block_id in hr_ids {
+                    if let Some(rect) = view.flow.block_rect_in_visible(block_id, &visible) {
+                        horizontal_rule_triggers
+                            .push(HorizontalRuleHoverTrigger { block_id, rect });
+                    }
+                }
+            }
             let column_divider_guide = resolve_column_divider_guide(view);
 
             let pending_chip_popover = view.active_chip_popover.as_ref().and_then(|popover| {
@@ -321,7 +393,8 @@ impl RichDocumentElement {
                 decoration_overlays,
                 image_assets,
                 selected_image_overlay,
-                hovered_image_trigger,
+                image_hover_triggers,
+                horizontal_rule_triggers,
                 column_divider_guide,
                 reorder_guide,
                 file_drop_caret,
@@ -351,6 +424,10 @@ impl RichDocumentElement {
                     hovered_code_delete: view.hovered_code_delete,
                     hovered_code_language: view.hovered_code_language,
                     active_code_language: view.active_code_language_picker_block,
+                    pinned_block: match view.pinned_hover_target {
+                        Some(PinnedHoverTarget::Block(block_id)) => Some(block_id),
+                        _ => None,
+                    },
                     copied_code_block: view.copied_code_block,
                 },
                 policy.editing.enabled,
@@ -378,7 +455,10 @@ impl RichDocumentElement {
         } = self.prepaint_custom_nodes(
             pending_custom_blocks,
             pending_custom_inlines,
-            hovered_image_trigger,
+            HoverTriggers {
+                images: image_hover_triggers,
+                horizontal_rules: horizontal_rule_triggers,
+            },
             &frame,
             window,
             cx,

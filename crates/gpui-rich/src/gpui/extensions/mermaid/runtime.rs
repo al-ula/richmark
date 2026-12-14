@@ -1,4 +1,16 @@
 use super::*;
+use std::collections::VecDeque;
+
+const MAX_DIMENSION_CACHE_ENTRIES: usize = 512;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum PremeasuredDiagram {
+    Ready {
+        intrinsic_width: f32,
+        intrinsic_height: f32,
+    },
+    Error,
+}
 
 struct CompileCacheEntry {
     last_used: u64,
@@ -59,6 +71,10 @@ pub(super) struct MermaidRuntimeState {
     pub(super) clock: u64,
     compile_cache: HashMap<CompileKey, CompileCacheEntry>,
     raster_cache: HashMap<RasterKey, RasterCacheEntry>,
+    pub(super) dimension_cache: HashMap<u64, PremeasuredDiagram>,
+    pub(super) premeasure_queue: VecDeque<(u64, String)>,
+    pub(super) premeasure_blocks: HashMap<u64, Vec<BlockId>>,
+    pub(super) premeasure_task: Option<Task<()>>,
     pub(super) in_flight: HashMap<BlockId, (RasterKey, Task<()>)>,
     pub(super) last_valid_diagram: HashMap<BlockId, LastValidDiagram>,
     pub(super) block_modes: HashMap<BlockId, MermaidViewMode>,
@@ -88,6 +104,10 @@ impl MermaidRuntimeState {
             clock: 1,
             compile_cache: HashMap::new(),
             raster_cache: HashMap::new(),
+            dimension_cache: HashMap::new(),
+            premeasure_queue: VecDeque::new(),
+            premeasure_blocks: HashMap::new(),
+            premeasure_task: None,
             in_flight: HashMap::new(),
             last_valid_diagram: HashMap::new(),
             block_modes: HashMap::new(),
@@ -150,6 +170,22 @@ impl MermaidRuntimeState {
     pub(super) fn set_split_ratio(&mut self, block_id: BlockId, ratio: f32) {
         let clamped = ratio.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
         self.block_split_ratios.insert(block_id, clamped);
+    }
+
+    pub(super) fn insert_dimension(&mut self, source_hash: u64, diagram: PremeasuredDiagram) {
+        if self.dimension_cache.len() >= MAX_DIMENSION_CACHE_ENTRIES
+            && !self.dimension_cache.contains_key(&source_hash)
+            && let Some(&evict_key) = self.dimension_cache.keys().next()
+        {
+            self.dimension_cache.remove(&evict_key);
+        }
+        self.dimension_cache.insert(source_hash, diagram);
+    }
+
+    pub(super) fn has_compiled_source(&self, source_hash: u64) -> bool {
+        self.compile_cache
+            .keys()
+            .any(|key| key.source_hash == source_hash)
     }
 
     pub(super) fn lookup_compiled(&mut self, key: CompileKey) -> Option<&CompiledDiagram> {
@@ -355,21 +391,203 @@ pub(super) fn measure_diagram_body_height(
                 pt_to_px(ERROR_BODY_HEIGHT_PT, zoom)
             }
         }
-        None => {
-            if let Some(last_valid) = runtime.last_valid_diagram.get(&block_id) {
+        None => match runtime.dimension_cache.get(&source_hash) {
+            Some(PremeasuredDiagram::Ready {
+                intrinsic_width,
+                intrinsic_height,
+            }) => {
                 let (_, fitted_h) = fit_diagram_size(
-                    last_valid.intrinsic_width,
-                    last_valid.intrinsic_height,
+                    *intrinsic_width,
+                    *intrinsic_height,
                     max_body_w,
                     max_body_h,
                     zoom,
                 );
                 fitted_h
-            } else {
-                pt_to_px(PLACEHOLDER_BODY_HEIGHT_PT, zoom)
             }
-        }
+            Some(PremeasuredDiagram::Error) => {
+                if preserve_last_valid_on_error
+                    && let Some(last_valid) = runtime.last_valid_diagram.get(&block_id)
+                {
+                    let (_, fitted_h) = fit_diagram_size(
+                        last_valid.intrinsic_width,
+                        last_valid.intrinsic_height,
+                        max_body_w,
+                        max_body_h,
+                        zoom,
+                    );
+                    fitted_h + pt_to_px(22.0, zoom)
+                } else {
+                    pt_to_px(ERROR_BODY_HEIGHT_PT, zoom)
+                }
+            }
+            None => {
+                if let Some(last_valid) = runtime.last_valid_diagram.get(&block_id) {
+                    let (_, fitted_h) = fit_diagram_size(
+                        last_valid.intrinsic_width,
+                        last_valid.intrinsic_height,
+                        max_body_w,
+                        max_body_h,
+                        zoom,
+                    );
+                    fitted_h
+                } else {
+                    pt_to_px(PLACEHOLDER_BODY_HEIGHT_PT, zoom)
+                }
+            }
+        },
     };
 
     pad_top + body_h + pad_bottom + caption_h
+}
+
+pub(super) fn measure_block_size(
+    runtime: &MermaidRuntimeState,
+    block_id: BlockId,
+    data: &MermaidData,
+    max_width: f32,
+    zoom: f32,
+) -> (f32, f32) {
+    let width = max_width.max(120.0);
+    let header_h = pt_to_px(CARD_HEADER_HEIGHT_PT, zoom);
+    let body_height = match runtime.view_mode(block_id) {
+        MermaidViewMode::Source => measure_source_body_height(&data.source, width, zoom),
+        MermaidViewMode::Diagram => {
+            measure_diagram_body_height(runtime, block_id, data, width, zoom, false)
+        }
+        MermaidViewMode::Split => {
+            let side_by_side = width >= pt_to_px(SPLIT_MIN_SIDE_BY_SIDE_WIDTH_PT, zoom);
+            if side_by_side {
+                let divider_w = pt_to_px(SPLIT_DIVIDER_HIT_PT, zoom);
+                let ratio = runtime.split_ratio(block_id);
+                let left_w = ((width - divider_w) * ratio).max(100.0);
+                let right_w = (width - divider_w - left_w).max(100.0);
+                let source_h = measure_source_body_height(&data.source, left_w, zoom);
+                let diagram_h =
+                    measure_diagram_body_height(runtime, block_id, data, right_w, zoom, true);
+                source_h
+                    .max(diagram_h)
+                    .max(pt_to_px(SPLIT_MIN_BODY_HEIGHT_PT, zoom))
+            } else {
+                let source_h = measure_source_body_height(&data.source, width, zoom);
+                let diagram_h =
+                    measure_diagram_body_height(runtime, block_id, data, width, zoom, true);
+                source_h + diagram_h + 1.0
+            }
+        }
+    };
+    let height = (header_h + body_height).max(pt_to_px(CARD_HEADER_HEIGHT_PT + 32.0, zoom));
+    (width, height)
+}
+
+pub(super) fn schedule_diagram_premeasurement(
+    state: &Rc<RefCell<MermaidRuntimeState>>,
+    blocks: &[(BlockId, &MermaidData)],
+    cx: &mut App,
+) {
+    let should_spawn = {
+        let mut runtime = state.borrow_mut();
+        for &(block_id, data) in blocks {
+            if runtime.view_mode(block_id) != MermaidViewMode::Diagram
+                || runtime.draft_editors.contains_key(&block_id)
+                || runtime.in_flight.contains_key(&block_id)
+            {
+                continue;
+            }
+            let source_hash = hash_mermaid_source(&data.source);
+            if runtime.dimension_cache.contains_key(&source_hash)
+                || runtime.has_compiled_source(source_hash)
+            {
+                continue;
+            }
+            let block_list = runtime.premeasure_blocks.entry(source_hash).or_default();
+            let first_for_hash = block_list.is_empty();
+            if !block_list.contains(&block_id) {
+                block_list.push(block_id);
+            }
+            if first_for_hash {
+                runtime
+                    .premeasure_queue
+                    .push_back((source_hash, data.source.clone()));
+            }
+        }
+        runtime.premeasure_task.is_none() && !runtime.premeasure_queue.is_empty()
+    };
+
+    if !should_spawn {
+        return;
+    }
+
+    let state_weak = Rc::downgrade(state);
+    let task = cx.spawn(async move |async_app: &mut AsyncApp| {
+        loop {
+            let next = async_app.update(|_cx| {
+                let state_rc = state_weak.upgrade()?;
+                let mut runtime = state_rc.borrow_mut();
+                while let Some((source_hash, source)) = runtime.premeasure_queue.pop_front() {
+                    if runtime.dimension_cache.contains_key(&source_hash)
+                        || runtime.has_compiled_source(source_hash)
+                    {
+                        runtime.premeasure_blocks.remove(&source_hash);
+                        continue;
+                    }
+                    let backend = Arc::clone(&runtime.backend);
+                    return Some((source_hash, source, backend));
+                }
+                runtime.premeasure_task = None;
+                None
+            });
+            let Some((source_hash, source, backend)) = next else {
+                break;
+            };
+
+            let premeasured = async_app
+                .background_executor()
+                .spawn(async move {
+                    let palette = MermaidThemePalette::light();
+                    match backend.render_svg(&source, &palette) {
+                        Ok(svg)
+                            if svg.intrinsic_width.is_finite()
+                                && svg.intrinsic_height.is_finite()
+                                && svg.intrinsic_width > 0.0
+                                && svg.intrinsic_height > 0.0 =>
+                        {
+                            PremeasuredDiagram::Ready {
+                                intrinsic_width: svg.intrinsic_width,
+                                intrinsic_height: svg.intrinsic_height,
+                            }
+                        }
+                        _ => PremeasuredDiagram::Error,
+                    }
+                })
+                .await;
+
+            let keep_going = async_app.update(|cx| {
+                let Some(state_rc) = state_weak.upgrade() else {
+                    return false;
+                };
+                let (parent_view, affected_blocks) = {
+                    let mut runtime = state_rc.borrow_mut();
+                    runtime.insert_dimension(source_hash, premeasured);
+                    let blocks = runtime
+                        .premeasure_blocks
+                        .remove(&source_hash)
+                        .unwrap_or_default();
+                    (runtime.parent_view.clone(), blocks)
+                };
+                if !affected_blocks.is_empty()
+                    && let Some(view) = parent_view.upgrade()
+                {
+                    view.update(cx, |view, cx| {
+                        view.refresh_estimated_block_heights(&affected_blocks, cx);
+                    });
+                }
+                true
+            });
+            if !keep_going {
+                break;
+            }
+        }
+    });
+    state.borrow_mut().premeasure_task = Some(task);
 }

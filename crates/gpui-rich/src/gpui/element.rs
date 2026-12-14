@@ -407,6 +407,7 @@ struct BlockChromeControls {
     hovered_code_delete: Option<BlockId>,
     hovered_code_language: Option<BlockId>,
     active_code_language: Option<BlockId>,
+    pinned_block: Option<BlockId>,
     copied_code_block: Option<BlockId>,
 }
 

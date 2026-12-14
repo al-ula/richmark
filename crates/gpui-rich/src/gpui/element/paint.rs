@@ -379,7 +379,10 @@ pub(super) fn paint_block_chrome(
             }
             let is_copied = controls.copied_code_block == Some(layout.id);
             let is_hovered = controls.hovered_code_block == Some(layout.id);
-            if !is_hovered && !is_copied {
+            let show_controls = is_hovered
+                || controls.pinned_block == Some(layout.id)
+                || controls.active_code_language == Some(layout.id);
+            if !show_controls && !is_copied {
                 return;
             }
             let paint_header_button = |rect: &Rect,
@@ -437,7 +440,7 @@ pub(super) fn paint_block_chrome(
                 };
                 paint_header_button(copy_rect, colors, painter, window);
             }
-            if controls.code_delete && is_hovered {
+            if controls.code_delete && show_controls {
                 let colors = if controls.hovered_code_delete == Some(layout.id) {
                     (
                         theme.ui.danger_background,

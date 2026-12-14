@@ -192,7 +192,11 @@ pub(super) fn build_diagram_body(
                                             editor,
                                         });
                                     if let Some(view) = click_parent.upgrade() {
-                                        view.update(cx, |_, cx| cx.notify());
+                                        view.update(cx, |view, cx| {
+                                            view.activate_hosted_block_menu(
+                                                block_id, false, window, cx,
+                                            );
+                                        });
                                     }
                                     cx.stop_propagation();
                                 })

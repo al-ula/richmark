@@ -4,18 +4,26 @@ use crate::layout::block::{
     BlockChromeMetrics, BlockLayout, BlockLayoutKind, LayoutCache, PlacedChildBlock,
     default_list_marker,
 };
-use crate::layout::geometry::{Point, Rect, pt_to_px};
+use crate::layout::geometry::{Point, Rect, Size, pt_to_px};
 use crate::layout::line::{HitResult, LineFragment, ParagraphLayout};
 use crate::layout::shaper::{GlyphBackend, TextShaper};
 use crate::model::block::{BlockId, BlockKind, BlockNode, Document, ListId};
-use crate::model::inline::InlineObjectId;
+use crate::model::inline::{ImageAssetId, InlineObjectId};
 use crate::model::selection::{Affinity, DocPos, DocumentSelection, PathSegment};
 use crate::model::style::{
     BlockWidth, DocumentLayoutConfig, Edges, HorizontalLayout, PaperMinHeight, StyleSheet,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
+
+/// Pure-Rust function signature estimating an off-screen custom leaf block's height in pixels.
+pub type LeafHeightEstimatorFn = dyn Fn(&BlockNode, f32, f32) -> Option<f32>;
+
+/// Pure-Rust callback estimating an off-screen custom leaf block's height in logical pixels
+/// for a given `(block, max_width_px, zoom)`.
+pub type LeafHeightEstimator = Rc<LeafHeightEstimatorFn>;
 
 /// Fenwick tree (Binary Indexed Tree) storing per-block vertical slot heights.
 /// Provides `O(log N)` prefix sum (`y_of`), `O(log N)` height updates, and `O(log N)` `index_at_y`.
@@ -480,6 +488,8 @@ pub struct FlowLayout<B: GlyphBackend> {
     last_margins_pt: Edges,
     style_override: Option<StyleSheet>,
     presentation_dirty: bool,
+    image_dimensions: HashMap<ImageAssetId, Size>,
+    leaf_height_estimator: Option<LeafHeightEstimator>,
 }
 
 impl<B: GlyphBackend> Default for FlowLayout<B> {
@@ -508,10 +518,14 @@ impl<B: GlyphBackend> Default for FlowLayout<B> {
             style_override: None,
             heading_collapse_overrides: Arc::default(),
             presentation_dirty: false,
+            image_dimensions: HashMap::new(),
+            leaf_height_estimator: None,
         }
     }
 }
 
+mod estimates;
+use estimates::estimate_block_metrics;
 mod hit_targets;
 pub use hit_targets::{
     HitTarget, HitTargetKind, HoverTarget, TableBoundaryKind, VisibleLeafParagraph,
@@ -637,8 +651,8 @@ impl<B: GlyphBackend> FlowLayout<B> {
 mod traversal;
 use traversal::{
     block_contains_id, collect_leaf_paragraphs, collect_leaf_paragraphs_in_y_range,
-    estimate_block_metrics, find_leaf_paragraph, find_table_layout, hit_test_block_chrome,
-    hit_test_layout_recursive, nearest_slot, parallel_slot_children, table_selection_rects,
+    find_leaf_paragraph, find_table_layout, hit_test_block_chrome, hit_test_layout_recursive,
+    nearest_slot, parallel_slot_children, table_selection_rects,
 };
 
 #[cfg(test)]

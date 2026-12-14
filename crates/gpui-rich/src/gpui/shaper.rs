@@ -1,6 +1,6 @@
 //! GPUI implementation of [`crate::layout::shaper::TextShaper`] backed by `WindowTextSystem`.
 
-use crate::gpui::asset::{LoadedAsset, is_image_unavailable};
+use crate::gpui::asset::{ImageDimensions, LoadedAsset, is_image_unavailable};
 use crate::gpui::extension::{
     BlockCallbackResult, ErasedInlineMeasureContext, ExtensionRegistry, InlineCallbackResult,
 };
@@ -88,6 +88,7 @@ pub struct GpuiShaper<'window, 'registry> {
     footnote_numbers: Option<Arc<HashMap<AnchorId, u32>>>,
     ui_font_family: SharedString,
     image_assets: Option<&'registry HashMap<ImageAssetId, LoadedAsset>>,
+    image_dimensions: Option<&'registry HashMap<ImageAssetId, ImageDimensions>>,
     has_asset_provider: bool,
 }
 
@@ -102,6 +103,7 @@ impl<'window> GpuiShaper<'window, 'window> {
             footnote_numbers: None,
             ui_font_family: SharedString::from(".SystemUIFont"),
             image_assets: None,
+            image_dimensions: None,
             has_asset_provider: false,
         }
     }
@@ -121,6 +123,7 @@ impl<'window, 'registry> GpuiShaper<'window, 'registry> {
             footnote_numbers: None,
             ui_font_family: SharedString::from(".SystemUIFont"),
             image_assets: None,
+            image_dimensions: None,
             has_asset_provider: false,
         }
     }
@@ -141,6 +144,14 @@ impl<'window, 'registry> GpuiShaper<'window, 'registry> {
     ) -> Self {
         self.image_assets = Some(image_assets);
         self.has_asset_provider = has_asset_provider;
+        self
+    }
+
+    pub(crate) fn with_image_dimensions(
+        mut self,
+        image_dimensions: &'registry HashMap<ImageAssetId, ImageDimensions>,
+    ) -> Self {
+        self.image_dimensions = Some(image_dimensions);
         self
     }
 
@@ -186,6 +197,15 @@ impl<'window, 'registry> GpuiShaper<'window, 'registry> {
                     } else {
                         InlineBoxMetrics::new(pt_to_px(240.0, zoom), pt_to_px(150.0, zoom), *valign)
                     }
+                } else if let Some(dimensions) = self
+                    .image_dimensions
+                    .and_then(|dimensions| dimensions.get(asset_id))
+                {
+                    InlineBoxMetrics::new(
+                        dimensions.width * zoom,
+                        dimensions.height * zoom,
+                        *valign,
+                    )
                 } else {
                     InlineBoxMetrics::new(pt_to_px(240.0, zoom), pt_to_px(150.0, zoom), *valign)
                 }

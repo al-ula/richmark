@@ -63,6 +63,7 @@ pub(super) fn build_header_bar(
             .on_click(move |_event, _window, cx| {
                 if let Some(view) = parent_for_mode.upgrade() {
                     view.update(cx, |view, cx| {
+                        view.pin_block_menu(block_id, cx);
                         view.dispatch_extension_command(
                             SetMermaidViewMode {
                                 block_id,

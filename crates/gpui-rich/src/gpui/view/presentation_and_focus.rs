@@ -273,7 +273,9 @@ impl RichDocumentView {
         self.extensions.register_block(renderer)?;
         self.extensions.clear_resolved_caches();
         self.extension_diagnostics.clear();
+        self.sync_flow_leaf_height_estimator();
         self.flow.invalidate_all();
+        self.schedule_background_premeasurement(cx);
         cx.notify();
         Ok(())
     }
@@ -298,7 +300,9 @@ impl RichDocumentView {
         if removed {
             self.extensions.clear_resolved_caches();
             self.extension_diagnostics.clear();
+            self.sync_flow_leaf_height_estimator();
             self.flow.invalidate_all();
+            self.schedule_background_premeasurement(cx);
             cx.notify();
         }
         removed
@@ -386,6 +390,17 @@ impl RichDocumentView {
         if !policy.can_apply_input_rules() {
             self.pending_input_rule_undo = None;
         }
+        if !policy.editing.enabled {
+            self.hovered_horizontal_rule = None;
+            if let Some(PinnedHoverTarget::Block(block_id)) = self.pinned_hover_target
+                && self
+                    .document
+                    .find_block(block_id)
+                    .is_some_and(|block| block.kind.is_horizontal_rule())
+            {
+                self.pinned_hover_target = None;
+            }
+        }
         if !policy.can_resize_images() {
             self.selected_image = None;
             self.image_resize_drag = None;
@@ -452,7 +467,15 @@ impl RichDocumentView {
 
     /// Tracks focus transitions from `RichDocumentElement::prepaint` to drive caret blinking
     /// and clean up ephemeral IME composition state on blur.
-    pub(crate) fn sync_focus_state(&mut self, focused: bool, cx: &mut Context<Self>) {
+    pub(crate) fn sync_focus_state(
+        &mut self,
+        focused: bool,
+        contains_focus: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !contains_focus && self.pinned_hover_target.take().is_some() {
+            cx.notify();
+        }
         if focused == self.was_focused {
             return;
         }

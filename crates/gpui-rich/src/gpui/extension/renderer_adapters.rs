@@ -231,6 +231,14 @@ pub(crate) trait ErasedBlockRenderer {
         zoom: f32,
         window: &Window,
     ) -> BlockCallbackResult<Size>;
+    fn estimate_leaf_height(
+        &self,
+        block_id: BlockId,
+        data: &CustomPayload,
+        max_width: f32,
+        zoom: f32,
+    ) -> Option<f32>;
+    fn premeasure_leaf_blocks(&self, blocks: &[(BlockId, &CustomPayload)], cx: &mut App);
     fn measure_chrome(
         &self,
         shape: BlockShapeKind,
@@ -307,6 +315,64 @@ impl<R: BlockRenderer> ErasedBlockRenderer for BlockRendererAdapter<R> {
                 BlockCallbackResult::Invalid(ExtensionDiagnosticKind::InvalidPayload { message })
             }
         }
+    }
+
+    fn estimate_leaf_height(
+        &self,
+        block_id: BlockId,
+        data: &CustomPayload,
+        max_width: f32,
+        zoom: f32,
+    ) -> Option<f32> {
+        if self.check_shape(BlockShapeKind::Leaf).is_err() {
+            return None;
+        }
+        self.cache
+            .with_resolved(data, |typed| {
+                self.renderer.estimate_leaf_height(BlockLeafMeasureContext {
+                    block_id,
+                    data: typed,
+                    max_width,
+                    zoom,
+                })
+            })
+            .ok()
+            .flatten()
+    }
+
+    fn premeasure_leaf_blocks(&self, blocks: &[(BlockId, &CustomPayload)], cx: &mut App) {
+        if blocks.is_empty() || self.check_shape(BlockShapeKind::Leaf).is_err() {
+            return;
+        }
+        enum ResolvedPayload<'a, T> {
+            Borrowed(&'a T),
+            Owned(T),
+        }
+        impl<T> ResolvedPayload<'_, T> {
+            fn as_ref(&self) -> &T {
+                match self {
+                    Self::Borrowed(value) => value,
+                    Self::Owned(value) => value,
+                }
+            }
+        }
+        let mut owned_entries: Vec<(BlockId, ResolvedPayload<'_, <R::Spec as BlockSpec>::Data>)> =
+            Vec::with_capacity(blocks.len());
+        for &(block_id, payload) in blocks {
+            if let Some(borrowed) = payload.downcast_ref::<<R::Spec as BlockSpec>::Data>() {
+                owned_entries.push((block_id, ResolvedPayload::Borrowed(borrowed)));
+            } else if let Ok(cloned) = self.cache.with_resolved(payload, Clone::clone) {
+                owned_entries.push((block_id, ResolvedPayload::Owned(cloned)));
+            }
+        }
+        if owned_entries.is_empty() {
+            return;
+        }
+        let borrowed_entries: Vec<(BlockId, &<R::Spec as BlockSpec>::Data)> = owned_entries
+            .iter()
+            .map(|(block_id, entry)| (*block_id, entry.as_ref()))
+            .collect();
+        self.renderer.premeasure_leaf_blocks(&borrowed_entries, cx);
     }
 
     fn measure_chrome(

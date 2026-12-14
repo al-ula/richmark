@@ -56,6 +56,7 @@ impl Render for RichDocumentView {
                         || this.hovered_code_copy.is_some()
                         || this.hovered_code_delete.is_some()
                         || this.hovered_code_language.is_some()
+                        || this.hovered_horizontal_rule.is_some()
                         || this.hovered_pointer
                         || this.hovered_link;
                     if changed {
@@ -65,6 +66,7 @@ impl Render for RichDocumentView {
                         this.hovered_code_copy = None;
                         this.hovered_code_delete = None;
                         this.hovered_code_language = None;
+                        this.hovered_horizontal_rule = None;
                         this.hovered_pointer = false;
                         this.hovered_link = false;
                         cx.notify();

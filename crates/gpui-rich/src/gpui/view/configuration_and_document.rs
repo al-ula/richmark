@@ -50,6 +50,8 @@ impl RichDocumentView {
             hovered_code_copy: None,
             hovered_code_delete: None,
             hovered_code_language: None,
+            hovered_horizontal_rule: None,
+            pinned_hover_target: None,
             hovered_pointer: false,
             caret_visible: true,
             last_ime_anchor: None,
@@ -69,6 +71,7 @@ impl RichDocumentView {
             asset_provider: None,
             asset_cache: HashMap::new(),
             asset_tasks: HashMap::new(),
+            premeasurement: premeasurement::PremeasurementState::new(),
             _copy_feedback_task: Task::ready(()),
             _paste_task: Task::ready(()),
             document_revision: 0,
@@ -209,6 +212,7 @@ impl RichDocumentView {
     /// Configures the host resolver for linked inline images. Bundled images need no provider.
     pub fn with_asset_provider(mut self, provider: impl AssetProvider) -> Self {
         self.asset_provider = Some(Arc::new(provider));
+        self.premeasurement.mark_dirty();
         self
     }
 
@@ -226,7 +230,10 @@ impl RichDocumentView {
         self.asset_provider = provider;
         self.asset_cache.clear();
         self.asset_tasks.clear();
+        self.premeasurement.clear_image_probes();
+        self.flow.clear_image_dimensions();
         self.flow.invalidate_all();
+        self.schedule_background_premeasurement(cx);
         cx.notify();
     }
 
@@ -234,7 +241,10 @@ impl RichDocumentView {
     pub fn invalidate_asset(&mut self, asset_id: &ImageAssetId, cx: &mut Context<Self>) {
         self.asset_cache.remove(asset_id);
         self.asset_tasks.remove(asset_id);
+        self.premeasurement.invalidate_image(asset_id);
+        self.flow.remove_image_dimensions(asset_id);
         self.flow.invalidate_all();
+        self.schedule_background_premeasurement(cx);
         cx.notify();
     }
 
@@ -256,7 +266,10 @@ impl RichDocumentView {
     pub fn clear_asset_cache(&mut self, cx: &mut Context<Self>) {
         self.asset_cache.clear();
         self.asset_tasks.clear();
+        self.premeasurement.clear_image_probes();
+        self.flow.clear_image_dimensions();
         self.flow.invalidate_all();
+        self.schedule_background_premeasurement(cx);
         cx.notify();
     }
 
@@ -294,9 +307,7 @@ impl RichDocumentView {
                 view.asset_tasks.remove(&key_for_task);
                 match decoded_result {
                     Ok(image) => {
-                        view.asset_cache
-                            .insert(key_for_task, LoadedAsset::Ready(image));
-                        view.flow.invalidate_all();
+                        view.apply_decoded_image(key_for_task, image, cx);
                     }
                     Err(error) => {
                         view.asset_cache
@@ -345,11 +356,28 @@ impl RichDocumentView {
 
     /// Removes the anchored Layer A overlay matching `id`, returning true when one was active.
     pub fn remove_overlay(&mut self, id: &OverlayId, cx: &mut Context<Self>) -> bool {
-        if self.overlays.remove(id) {
-            if id.as_str() == crate::gpui::overlay::HOVER_POPUP_OVERLAY_ID {
-                self.hover_popup.clear_state();
-            }
+        if self.remove_overlay_without_notify(id) {
             cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn remove_overlay_without_notify(&mut self, id: &OverlayId) -> bool {
+        if self.overlays.remove(id) {
+            match id.as_str() {
+                crate::gpui::overlay::COMPLETION_MENU_OVERLAY_ID => {
+                    self.completion.active_session = None;
+                }
+                crate::gpui::overlay::HOVER_POPUP_OVERLAY_ID => {
+                    self.hover_popup.clear_state();
+                }
+                crate::gpui::overlay::CODE_BLOCK_LANGUAGE_PICKER_OVERLAY_ID => {
+                    self.active_code_language_picker_block = None;
+                }
+                _ => {}
+            }
             true
         } else {
             false
@@ -548,12 +576,7 @@ impl RichDocumentView {
         self.navigation = navigation::NavigationState::default();
         self.pending_reveal = None;
         self.pending_input_rule_undo = None;
-        self.selected_image = None;
-        self.hovered_image = None;
-        self.hovered_code_block = None;
-        self.hovered_code_copy = None;
-        self.hovered_code_delete = None;
-        self.hovered_code_language = None;
+        self.clear_hover_and_pin_state();
         self.image_resize_drag = None;
         self.active_chip_popover = None;
         self.overlays.clear();
@@ -564,6 +587,7 @@ impl RichDocumentView {
         self.update_canvas_hover(None, cx);
         self.update_selection(None, cx);
         self.resync_layout_with_anchor(None);
+        self.schedule_background_premeasurement(cx);
         cx.notify();
     }
 }

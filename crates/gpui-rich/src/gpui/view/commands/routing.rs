@@ -70,7 +70,8 @@ impl RichDocumentView {
                 self.ime_preedit = None;
                 self.history.break_coalescing();
                 let dismissed = self.active_chip_popover.take().is_some()
-                    || self.selected_image.take().is_some();
+                    || self.selected_image.take().is_some()
+                    || self.pinned_hover_target.take().is_some();
                 let cleared = self.update_selection(None, cx);
                 if dismissed || cleared {
                     cx.notify();

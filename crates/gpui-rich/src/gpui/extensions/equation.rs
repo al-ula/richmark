@@ -544,4 +544,4 @@ use inline_preview::{
 };
 
 mod block_header;
-use block_header::{build_block_edit_header, escape_html};
+use block_header::{build_block_edit_header, build_rendered_hover_menu, escape_html};

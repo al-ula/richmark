@@ -203,10 +203,7 @@ pub(super) fn collect_pending_overlays(
         }
     }
     for dismissed_id in offscreen_dismiss_ids {
-        if dismissed_id.as_str() == crate::gpui::overlay::HOVER_POPUP_OVERLAY_ID {
-            view.hover_popup.clear_state();
-        }
-        view.overlays.remove(&dismissed_id);
+        view.remove_overlay_without_notify(&dismissed_id);
     }
     pending_overlays
 }

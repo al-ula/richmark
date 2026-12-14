@@ -1,8 +1,11 @@
 //! Document image [`AssetProvider`] for Richmark tabs on native desktop and WebAssembly.
 
+#[cfg(not(target_family = "wasm"))]
+use gpui_rich::gpui::asset::INITIAL_PROBE_BYTES;
 use gpui_rich::gpui::asset::{
-    AssetProvider, ImageAssetData, ImageAssetError, infer_image_format,
+    AssetProvider, ImageAssetData, ImageAssetError, ImageDimensions, infer_image_format,
     infer_image_format_from_bytes, infer_image_format_from_media_type,
+    probe_image_dimensions_from_bytes,
 };
 use gpui_rich::model::inline::ImageAssetId;
 use std::future::Future;
@@ -113,6 +116,99 @@ fn fetch_http_image(asset_id: &ImageAssetId, url: &str) -> Result<ImageAssetData
 }
 
 #[cfg(not(target_family = "wasm"))]
+fn probe_http_image_dimensions(
+    asset_id: &ImageAssetId,
+    url: &str,
+) -> Result<Option<ImageDimensions>, ImageAssetError> {
+    use std::io::Read as _;
+    use std::time::Duration;
+
+    const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+    const EXPANDED_PROBE_BYTES: usize = 256 * 1024;
+
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(PROBE_TIMEOUT))
+        .build();
+    let agent = ureq::Agent::new_with_config(config);
+
+    let fetch_prefix = |range_end: Option<usize>,
+                        max_read: usize|
+     -> Result<(u16, Option<String>, Vec<u8>), ImageAssetError> {
+        let mut request = agent.get(url);
+        if let Some(end) = range_end {
+            request = request.header("Range", &format!("bytes=0-{end}"));
+        }
+        let response = request.call().map_err(|error| match error {
+            ureq::Error::StatusCode(404) => ImageAssetError::not_found(asset_id.clone()),
+            ureq::Error::StatusCode(code) => {
+                ImageAssetError::provider(asset_id.clone(), format!("HTTP {code}"))
+            }
+            other => ImageAssetError::provider_with_cause(
+                asset_id.clone(),
+                format!("HTTP dimension probe failed: {other}"),
+                other,
+            ),
+        })?;
+        let status = response.status().as_u16();
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let mut bytes = Vec::with_capacity(max_read.min(16 * 1024));
+        response
+            .into_body()
+            .into_reader()
+            .take(max_read as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|error| {
+                ImageAssetError::provider_with_cause(
+                    asset_id.clone(),
+                    format!("failed to read HTTP probe prefix: {error}"),
+                    error,
+                )
+            })?;
+        Ok((status, content_type, bytes))
+    };
+
+    let (status, content_type, bytes) = match fetch_prefix(
+        Some(INITIAL_PROBE_BYTES.saturating_sub(1)),
+        INITIAL_PROBE_BYTES,
+    ) {
+        Ok(result) => result,
+        Err(ImageAssetError::Provider { message, .. }) if message == "HTTP 416" => {
+            fetch_prefix(None, INITIAL_PROBE_BYTES)?
+        }
+        Err(error) => return Err(error),
+    };
+
+    let format_hint = content_type
+        .as_deref()
+        .and_then(infer_image_format_from_media_type)
+        .or_else(|| infer_image_format(url));
+
+    if let Some(dimensions) = probe_image_dimensions_from_bytes(format_hint, &bytes) {
+        return Ok(Some(dimensions));
+    }
+
+    if bytes.len() >= INITIAL_PROBE_BYTES {
+        let range = (status == 206).then_some(EXPANDED_PROBE_BYTES.saturating_sub(1));
+        if let Ok((_, expanded_type, expanded_bytes)) = fetch_prefix(range, EXPANDED_PROBE_BYTES) {
+            let expanded_hint = expanded_type
+                .as_deref()
+                .and_then(infer_image_format_from_media_type)
+                .or(format_hint);
+            return Ok(probe_image_dimensions_from_bytes(
+                expanded_hint,
+                &expanded_bytes,
+            ));
+        }
+    }
+
+    Ok(None)
+}
+
+#[cfg(not(target_family = "wasm"))]
 impl AssetProvider for RichmarkAssetProvider {
     fn load_image(
         &self,
@@ -132,6 +228,27 @@ impl AssetProvider for RichmarkAssetProvider {
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_default();
         gpui_rich::gpui::asset::FileAssetProvider::new(base_dir).load_image(asset_id)
+    }
+
+    fn probe_image_dimensions(
+        &self,
+        asset_id: &ImageAssetId,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<Option<ImageDimensions>, ImageAssetError>> + Send + 'static>,
+    > {
+        let raw = asset_id.as_str().trim();
+        if is_http_url(raw) {
+            let requested_id = asset_id.clone();
+            let url = raw.to_owned();
+            return Box::pin(async move { probe_http_image_dimensions(&requested_id, &url) });
+        }
+
+        let base_dir = self
+            .base_dir
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default();
+        gpui_rich::gpui::asset::FileAssetProvider::new(base_dir).probe_image_dimensions(asset_id)
     }
 }
 
@@ -243,6 +360,29 @@ impl AssetProvider for RichmarkAssetProvider {
             }
         })
     }
+
+    fn probe_image_dimensions(
+        &self,
+        asset_id: &ImageAssetId,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<Option<ImageDimensions>, ImageAssetError>> + Send + 'static>,
+    > {
+        let load_future = self.load_image(asset_id);
+        Box::pin(async move {
+            match load_future.await? {
+                ImageAssetData::Encoded { format, bytes } => {
+                    Ok(probe_image_dimensions_from_bytes(Some(format), &bytes))
+                }
+                ImageAssetData::Decoded(image) => {
+                    let native = image.size(0);
+                    Ok(ImageDimensions::new(
+                        native.width.0 as f32,
+                        native.height.0 as f32,
+                    ))
+                }
+            }
+        })
+    }
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]
@@ -297,5 +437,65 @@ mod tests {
             poll_ready(provider.load_image(&missing_id)),
             Err(ImageAssetError::NotFound { .. })
         ));
+    }
+
+    #[test]
+    fn probes_local_and_http_range_image_dimensions_without_full_body() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+
+        let mut png_header = Vec::new();
+        png_header.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        png_header.extend_from_slice(&13u32.to_be_bytes());
+        png_header.extend_from_slice(b"IHDR");
+        png_header.extend_from_slice(&720u32.to_be_bytes());
+        png_header.extend_from_slice(&360u32.to_be_bytes());
+
+        // Local file probe.
+        let temp_dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(temp_dir.path().join("photo.png"), &png_header).expect("write png header");
+        let doc_path = temp_dir.path().join("notes.md");
+        let provider = RichmarkAssetProvider::for_document_path(Some(&doc_path));
+        let local_id = ImageAssetId::new("photo.png").expect("local id");
+        assert_eq!(
+            poll_ready(provider.probe_image_dimensions(&local_id)).expect("probe local"),
+            Some(ImageDimensions {
+                width: 720.0,
+                height: 360.0
+            })
+        );
+
+        // Remote HTTP range probe.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind probe listener");
+        let address = listener.local_addr().expect("listener address");
+        let payload = png_header.clone();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept probe request");
+            let mut request_buf = [0u8; 1024];
+            let read_len = stream.read(&mut request_buf).expect("read request");
+            let request = String::from_utf8_lossy(&request_buf[..read_len]);
+            assert!(
+                request.to_ascii_lowercase().contains("range: bytes=0-"),
+                "expected Range header in HTTP dimension probe: {request}"
+            );
+            let header = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Type: image/png\r\nContent-Range: bytes 0-{}/1000000\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload.len() - 1,
+                payload.len()
+            );
+            stream.write_all(header.as_bytes()).expect("write header");
+            stream.write_all(&payload).expect("write payload");
+        });
+
+        let remote_id =
+            ImageAssetId::new(&format!("http://{address}/hero.png")).expect("remote id");
+        assert_eq!(
+            poll_ready(provider.probe_image_dimensions(&remote_id)).expect("probe remote"),
+            Some(ImageDimensions {
+                width: 720.0,
+                height: 360.0
+            })
+        );
+        server.join().expect("server thread");
     }
 }

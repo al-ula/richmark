@@ -199,6 +199,13 @@ impl<S> MermaidBlockRenderer<S> {
                                         labels: labels.clone(),
                                     },
                                 );
+                                runtime.insert_dimension(
+                                    compile_key.source_hash,
+                                    PremeasuredDiagram::Ready {
+                                        intrinsic_width,
+                                        intrinsic_height,
+                                    },
+                                );
                                 runtime.insert_compiled(
                                     compile_key,
                                     CompiledDiagram::Ready {
@@ -213,6 +220,10 @@ impl<S> MermaidBlockRenderer<S> {
                                 !was_compiled
                             }
                             BackgroundRenderOutcome::Error { compile_key, error } => {
+                                runtime.insert_dimension(
+                                    compile_key.source_hash,
+                                    PremeasuredDiagram::Error,
+                                );
                                 runtime.insert_compiled(compile_key, CompiledDiagram::Error(error));
                                 true
                             }

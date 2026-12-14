@@ -430,6 +430,7 @@ impl RichDocumentView {
         self.sync_source_lines();
         self.refresh_source_reveal();
         self.resync_layout_with_anchor(None);
+        self.schedule_background_premeasurement(cx);
         cx.notify();
     }
 
@@ -501,6 +502,7 @@ impl RichDocumentView {
         }
         self.refresh_source_reveal();
         self.resync_layout_with_anchor(scroll);
+        self.schedule_background_premeasurement(cx);
         cx.notify();
     }
 }

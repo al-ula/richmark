@@ -290,9 +290,9 @@ impl RichDocumentView {
         .with_selections(selection_before, next_selection);
         self.selected_image = None;
         self.hovered_image = None;
-        self.overlays.remove(&OverlayId::from(
-            crate::gpui::overlay::IMAGE_ACTION_BAR_OVERLAY_ID,
-        ));
+        if self.is_inline_menu_pinned(block_id, object_id) {
+            self.pinned_hover_target = None;
+        }
         self.apply_transaction_grouped(transaction, Some(HistoryMergeGroup::Atomic), cx);
         CommandOutcome::Executed
     }
@@ -389,9 +389,10 @@ impl RichDocumentView {
         self.hovered_code_copy = None;
         self.hovered_code_delete = None;
         self.hovered_code_language = None;
-        self.overlays.remove(&OverlayId::from(
-            crate::gpui::overlay::HORIZONTAL_RULE_ACTION_OVERLAY_ID,
-        ));
+        self.hovered_horizontal_rule = None;
+        if self.is_block_menu_pinned(block_id) {
+            self.pinned_hover_target = None;
+        }
         let transaction =
             Transaction::new(steps).with_selections(selection_before, selection_after);
         self.apply_transaction_grouped(transaction, Some(HistoryMergeGroup::Atomic), cx);

@@ -76,7 +76,8 @@ impl RichDocumentView {
             .with_components(&self.document.components)
             .with_optional_font_resolver(self.font_resolver.as_deref())
             .with_ui_font_family(self.last_ui_font_family.clone())
-            .with_image_assets(&self.asset_cache, self.asset_provider.is_some());
+            .with_image_assets(&self.asset_cache, self.asset_provider.is_some())
+            .with_image_dimensions(&self.premeasurement.image_dimensions);
         let hit = self.flow.hit_test_canvas(
             canvas_point,
             &self.document,
@@ -217,6 +218,28 @@ impl RichDocumentView {
                 rect.contains(canvas_point).then_some(block_id)
             });
 
+            let hovered_horizontal_rule = if self.policy.editing.enabled {
+                hit.as_ref().and_then(|result| {
+                    let block_id = result.pos.top_level_block_id()?;
+                    let is_hr = self
+                        .document
+                        .find_block(block_id)
+                        .is_some_and(|block| block.kind.is_horizontal_rule());
+                    if !is_hr {
+                        return None;
+                    }
+                    let rect = self.flow.block_rect_cached(
+                        block_id,
+                        &self.document,
+                        viewport_width,
+                        self.zoom,
+                    )?;
+                    rect.contains(canvas_point).then_some(block_id)
+                })
+            } else {
+                None
+            };
+
             let hover_changed = next_image_handle != self.hovered_image_handle
                 || hovered_image != self.hovered_image
                 || next_divider != self.hovered_column_divider
@@ -225,7 +248,8 @@ impl RichDocumentView {
                 || hovered_code_block != self.hovered_code_block
                 || hovered_code_copy != self.hovered_code_copy
                 || hovered_code_delete != self.hovered_code_delete
-                || hovered_code_language != self.hovered_code_language;
+                || hovered_code_language != self.hovered_code_language
+                || hovered_horizontal_rule != self.hovered_horizontal_rule;
             if hover_changed {
                 self.hovered_image_handle = next_image_handle;
                 self.hovered_image = hovered_image;
@@ -236,6 +260,7 @@ impl RichDocumentView {
                 self.hovered_code_copy = hovered_code_copy;
                 self.hovered_code_delete = hovered_code_delete;
                 self.hovered_code_language = hovered_code_language;
+                self.hovered_horizontal_rule = hovered_horizontal_rule;
                 cx.notify();
             }
             if self.policy.editing.enabled {

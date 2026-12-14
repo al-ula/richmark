@@ -300,10 +300,17 @@ impl MermaidSourceEditor {
 
 impl Render for MermaidSourceEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let block_id = self.block_id;
+        let parent_view = self.parent_view.clone();
         div()
             .size_full()
             .overflow_hidden()
-            .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+            .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+                if let Some(view) = parent_view.upgrade() {
+                    view.update(cx, |view, cx| {
+                        view.activate_hosted_block_menu(block_id, false, window, cx);
+                    });
+                }
                 cx.stop_propagation();
             })
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {

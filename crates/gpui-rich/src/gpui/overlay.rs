@@ -8,7 +8,6 @@
 
 use crate::gpui::theme::RichTheme;
 use crate::gpui::view::RichDocumentView;
-use crate::layout::geometry::{Point, Rect, Size};
 use crate::model::block::BlockId;
 use crate::model::inline::InlineObjectId;
 use crate::model::selection::{Affinity, DocPos};
@@ -17,7 +16,10 @@ use gpui_kit::{AnyElement, App, Bounds, Context, Entity, Pixels, Window};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+mod geometry;
 pub(crate) mod zoom_viewer;
+pub(super) use geometry::is_pointer_in_hover_bridge;
+pub use geometry::{is_anchor_visible_in_viewport, resolve_overlay_origin};
 pub use zoom_viewer::MEDIA_ZOOM_OVERLAY_ID;
 
 /// Built-in overlay identifier for clicked smart-chip and dropdown popovers.
@@ -43,12 +45,6 @@ pub const TABLE_ROW_MENU_OVERLAY_ID: &str = "gpui_rich.table_row_menu";
 
 /// Built-in overlay identifier for the floating selection formatting bubble toolbar.
 pub const SELECTION_TOOLBAR_OVERLAY_ID: &str = "gpui_rich.selection_toolbar";
-
-/// Built-in overlay identifier for the selected image action bar.
-pub const IMAGE_ACTION_BAR_OVERLAY_ID: &str = "gpui_rich.image_action_bar";
-
-/// Built-in overlay identifier for the selected horizontal rule action pill.
-pub const HORIZONTAL_RULE_ACTION_OVERLAY_ID: &str = "gpui_rich.horizontal_rule_action";
 
 /// Stable identifier for a registered anchored overlay on [`RichDocumentView`].
 ///
@@ -495,140 +491,6 @@ impl OverlayRegistry {
         let before = self.entries.len();
         self.entries.retain(|(_, entry)| predicate(entry));
         self.entries.len() != before
-    }
-}
-
-/// Returns true when `anchor` intersects `viewport`.
-pub fn is_anchor_visible_in_viewport(anchor: Rect, viewport: Rect) -> bool {
-    anchor.right() >= viewport.x
-        && anchor.x <= viewport.right()
-        && anchor.bottom() >= viewport.y
-        && anchor.y <= viewport.bottom()
-}
-
-/// Computes the clamped window-space origin for an overlay, applying axis-agnostic alignment,
-/// auto-flip, and edge padding.
-pub fn resolve_overlay_origin(
-    anchor: Rect,
-    overlay_size: Size,
-    clamp_bounds: Rect,
-    placement: OverlayPlacement,
-) -> Point {
-    let padding = placement.edge_padding_px.max(0.0);
-    let gap = placement.gap_px.max(0.0);
-    let vertical = matches!(
-        placement.preferred_side,
-        OverlaySide::Above | OverlaySide::Below
-    );
-    let (along, across, overlay_along, overlay_across, clamp_along, clamp_across) = if vertical {
-        (
-            (anchor.x, anchor.right()),
-            (anchor.y, anchor.bottom()),
-            overlay_size.width,
-            overlay_size.height,
-            (clamp_bounds.x, clamp_bounds.right()),
-            (clamp_bounds.y, clamp_bounds.bottom()),
-        )
-    } else {
-        (
-            (anchor.y, anchor.bottom()),
-            (anchor.x, anchor.right()),
-            overlay_size.height,
-            overlay_size.width,
-            (clamp_bounds.y, clamp_bounds.bottom()),
-            (clamp_bounds.x, clamp_bounds.right()),
-        )
-    };
-    let clamp_range = |(start, end): (f32, f32), extent: f32| {
-        let room = (end - start - extent).max(0.0);
-        let inset = padding.min(room * 0.5);
-        (start + inset, (start + room - inset).max(start + inset))
-    };
-    let (along_min, along_max) = clamp_range(clamp_along, overlay_along);
-    let (across_min, across_max) = clamp_range(clamp_across, overlay_across);
-    let parallel = match placement.align {
-        OverlayAlign::Start => along.0,
-        OverlayAlign::Center => (along.0 + along.1 - overlay_along) * 0.5,
-        OverlayAlign::End => along.1 - overlay_along,
-    }
-    .clamp(along_min, along_max);
-    let before = across.0 - overlay_across - gap;
-    let after = across.1 + gap;
-    let before_fits = |value: f32| (across_min..=across_max).contains(&value);
-    let (preferred, opposite) = if matches!(
-        placement.preferred_side,
-        OverlaySide::Above | OverlaySide::Left
-    ) {
-        (before, after)
-    } else {
-        (after, before)
-    };
-    let perpendicular =
-        if placement.auto_flip && !before_fits(preferred) && before_fits(opposite) {
-            opposite
-        } else {
-            preferred
-        }
-        .clamp(across_min, across_max);
-    if vertical {
-        Point::new(parallel, perpendicular)
-    } else {
-        Point::new(perpendicular, parallel)
-    }
-}
-
-/// Returns whether the pointer lies on the anchor-to-popup hover bridge.
-///
-/// The bridge is limited to the anchor and popup rectangles plus a corridor whose
-/// cross-axis bounds interpolate between their facing edges.
-pub(super) fn is_pointer_in_hover_bridge(anchor: Rect, popup: Rect, pointer: Point) -> bool {
-    let contains = |rect: Rect| {
-        pointer.x >= rect.x
-            && pointer.x <= rect.right()
-            && pointer.y >= rect.y
-            && pointer.y <= rect.bottom()
-    };
-    if contains(anchor) || contains(popup) {
-        return true;
-    }
-
-    let horizontal_gap = if popup.x > anchor.right() {
-        Some((anchor.right(), popup.x - anchor.right(), anchor, popup))
-    } else if anchor.x > popup.right() {
-        Some((popup.right(), anchor.x - popup.right(), popup, anchor))
-    } else {
-        None
-    };
-    let vertical_gap = if popup.y > anchor.bottom() {
-        Some((anchor.bottom(), popup.y - anchor.bottom(), anchor, popup))
-    } else if anchor.y > popup.bottom() {
-        Some((popup.bottom(), anchor.y - popup.bottom(), popup, anchor))
-    } else {
-        None
-    };
-
-    match (horizontal_gap, vertical_gap) {
-        (Some((start, gap, first, second)), vertical)
-            if vertical.is_none_or(|(_, v_gap, _, _)| gap <= v_gap) =>
-        {
-            let t = (pointer.x - start) / gap;
-            if !(0.0..=1.0).contains(&t) {
-                return false;
-            }
-            let top = first.y + (second.y - first.y) * t;
-            let bottom = first.bottom() + (second.bottom() - first.bottom()) * t;
-            pointer.y >= top.min(bottom) && pointer.y <= top.max(bottom)
-        }
-        (_, Some((start, gap, first, second))) => {
-            let t = (pointer.y - start) / gap;
-            if !(0.0..=1.0).contains(&t) {
-                return false;
-            }
-            let left = first.x + (second.x - first.x) * t;
-            let right = first.right() + (second.right() - first.right()) * t;
-            pointer.x >= left.min(right) && pointer.x <= left.max(right)
-        }
-        _ => false,
     }
 }
 

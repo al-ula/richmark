@@ -1,4 +1,7 @@
+mod triggers;
+
 use super::*;
+pub(super) use triggers::{HorizontalRuleHoverTrigger, HoverTriggers, ImageHoverTrigger};
 
 pub(super) struct CanvasFrame<'a> {
     pub(super) bounds: Bounds<Pixels>,
@@ -41,7 +44,7 @@ impl RichDocumentElement {
         &self,
         pending_custom_blocks: Vec<PendingCustomBlock>,
         pending_custom_inlines: Vec<PendingCustomInline>,
-        hovered_image_trigger: Option<(crate::gpui::view::SelectedInlineImage, Rect, bool, bool)>,
+        hover_triggers: HoverTriggers,
         frame: &CanvasFrame<'_>,
         window: &mut Window,
         cx: &mut App,
@@ -203,100 +206,14 @@ impl RichDocumentElement {
             }
         }
 
-        if let Some((hovered, image_rect, can_zoom, can_delete)) = hovered_image_trigger {
-            let image_bounds = frame.rect_to_bounds(image_rect);
-            let trigger_id = hovered
-                .block_id
-                .0
-                .wrapping_mul(1024)
-                .wrapping_add(hovered.object_id.0);
-            let mut row = div()
-                .flex()
-                .items_center()
-                .gap(px(pt_to_px(4.0, frame.zoom)));
-            if can_zoom {
-                let zoom_view = self.view.downgrade();
-                row = row.child(
-                    crate::gpui::overlay::zoom_viewer::build_zoom_trigger_button(
-                        ("image-zoom-open", trigger_id),
-                        frame.zoom,
-                        frame.theme,
-                        move |_window, cx| {
-                            if let Some(view) = zoom_view.upgrade() {
-                                view.update(cx, |view, cx| {
-                                    view.open_image_zoom_overlay(
-                                        hovered.block_id,
-                                        hovered.object_id,
-                                        cx,
-                                    );
-                                });
-                            }
-                        },
-                    ),
-                );
-            }
-            if can_delete {
-                let delete_view = self.view.downgrade();
-                row = row.child(
-                    crate::gpui::overlay::zoom_viewer::build_media_trigger_button(
-                        ("image-delete", trigger_id),
-                        crate::gpui::icons::paint_trash_icon,
-                        (
-                            frame.theme.ui.danger_background,
-                            frame.theme.ui.danger_border,
-                            frame.theme.ui.danger_foreground,
-                        ),
-                        frame.zoom,
-                        frame.theme,
-                        move |_window, cx| {
-                            if let Some(view) = delete_view.upgrade() {
-                                view.update(cx, |view, cx| {
-                                    view.hovered_image = None;
-                                    view.dispatch_command(
-                                        crate::model::command::RichCommand::DeleteInlineObject {
-                                            block_id: hovered.block_id,
-                                            object_id: hovered.object_id,
-                                        },
-                                        cx,
-                                    );
-                                });
-                            }
-                        },
-                    ),
-                );
-            }
-            let mut button = row.into_any_element();
-            let measured = button.layout_as_root(
-                size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
-                window,
-                cx,
-            );
-            let inset = pt_to_px(8.0, frame.zoom).max(6.0);
-            let btn_w: f32 = measured.width.into();
-            let btn_h: f32 = measured.height.into();
-            let img_x: f32 = image_bounds.origin.x.into();
-            let img_y: f32 = image_bounds.origin.y.into();
-            let img_w: f32 = image_bounds.size.width.into();
-            let img_h: f32 = image_bounds.size.height.into();
-            let origin = point(
-                px((img_x + img_w - btn_w - inset).max(img_x + 2.0)),
-                px((img_y + inset).min((img_y + img_h - btn_h - 2.0).max(img_y + 2.0))),
-            );
-            let button_bounds = Bounds {
-                origin,
-                size: measured,
-            };
-            button.prepaint_as_root(
-                origin,
-                size(
-                    AvailableSpace::Definite(measured.width),
-                    AvailableSpace::Definite(measured.height),
-                ),
-                window,
-                cx,
-            );
-            hosted_custom_elements.push((button_bounds, button));
-        }
+        triggers::prepaint_hover_triggers(
+            &self.view,
+            hover_triggers,
+            frame,
+            &mut hosted_custom_elements,
+            window,
+            cx,
+        );
 
         self.view.update(cx, |view, _| {
             view.extension_diagnostics = frame_diagnostics;
@@ -502,12 +419,16 @@ impl RichDocumentElement {
                 window,
                 cx,
             );
-            let mut wrapped = div()
+            let mut wrapped_div = div()
                 .on_mouse_down(MouseButton::Left, |_, _window, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _window, cx| cx.stop_propagation())
-                .on_scroll(|_, _window, cx| cx.stop_propagation())
-                .child(inner)
-                .into_any_element();
+                .on_scroll(|_, _window, cx| cx.stop_propagation());
+            if overlay.hover_bridge {
+                // Block canvas hitboxes underneath so pointer movement over the popup
+                // neither bleeds canvas cursors nor triggers hover targets behind it.
+                wrapped_div = wrapped_div.occlude();
+            }
+            let mut wrapped = wrapped_div.child(inner).into_any_element();
             let measured = wrapped.layout_as_root(
                 size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
                 window,
@@ -550,7 +471,7 @@ impl RichDocumentElement {
         if !expired_hover_overlays.is_empty() {
             self.view.update(cx, |view, _| {
                 for id in &expired_hover_overlays {
-                    view.overlays.remove(id);
+                    view.remove_overlay_without_notify(id);
                 }
             });
         }

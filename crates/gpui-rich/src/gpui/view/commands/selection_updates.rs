@@ -161,6 +161,20 @@ impl RichDocumentView {
         }
         self.pending_reveal = None;
         self.selection = next_selection;
+        if let Some(PinnedHoverTarget::Block(block_id)) = self.pinned_hover_target
+            && self
+                .document
+                .find_block(block_id)
+                .is_some_and(|block| block.kind.code_block_data().is_some())
+        {
+            let focus_in_code_block = matches!(
+                &self.selection,
+                Some(DocumentSelection::Text { focus, .. }) if focus.leaf_block_id() == Some(block_id)
+            );
+            if !focus_in_code_block {
+                self.pinned_hover_target = None;
+            }
+        }
         self.refresh_source_reveal();
         self.dismiss_overlays_where(|spec| spec.dismiss.on_selection_change, cx);
         self.sync_selection_toolbar(cx);
@@ -177,6 +191,7 @@ impl RichDocumentView {
         cx: &mut Context<Self>,
     ) {
         self.document_revision = self.document_revision.wrapping_add(1);
+        self.prune_stale_pinned_hover_target();
         self.refresh_search_matches();
         self.dismiss_hover_popup(cx);
         self.dismiss_overlays_where(|spec| spec.dismiss.on_document_edit, cx);

@@ -108,3 +108,85 @@ fn resolve_local_file_candidates_decodes_file_uris_and_percent_encoding() {
         ]
     );
 }
+
+#[test]
+fn probe_image_dimensions_parses_raster_and_svg_headers_without_decoding() {
+    let mut png = Vec::new();
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    png.extend_from_slice(&13u32.to_be_bytes());
+    png.extend_from_slice(b"IHDR");
+    png.extend_from_slice(&640u32.to_be_bytes());
+    png.extend_from_slice(&480u32.to_be_bytes());
+    assert_eq!(
+        probe_image_dimensions_from_bytes(None, &png),
+        Some(ImageDimensions {
+            width: 640.0,
+            height: 480.0
+        })
+    );
+
+    // JPEG with APP0 segment before SOF0.
+    let jpeg: &[u8] = &[
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x06, 0x4A, 0x46, 0x49, 0x46, 0xFF, 0xC0, 0x00, 0x0B, 0x08,
+        0x01, 0x90, // height = 400
+        0x03, 0x20, // width = 800
+        0x01, 0x01, 0x11, 0x00,
+    ];
+    assert_eq!(
+        probe_image_dimensions_from_bytes(None, jpeg),
+        Some(ImageDimensions {
+            width: 800.0,
+            height: 400.0
+        })
+    );
+
+    let gif = b"GIF89a\x40\x01\xf0\x00";
+    assert_eq!(
+        probe_image_dimensions_from_bytes(None, gif),
+        Some(ImageDimensions {
+            width: 320.0,
+            height: 240.0
+        })
+    );
+
+    // WebP VP8X: 500x250 (stored as width-1, height-1 in 24-bit LE).
+    let mut webp = vec![0u8; 30];
+    webp[..4].copy_from_slice(b"RIFF");
+    webp[8..16].copy_from_slice(b"WEBPVP8X");
+    let width_m1 = 499u32.to_le_bytes();
+    let height_m1 = 249u32.to_le_bytes();
+    webp[24..27].copy_from_slice(&width_m1[..3]);
+    webp[27..30].copy_from_slice(&height_m1[..3]);
+    assert_eq!(
+        probe_image_dimensions_from_bytes(None, &webp),
+        Some(ImageDimensions {
+            width: 500.0,
+            height: 250.0
+        })
+    );
+
+    // SVG with viewBox and width in pt (150pt = 200px, aspect 2:1 -> height = 100px).
+    let svg =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="150pt" viewBox="0 0 400 200"></svg>"#;
+    assert_eq!(
+        probe_image_dimensions_from_bytes(None, svg),
+        Some(ImageDimensions {
+            width: 200.0,
+            height: 100.0
+        })
+    );
+
+    // Bundled 2x1 PNG data URI.
+    let bundled = ImageAssetId::new(concat!(
+        "data:image/png;base64,",
+        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGO4ppLC0fAEAAlLAsu5bKHnAAAAAElFTkSuQmCC"
+    ))
+    .expect("bundled png id");
+    assert_eq!(
+        probe_bundled_image_dimensions(&bundled).expect("probe bundled"),
+        Some(ImageDimensions {
+            width: 2.0,
+            height: 1.0
+        })
+    );
+}

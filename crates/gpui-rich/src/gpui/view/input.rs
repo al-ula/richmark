@@ -228,6 +228,7 @@ impl RichDocumentView {
         {
             self.active_chip_popover = None;
             self.selected_image = None;
+            self.pinned_hover_target = None;
             self.table_column_drag = Some(TableColumnDrag {
                 table_id: divider.table_id,
                 column_index: divider.column_index,
@@ -246,7 +247,8 @@ impl RichDocumentView {
             .with_components(&self.document.components)
             .with_optional_font_resolver(self.font_resolver.as_deref())
             .with_ui_font_family(self.last_ui_font_family.clone())
-            .with_image_assets(&self.asset_cache, self.asset_provider.is_some());
+            .with_image_assets(&self.asset_cache, self.asset_provider.is_some())
+            .with_image_dimensions(&self.premeasurement.image_dimensions);
         let hit = self.flow.hit_test_canvas(
             canvas_point,
             &self.document,
@@ -256,6 +258,7 @@ impl RichDocumentView {
         );
         let Some(hit) = self.map_source_canvas_hit(canvas_point.y, hit) else {
             self.selected_image = None;
+            self.pinned_hover_target = None;
             self.active_chip_popover = None;
             cx.notify();
             return;
@@ -266,6 +269,7 @@ impl RichDocumentView {
         {
             self.active_chip_popover = None;
             self.selected_image = None;
+            self.pinned_hover_target = None;
             self.dispatch_command(RichCommand::ToggleHeadingCollapsed(heading_id), cx);
             return;
         }
@@ -275,6 +279,7 @@ impl RichDocumentView {
         {
             self.active_chip_popover = None;
             self.selected_image = None;
+            self.pinned_hover_target = None;
             self.dispatch_command(RichCommand::ToggleChecklistItem(checklist_id), cx);
             return;
         }
@@ -289,6 +294,7 @@ impl RichDocumentView {
         {
             self.active_chip_popover = None;
             self.selected_image = None;
+            self.pinned_hover_target = Some(PinnedHoverTarget::Block(code_block_id));
             self.dispatch_command(RichCommand::CopyCodeBlock(code_block_id), cx);
             return;
         }
@@ -297,6 +303,7 @@ impl RichDocumentView {
         {
             self.active_chip_popover = None;
             self.selected_image = None;
+            self.pinned_hover_target = None;
             self.hovered_code_block = None;
             self.hovered_code_copy = None;
             self.hovered_code_delete = None;
@@ -308,6 +315,7 @@ impl RichDocumentView {
         {
             self.active_chip_popover = None;
             self.selected_image = None;
+            self.pinned_hover_target = Some(PinnedHoverTarget::Block(block_id));
             self.dispatch_command(RichCommand::ActivateCodeBlockLanguage { block_id }, cx);
             return;
         }
@@ -321,7 +329,8 @@ impl RichDocumentView {
         {
             self.active_chip_popover = None;
             self.selected_image = None;
-            self.show_horizontal_rule_action(block_id, cx);
+            self.update_selection(None, cx);
+            self.pinned_hover_target = Some(PinnedHoverTarget::Block(block_id));
             cx.notify();
             return;
         }
@@ -343,10 +352,11 @@ impl RichDocumentView {
             .and_then(|(_, _, object)| crate::model::anchors::footnote_reference_id(object));
         self.pending_chip = None;
         match clicked_object {
-            Some((block_id, object_id, InlineObject::Image { asset_id, .. }))
-                if self.policy.editing.enabled =>
-            {
-                if self.policy.can_resize_images() && !self.is_image_unavailable(&asset_id) {
+            Some((block_id, object_id, InlineObject::Image { asset_id, .. })) => {
+                if self.policy.editing.enabled
+                    && self.policy.can_resize_images()
+                    && !self.is_image_unavailable(&asset_id)
+                {
                     self.selected_image = Some(SelectedInlineImage {
                         block_id,
                         object_id,
@@ -355,12 +365,18 @@ impl RichDocumentView {
                     self.selected_image = None;
                 }
                 self.active_chip_popover = None;
-                self.show_image_action_bar(block_id, object_id, cx);
+                let has_menu = self.policy.editing.enabled
+                    || matches!(self.asset_cache.get(&asset_id), Some(LoadedAsset::Ready(_)));
+                self.pinned_hover_target = has_menu.then_some(PinnedHoverTarget::InlineObject {
+                    block_id,
+                    object_id,
+                });
             }
             Some((block_id, object_id, InlineObject::SmartChip { .. }))
                 if self.policy.can_activate_smart_chips() =>
             {
                 self.selected_image = None;
+                self.pinned_hover_target = None;
                 self.pending_chip = Some((block_id, object_id));
             }
             Some((block_id, object_id, InlineObject::Custom { kind, .. }))
@@ -368,11 +384,22 @@ impl RichDocumentView {
                     && kind.as_ref() == crate::model::components::DROPDOWN_KIND =>
             {
                 self.selected_image = None;
+                self.pinned_hover_target = None;
                 self.pending_chip = Some((block_id, object_id));
             }
             _ => {
                 self.selected_image = None;
                 self.active_chip_popover = None;
+                let clicked_code_block = (self.policy.can_copy_code()
+                    || self.policy.editing.enabled)
+                    .then(|| hit.pos.leaf_block_id())
+                    .flatten()
+                    .filter(|block_id| {
+                        self.document
+                            .find_block(*block_id)
+                            .is_some_and(|block| block.kind.code_block_data().is_some())
+                    });
+                self.pinned_hover_target = clicked_code_block.map(PinnedHoverTarget::Block);
             }
         }
 

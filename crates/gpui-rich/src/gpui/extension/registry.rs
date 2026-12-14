@@ -419,6 +419,73 @@ impl ExtensionRegistry {
             renderer.clear_cache();
         }
     }
+
+    pub(crate) fn leaf_height_estimator(&self) -> Option<crate::layout::flow::LeafHeightEstimator> {
+        if self.blocks.is_empty() {
+            return None;
+        }
+        let renderers: HashMap<&'static str, Rc<dyn ErasedBlockRenderer>> = self
+            .blocks
+            .iter()
+            .map(|(&kind, renderer)| (kind, Rc::clone(renderer)))
+            .collect();
+        Some(Rc::new(
+            move |block: &crate::model::block::BlockNode, max_width: f32, zoom: f32| {
+                let crate::model::block::BlockKind::Leaf { kind, data } = &block.kind else {
+                    return None;
+                };
+                let renderer = renderers.get(kind.as_ref())?;
+                renderer.estimate_leaf_height(block.id, data, max_width, zoom)
+            },
+        ))
+    }
+
+    pub(crate) fn premeasure_leaf_blocks(&self, document: &Document, cx: &mut App) {
+        if self.blocks.is_empty() {
+            return;
+        }
+        let mut grouped: HashMap<&'static str, Vec<(BlockId, &CustomPayload)>> = HashMap::new();
+        for block in &document.blocks {
+            collect_leaf_blocks_for_premeasurement(block, &self.blocks, &mut grouped);
+        }
+        for (kind, entries) in grouped {
+            if let Some(renderer) = self.blocks.get(kind) {
+                renderer.premeasure_leaf_blocks(&entries, cx);
+            }
+        }
+    }
+}
+
+fn collect_leaf_blocks_for_premeasurement<'doc>(
+    block: &'doc crate::model::block::BlockNode,
+    registered: &HashMap<&'static str, Rc<dyn ErasedBlockRenderer>>,
+    grouped: &mut HashMap<&'static str, Vec<(BlockId, &'doc CustomPayload)>>,
+) {
+    match &block.kind {
+        crate::model::block::BlockKind::Leaf { kind, data } => {
+            if let Some((&static_key, _)) = registered.get_key_value(kind.as_ref()) {
+                grouped
+                    .entry(static_key)
+                    .or_default()
+                    .push((block.id, data));
+            }
+        }
+        crate::model::block::BlockKind::Container { children, .. } => {
+            for child in children {
+                collect_leaf_blocks_for_premeasurement(child, registered, grouped);
+            }
+        }
+        crate::model::block::BlockKind::Grid { table, .. } => {
+            for row in &table.rows {
+                for cell in &row.cells {
+                    for child in &cell.blocks {
+                        collect_leaf_blocks_for_premeasurement(child, registered, grouped);
+                    }
+                }
+            }
+        }
+        crate::model::block::BlockKind::Text { .. } => {}
+    }
 }
 
 impl ClipboardCustomFormatter for ExtensionRegistry {

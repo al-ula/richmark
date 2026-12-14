@@ -47,7 +47,7 @@ impl RichDocumentElement {
                     let mut changed = false;
                     for (id, anchor, popup) in &bridges {
                         if !is_pointer_in_hover_bridge(*anchor, *popup, pointer) {
-                            changed |= view.overlays.remove(id);
+                            changed |= view.remove_overlay_without_notify(id);
                         }
                     }
                     if changed {

@@ -2,15 +2,24 @@
 
 mod render;
 
-use self::render::{
-    build_default_hover_popup, build_horizontal_rule_action_pill, build_image_action_bar,
-};
+use self::render::build_default_hover_popup;
 use super::*;
 use crate::gpui::overlay::{
-    HORIZONTAL_RULE_ACTION_OVERLAY_ID, HOVER_POPUP_OVERLAY_ID, IMAGE_ACTION_BAR_OVERLAY_ID,
-    OverlayAlign, OverlayAnchor, OverlayDismissPolicy, OverlayOffscreenBehavior, OverlayPlacement,
-    OverlayRenderContext, OverlaySide, OverlayZLayer,
+    HOVER_POPUP_OVERLAY_ID, OverlayAnchor, OverlayDismissPolicy, OverlayOffscreenBehavior,
+    OverlayPlacement, OverlayRenderContext, OverlayZLayer,
 };
+
+/// Identifies a document block or inline object whose hover menu is persisted by click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinnedHoverTarget {
+    /// A block-level component (such as a diagram, code block, equation block, or horizontal rule).
+    Block(BlockId),
+    /// An inline object (such as an inline image).
+    InlineObject {
+        block_id: BlockId,
+        object_id: InlineObjectId,
+    },
+}
 
 /// Payload passed to a host [`LinkEditHandler`] when editing an existing link.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -206,10 +215,14 @@ impl Default for HoverPopupState {
 }
 
 impl HoverPopupState {
-    pub(crate) fn clear_state(&mut self) {
+    pub(crate) fn clear_pending(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self._delay_task = Task::ready(());
         self.pending_target = None;
+    }
+
+    pub(crate) fn clear_state(&mut self) {
+        self.clear_pending();
         self.active_target = None;
     }
 }
@@ -220,98 +233,121 @@ impl RichDocumentView {
         self.hover_popup.link_edit_handler = handler;
     }
 
-    /// Registers a host callback invoked when the user clicks Edit on a selected image bar.
+    /// Registers a host callback invoked when the user clicks Edit on an image hover menu.
     pub fn set_image_edit_handler(&mut self, handler: Option<ImageEditHandler>) {
         self.hover_popup.image_edit_handler = handler;
     }
 
-    /// Shows the compact icon action bar above a selected inline image.
-    pub(crate) fn show_image_action_bar(
+    /// Returns the block or inline object whose hover menu is currently persisted by click.
+    pub const fn pinned_hover_target(&self) -> Option<PinnedHoverTarget> {
+        self.pinned_hover_target
+    }
+
+    /// Returns `true` when `block_id` currently has its hover menu persisted by click.
+    pub fn is_block_menu_pinned(&self, block_id: BlockId) -> bool {
+        self.pinned_hover_target == Some(PinnedHoverTarget::Block(block_id))
+    }
+
+    /// Returns `true` when the given inline object currently has its hover menu persisted by click.
+    pub fn is_inline_menu_pinned(&self, block_id: BlockId, object_id: InlineObjectId) -> bool {
+        self.pinned_hover_target
+            == Some(PinnedHoverTarget::InlineObject {
+                block_id,
+                object_id,
+            })
+    }
+
+    /// Persists the hover menu for `block_id` until dismissed.
+    pub fn pin_block_menu(&mut self, block_id: BlockId, cx: &mut Context<Self>) {
+        let next = Some(PinnedHoverTarget::Block(block_id));
+        if self.pinned_hover_target != next {
+            self.pinned_hover_target = next;
+            cx.notify();
+        }
+    }
+
+    /// Persists the hover menu for an inline object until dismissed.
+    pub fn pin_inline_menu(
         &mut self,
         block_id: BlockId,
         object_id: InlineObjectId,
         cx: &mut Context<Self>,
     ) {
-        if !self.policy.editing.enabled {
-            return;
-        }
-        let has_edit_handler = self.hover_popup.image_edit_handler.is_some();
-        let spec = OverlaySpec::new(
-            IMAGE_ACTION_BAR_OVERLAY_ID,
-            OverlayAnchor::InlineObject {
-                block_id,
-                object_id,
-            },
-            move |overlay: &OverlayRenderContext<'_>, _window: &mut Window, _cx: &mut App| {
-                build_image_action_bar(
-                    block_id,
-                    object_id,
-                    has_edit_handler,
-                    overlay.view.clone(),
-                    overlay.theme,
-                )
-            },
-        )
-        .with_placement(
-            OverlayPlacement::above_center()
-                .with_gap_px(6.0)
-                .with_offscreen(OverlayOffscreenBehavior::Dismiss),
-        )
-        .with_z_layer(OverlayZLayer::Interactive)
-        .with_dismiss_policy(OverlayDismissPolicy {
-            on_outside_click: true,
-            on_blur: true,
-            on_scroll: true,
-            on_selection_change: false,
-            on_document_edit: true,
-            hover_bridge: false,
+        let next = Some(PinnedHoverTarget::InlineObject {
+            block_id,
+            object_id,
         });
-        self.set_overlay(spec, cx);
-    }
-
-    /// Dismisses the selected image action bar if visible.
-    pub(crate) fn dismiss_image_action_bar(&mut self, cx: &mut Context<Self>) {
-        if self
-            .overlays
-            .remove(&OverlayId::from(IMAGE_ACTION_BAR_OVERLAY_ID))
-        {
+        if self.pinned_hover_target != next {
+            self.pinned_hover_target = next;
             cx.notify();
         }
     }
 
-    /// Shows the compact delete action pill above a clicked horizontal rule leaf block.
-    pub(crate) fn show_horizontal_rule_action(
+    /// Clears any click-persisted hover menu.
+    pub fn clear_pinned_menu(&mut self, cx: &mut Context<Self>) {
+        if self.pinned_hover_target.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Persists `block_id`'s hover menu in response to a click on a hosted custom block element,
+    /// dismissing unrelated ephemeral overlays and optionally returning focus to the document view.
+    pub fn activate_hosted_block_menu(
         &mut self,
         block_id: BlockId,
+        focus_document: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.policy.editing.enabled {
-            return;
+        if focus_document {
+            window.focus(&self.focus_handle, cx);
+            self.update_selection(None, cx);
         }
-        let spec = OverlaySpec::new(
-            HORIZONTAL_RULE_ACTION_OVERLAY_ID,
-            OverlayAnchor::Block { block_id },
-            move |overlay: &OverlayRenderContext<'_>, _window: &mut Window, _cx: &mut App| {
-                build_horizontal_rule_action_pill(block_id, overlay.view.clone(), overlay.theme)
-            },
-        )
-        .with_placement(OverlayPlacement {
-            preferred_side: OverlaySide::Above,
-            align: OverlayAlign::End,
-            gap_px: 4.0,
-            offscreen: OverlayOffscreenBehavior::Dismiss,
-            ..OverlayPlacement::below_start()
-        })
-        .with_z_layer(OverlayZLayer::Interactive)
-        .with_dismiss_policy(OverlayDismissPolicy {
-            on_outside_click: true,
-            on_blur: true,
-            on_scroll: true,
-            on_selection_change: false,
-            on_document_edit: true,
-            hover_bridge: false,
-        });
-        self.set_overlay(spec, cx);
+        self.dismiss_hover_popup(cx);
+        self.dismiss_table_controls(cx);
+        self.dismiss_selection_toolbar(cx);
+        self.dismiss_overlays_where(|spec| spec.dismiss.on_outside_click, cx);
+        let cleared_other =
+            self.selected_image.take().is_some() || self.active_chip_popover.take().is_some();
+        let next = Some(PinnedHoverTarget::Block(block_id));
+        let changed = self.pinned_hover_target != next || cleared_other;
+        self.pinned_hover_target = next;
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn clear_hover_and_pin_state(&mut self) {
+        self.selected_image = None;
+        self.hovered_image = None;
+        self.hovered_image_handle = None;
+        self.hovered_code_block = None;
+        self.hovered_code_copy = None;
+        self.hovered_code_delete = None;
+        self.hovered_code_language = None;
+        self.hovered_horizontal_rule = None;
+        self.pinned_hover_target = None;
+    }
+
+    pub(crate) fn prune_stale_pinned_hover_target(&mut self) {
+        let still_exists = match self.pinned_hover_target {
+            None => return,
+            Some(PinnedHoverTarget::Block(block_id)) => {
+                self.document.find_block(block_id).is_some()
+            }
+            Some(PinnedHoverTarget::InlineObject {
+                block_id,
+                object_id,
+            }) => self
+                .document
+                .find_block(block_id)
+                .and_then(|block| block.kind.inline_content())
+                .and_then(|inline| inline.object_by_id(object_id))
+                .is_some(),
+        };
+        if !still_exists {
+            self.pinned_hover_target = None;
+        }
     }
 
     /// Returns the currently displayed hover popup target, if any.
@@ -457,24 +493,32 @@ impl RichDocumentView {
             self.dismiss_hover_popup(cx);
             return;
         }
+
+        let overlay_id = OverlayId::from(HOVER_POPUP_OVERLAY_ID);
+        let has_active_overlay =
+            self.hover_popup.active_target.is_some() && self.overlays.contains(&overlay_id);
+
         let Some(target) = next_target else {
-            self.dismiss_hover_popup(cx);
+            if has_active_overlay {
+                // Keep an active hover-bridge popup alive while the pointer crosses into it;
+                // the hover-bridge mouse handler dismisses the overlay once the pointer leaves.
+                self.hover_popup.clear_pending();
+            } else {
+                self.dismiss_hover_popup(cx);
+            }
             return;
         };
 
-        let overlay_id = OverlayId::from(HOVER_POPUP_OVERLAY_ID);
-        if self.hover_popup.active_target.as_ref() == Some(&target)
-            && self.overlays.contains(&overlay_id)
-        {
+        if has_active_overlay && self.hover_popup.active_target.as_ref() == Some(&target) {
+            self.hover_popup.clear_pending();
             return;
         }
         if self.hover_popup.pending_target.as_ref() == Some(&target) {
             return;
         }
 
-        // Switching to a different hover target dismisses the previous popup first.
-        if self.hover_popup.active_target.take().is_some() && self.overlays.remove(&overlay_id) {
-            cx.notify();
+        if !has_active_overlay {
+            self.hover_popup.active_target = None;
         }
 
         self.hover_popup.generation = self.hover_popup.generation.wrapping_add(1);

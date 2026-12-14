@@ -564,7 +564,8 @@ enum CompiledDiagram {
 mod runtime;
 use runtime::{
     ActiveLabelEdit, BackgroundRenderOutcome, LastValidDiagram, MermaidBlockRenderer,
-    MermaidRuntimeState, SplitDragState, measure_diagram_body_height, measure_source_body_height,
+    MermaidRuntimeState, PremeasuredDiagram, SplitDragState, measure_block_size,
+    measure_source_body_height, schedule_diagram_premeasurement,
 };
 
 mod block_renderer;

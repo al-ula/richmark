@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::StatefulInteractiveElement;
 
 impl BlockRenderer for EquationBlockRenderer {
     type Spec = EquationBlockSpec;
@@ -55,17 +56,21 @@ impl BlockRenderer for EquationBlockRenderer {
             options_hash,
         };
 
-        let (policy, parent_view, mode, copied) = {
+        let (policy, parent_view, mode, copied, hovered, pinned) = {
             let mut runtime = self.state.borrow_mut();
             runtime.block_options_hash.insert(block_id, options_hash);
             let parent = runtime.parent_view.clone();
-            let policy = parent
+            let (policy, pinned) = parent
                 .upgrade()
-                .map(|view| view.read(cx).policy())
-                .unwrap_or_else(InteractionPolicy::viewer);
+                .map(|view| {
+                    let view = view.read(cx);
+                    (view.policy(), view.is_block_menu_pinned(block_id))
+                })
+                .unwrap_or_else(|| (InteractionPolicy::viewer(), false));
             let mode = runtime.view_mode(block_id);
             let copied = runtime.copied_block == Some(block_id);
-            (policy, parent, mode, copied)
+            let hovered = runtime.hovered_block == Some(block_id);
+            (policy, parent, mode, copied, hovered, pinned)
         };
 
         let total_w: f32 = context.bounds.size.width.into();
@@ -110,7 +115,11 @@ impl BlockRenderer for EquationBlockRenderer {
 
         if mode == EquationViewMode::Rendered {
             let can_edit = policy.editing.enabled;
-            let parent_for_click = parent_view.clone();
+            let has_menu = can_edit || policy.can_copy_code();
+            let show_controls = has_menu && (hovered || copied || pinned);
+            let hover_state = Rc::clone(&self.state);
+            let hover_parent = parent_view.clone();
+            let click_parent = parent_view.clone();
             let rendered_hover_bg = eq_theme.rendered_hover_background;
             let mut rendered_card = div()
                 .id(("equation-block-card", block_id.0))
@@ -121,21 +130,64 @@ impl BlockRenderer for EquationBlockRenderer {
                 .items_center()
                 .justify_center()
                 .hover(move |style| style.bg(rendered_hover_bg))
+                .on_hover(move |is_hovered, _window, cx| {
+                    let changed = {
+                        let mut runtime = hover_state.borrow_mut();
+                        if *is_hovered {
+                            if runtime.hovered_block != Some(block_id) {
+                                runtime.hovered_block = Some(block_id);
+                                true
+                            } else {
+                                false
+                            }
+                        } else if runtime.hovered_block == Some(block_id) {
+                            runtime.hovered_block = None;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if changed && let Some(view) = hover_parent.upgrade() {
+                        view.update(cx, |_, cx| cx.notify());
+                    }
+                })
                 .child(formula_body);
 
-            if can_edit {
+            if pinned {
+                rendered_card = rendered_card.bg(rendered_hover_bg);
+            }
+
+            if show_controls {
+                rendered_card = rendered_card.child(build_rendered_hover_menu(
+                    block_id,
+                    &context.data.source,
+                    copied,
+                    policy,
+                    zoom,
+                    theme,
+                    Rc::clone(&self.state),
+                    parent_view,
+                ));
+            }
+
+            if has_menu {
                 rendered_card = rendered_card.cursor_pointer().on_mouse_down(
                     MouseButton::Left,
-                    move |_event, _window, cx| {
-                        if let Some(view) = parent_for_click.upgrade() {
+                    move |event, window, cx| {
+                        if let Some(view) = click_parent.upgrade() {
                             view.update(cx, |view, cx| {
-                                view.dispatch_extension_command(
-                                    SetEquationViewMode {
-                                        block_id,
-                                        mode: EquationViewMode::Edit,
-                                    },
-                                    cx,
-                                );
+                                if can_edit && event.click_count >= 2 {
+                                    view.activate_hosted_block_menu(block_id, false, window, cx);
+                                    view.dispatch_extension_command(
+                                        SetEquationViewMode {
+                                            block_id,
+                                            mode: EquationViewMode::Edit,
+                                        },
+                                        cx,
+                                    );
+                                } else {
+                                    view.activate_hosted_block_menu(block_id, true, window, cx);
+                                }
                             });
                         }
                         cx.stop_propagation();
@@ -189,12 +241,14 @@ impl BlockRenderer for EquationBlockRenderer {
             block_id,
             &context.data.source,
             copied,
+            policy.editing.enabled,
             zoom,
             theme,
             Rc::clone(&self.state),
-            parent_view,
+            parent_view.clone(),
         );
         let editor_h = measure_block_editor_height(&context.data.source, total_w, zoom);
+        let edit_card_parent = parent_view;
 
         let edit_card = div()
             .id(("equation-block-edit-card", block_id.0))
@@ -207,6 +261,14 @@ impl BlockRenderer for EquationBlockRenderer {
             .border_1()
             .border_color(eq_theme.card_border)
             .bg(eq_theme.card_background)
+            .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+                if let Some(view) = edit_card_parent.upgrade() {
+                    view.update(cx, |view, cx| {
+                        view.activate_hosted_block_menu(block_id, false, window, cx);
+                    });
+                }
+                cx.stop_propagation();
+            })
             .child(header)
             .child(
                 div()

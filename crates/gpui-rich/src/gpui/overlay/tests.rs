@@ -1,4 +1,5 @@
 use super::*;
+use crate::layout::geometry::{Point, Rect, Size};
 
 #[test]
 fn placement_flips_above_when_bottom_overflows() {
@@ -89,5 +90,30 @@ fn hover_bridge_tracks_interpolated_gap_not_bounding_box() {
         anchor,
         popup,
         Point::new(110.0, 10.0),
+    ));
+}
+
+#[test]
+fn hover_bridge_keeps_diagonal_path_to_wider_popup_open() {
+    let anchor = Rect::new(10.0, 10.0, 95.0, 18.0);
+    let popup = Rect::new(10.0, 34.0, 255.0, 34.0);
+    // Diagonal movement from link center toward right-side action buttons exits anchor.right()
+    // slightly above anchor.bottom(), and must remain inside the corridor.
+    assert!(is_pointer_in_hover_bridge(
+        anchor,
+        popup,
+        Point::new(114.0, 27.0),
+    ));
+    // Moving straight down across the vertical gap stays inside.
+    assert!(is_pointer_in_hover_bridge(
+        anchor,
+        popup,
+        Point::new(50.0, 31.0),
+    ));
+    // Moving far to the right of the anchor above the diagonal corridor leaves the bridge.
+    assert!(!is_pointer_in_hover_bridge(
+        anchor,
+        popup,
+        Point::new(220.0, 15.0),
     ));
 }

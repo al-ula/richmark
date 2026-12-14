@@ -144,3 +144,61 @@ fn text_range_rect_in_visible_tracks_nested_block_ranges() {
     assert!(link_rect.right() <= block_rect.right() + 0.5);
     assert!(link_rect.y >= block_rect.y && link_rect.bottom() <= block_rect.bottom() + 0.5);
 }
+
+#[test]
+fn offscreen_image_and_leaf_height_hints_update_height_index_without_measuring() {
+    use crate::model::inline::{ImageAssetId, InlineObject, InlineVAlign};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let mut doc = Document::new();
+    let image_id = ImageAssetId::new("diagram-photo.png").expect("image asset id");
+    let mut image_inline = InlineContent::empty();
+    image_inline.push_object(
+        InlineObject::Image {
+            asset_id: image_id.clone(),
+            width_pt: 0.0,
+            height_pt: 0.0,
+            alt: "hero".to_owned(),
+            valign: InlineVAlign::Baseline,
+        },
+        crate::model::style::InlineStyle::default(),
+    );
+    let image_block = doc.add_paragraph(image_inline, BlockStyle::default());
+    let leaf_block = doc.alloc_block_id();
+    doc.push_block(BlockNode::new(
+        leaf_block,
+        BlockKind::Leaf {
+            kind: "mermaid".into(),
+            data: crate::model::payload::CustomPayload::from_json(serde_json::json!({})),
+        },
+        BlockStyle::default(),
+    ));
+    let tail_block = doc.add_paragraph(InlineContent::plain("Tail"), BlockStyle::default());
+
+    let leaf_height = Rc::new(Cell::new(160.0f32));
+    let leaf_height_for_estimator = Rc::clone(&leaf_height);
+    let mut flow = FlowLayout::<MockBackend>::default();
+    flow.set_leaf_height_estimator(Some(Rc::new(move |block, _max_width, _zoom| {
+        (block.id == leaf_block).then(|| leaf_height_for_estimator.get())
+    })));
+    flow.sync_document(&doc, 600.0, 1.0);
+
+    assert!(!flow.is_block_measured(&doc, image_block));
+    assert!(!flow.is_block_measured(&doc, leaf_block));
+    let initial_tail_y = flow.block_y_by_id(tail_block).expect("initial tail y");
+
+    // Precomputed 1000x500 image fits inside ~456px column width -> ~228px height, taller than
+    // the 150pt (200px) placeholder; precomputed diagram grows from 160px to 320px.
+    assert!(flow.set_image_dimensions(image_id, Size::new(1000.0, 500.0)));
+    leaf_height.set(320.0);
+    assert!(flow.refresh_unmeasured_block_estimates(&doc, 600.0, 1.0, &[image_block, leaf_block]));
+
+    assert!(!flow.is_block_measured(&doc, image_block));
+    assert!(!flow.is_block_measured(&doc, leaf_block));
+    let updated_tail_y = flow.block_y_by_id(tail_block).expect("updated tail y");
+    assert!(
+        updated_tail_y > initial_tail_y + 150.0,
+        "expected off-screen height updates to advance downstream Y: {initial_tail_y} -> {updated_tail_y}"
+    );
+}

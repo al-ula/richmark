@@ -1,8 +1,7 @@
 use super::*;
 use crate::gpui::icons::{
     IconPainter, icon_canvas, paint_arrow_down_icon, paint_copy_icon, paint_edit_icon,
-    paint_external_link_icon, paint_magnifying_glass, paint_return_up_icon, paint_trash_icon,
-    paint_unlink_icon,
+    paint_external_link_icon, paint_return_up_icon, paint_trash_icon, paint_unlink_icon,
 };
 use gpui_kit::StatefulInteractiveElement as _;
 
@@ -39,129 +38,6 @@ fn hover_icon_button(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_event, window, cx| on_click(window, cx))
         .child(icon_canvas(13.0, painter))
-        .into_any_element()
-}
-
-pub(super) fn build_image_action_bar(
-    block_id: BlockId,
-    object_id: InlineObjectId,
-    has_edit_handler: bool,
-    view: Entity<RichDocumentView>,
-    theme: &RichTheme,
-) -> AnyElement {
-    let ui = &theme.ui;
-    let mut bar = div()
-        .id("rich-image-action-bar")
-        .p(px(3.0))
-        .bg(ui.popover_background)
-        .border_1()
-        .border_color(ui.popover_border)
-        .rounded(px(ui.popover_radius))
-        .shadow(ui.popover_shadow.clone())
-        .font_family(ui.font_family.clone())
-        .flex()
-        .items_center()
-        .gap(px(2.0))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-
-    if has_edit_handler {
-        let edit_view = view.clone();
-        bar = bar.child(hover_icon_button(
-            "img-action-edit",
-            paint_edit_icon,
-            false,
-            theme,
-            move |_window, cx| {
-                edit_view.update(cx, |this, cx| {
-                    let info = this
-                        .document
-                        .find_block(block_id)
-                        .and_then(|block| block.kind.inline_content())
-                        .and_then(|inline| inline.object_by_id(object_id))
-                        .and_then(|entry| match &entry.object {
-                            InlineObject::Image { asset_id, alt, .. } => Some(ImageEditRequest {
-                                block_id,
-                                object_id,
-                                source: asset_id.as_str().to_owned(),
-                                alt: alt.clone(),
-                            }),
-                            _ => None,
-                        });
-                    this.dismiss_image_action_bar(cx);
-                    if let (Some(request), Some(handler)) =
-                        (info, this.hover_popup.image_edit_handler.clone())
-                    {
-                        handler(&request, this, cx);
-                    }
-                });
-            },
-        ));
-    }
-
-    let zoom_view = view.clone();
-    bar = bar.child(hover_icon_button(
-        "img-action-zoom",
-        paint_magnifying_glass,
-        false,
-        theme,
-        move |_window, cx| {
-            zoom_view.update(cx, |this, cx| {
-                this.dismiss_image_action_bar(cx);
-                this.open_image_zoom_overlay(block_id, object_id, cx);
-            });
-        },
-    ));
-
-    let del_view = view;
-    bar = bar.child(hover_icon_button(
-        "img-action-delete",
-        paint_trash_icon,
-        true,
-        theme,
-        move |_window, cx| {
-            del_view.update(cx, |this, cx| {
-                this.dispatch_command(
-                    RichCommand::DeleteInlineObject {
-                        block_id,
-                        object_id,
-                    },
-                    cx,
-                );
-            });
-        },
-    ));
-
-    bar.into_any_element()
-}
-
-pub(super) fn build_horizontal_rule_action_pill(
-    block_id: BlockId,
-    view: Entity<RichDocumentView>,
-    theme: &RichTheme,
-) -> AnyElement {
-    let ui = &theme.ui;
-    div()
-        .id(("rich-hr-action-pill", block_id.0))
-        .p(px(3.0))
-        .bg(ui.popover_background)
-        .border_1()
-        .border_color(ui.popover_border)
-        .rounded(px(ui.popover_radius))
-        .shadow(ui.popover_shadow.clone())
-        .flex()
-        .items_center()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(hover_icon_button(
-            "hr-action-delete",
-            paint_trash_icon,
-            true,
-            theme,
-            move |_window, cx| {
-                view.update(cx, |this, cx| {
-                    this.dispatch_command(RichCommand::DeleteBlock { block_id }, cx);
-                });
-            },
-        ))
         .into_any_element()
 }
 

@@ -13,46 +13,35 @@ impl<S: BlockSpec<Shape = block_shape::Leaf, Data = MermaidData>> BlockRenderer
         _window: &Window,
     ) -> Size {
         let block_id = context.block_id();
-        let data = context.data();
-        let max_width = context.max_width();
-        let zoom = context.zoom();
         let mut runtime = self.state.borrow_mut();
-        let width = max_width.max(120.0);
-        let header_h = pt_to_px(CARD_HEADER_HEIGHT_PT, zoom);
-
-        let body_height = match runtime.view_mode(block_id) {
-            MermaidViewMode::Source => measure_source_body_height(&data.source, width, zoom),
-            MermaidViewMode::Diagram => {
-                measure_diagram_body_height(&runtime, block_id, data, width, zoom, false)
-            }
-            MermaidViewMode::Split => {
-                let side_by_side = width >= pt_to_px(SPLIT_MIN_SIDE_BY_SIDE_WIDTH_PT, zoom);
-                if side_by_side {
-                    let divider_w = pt_to_px(SPLIT_DIVIDER_HIT_PT, zoom);
-                    let ratio = runtime.split_ratio(block_id);
-                    let left_w = ((width - divider_w) * ratio).max(100.0);
-                    let right_w = (width - divider_w - left_w).max(100.0);
-                    let source_h = measure_source_body_height(&data.source, left_w, zoom);
-                    let diagram_h =
-                        measure_diagram_body_height(&runtime, block_id, data, right_w, zoom, true);
-                    source_h
-                        .max(diagram_h)
-                        .max(pt_to_px(SPLIT_MIN_BODY_HEIGHT_PT, zoom))
-                } else {
-                    let source_h = measure_source_body_height(&data.source, width, zoom);
-                    let diagram_h =
-                        measure_diagram_body_height(&runtime, block_id, data, width, zoom, true);
-                    source_h + diagram_h + 1.0
-                }
-            }
-        };
-
-        let height = header_h + body_height;
+        let (width, height) = measure_block_size(
+            &runtime,
+            block_id,
+            context.data(),
+            context.max_width(),
+            context.zoom(),
+        );
         runtime.block_measured_height.insert(block_id, height);
-        Size::new(
-            width,
-            height.max(pt_to_px(CARD_HEADER_HEIGHT_PT + 32.0, zoom)),
-        )
+        Size::new(width, height)
+    }
+
+    fn estimate_leaf_height(
+        &self,
+        context: crate::gpui::extension::BlockLeafMeasureContext<'_, MermaidData>,
+    ) -> Option<f32> {
+        let runtime = self.state.borrow();
+        let (_, height) = measure_block_size(
+            &runtime,
+            context.block_id(),
+            context.data(),
+            context.max_width(),
+            context.zoom(),
+        );
+        Some(height)
+    }
+
+    fn premeasure_leaf_blocks(&self, blocks: &[(BlockId, &MermaidData)], cx: &mut App) {
+        schedule_diagram_premeasurement(&self.state, blocks, cx);
     }
 
     fn render(
@@ -78,19 +67,22 @@ impl<S: BlockSpec<Shape = block_shape::Leaf, Data = MermaidData>> BlockRenderer
             theme_hash,
         };
 
-        let (policy, parent_view, mode, copied, hovered, split_ratio) = {
+        let (policy, parent_view, mode, copied, hovered, pinned, split_ratio) = {
             let mut runtime = self.state.borrow_mut();
             runtime.block_theme_hash.insert(block_id, theme_hash);
             let parent = runtime.parent_view.clone();
-            let policy = parent
+            let (policy, pinned) = parent
                 .upgrade()
-                .map(|view| view.read(cx).policy())
-                .unwrap_or_else(InteractionPolicy::viewer);
+                .map(|view| {
+                    let view = view.read(cx);
+                    (view.policy(), view.is_block_menu_pinned(block_id))
+                })
+                .unwrap_or_else(|| (InteractionPolicy::viewer(), false));
             let mode = runtime.view_mode(block_id);
             let copied = runtime.copied_block == Some(block_id);
             let hovered = runtime.hovered_block == Some(block_id);
             let split_ratio = runtime.split_ratio(block_id);
-            (policy, parent, mode, copied, hovered, split_ratio)
+            (policy, parent, mode, copied, hovered, pinned, split_ratio)
         };
 
         let needs_source_editor = matches!(mode, MermaidViewMode::Source | MermaidViewMode::Split);
@@ -431,7 +423,7 @@ impl<S: BlockSpec<Shape = block_shape::Leaf, Data = MermaidData>> BlockRenderer
             &context.data.source,
             mode,
             copied,
-            hovered || copied,
+            hovered || copied || pinned,
             zoom_target,
             policy,
             zoom,
@@ -443,7 +435,8 @@ impl<S: BlockSpec<Shape = block_shape::Leaf, Data = MermaidData>> BlockRenderer
         );
 
         let hover_state = Rc::clone(&self.state);
-        let hover_parent = parent_view;
+        let hover_parent = parent_view.clone();
+        let click_parent = parent_view;
         let mermaid_theme = MermaidTheme::resolve(theme);
         let card = div()
             .id(("mermaid-card", block_id.0))
@@ -457,6 +450,14 @@ impl<S: BlockSpec<Shape = block_shape::Leaf, Data = MermaidData>> BlockRenderer
             .border_1()
             .border_color(mermaid_theme.card_border)
             .bg(mermaid_theme.card_background)
+            .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+                if let Some(view) = click_parent.upgrade() {
+                    view.update(cx, |view, cx| {
+                        view.activate_hosted_block_menu(block_id, true, window, cx);
+                    });
+                }
+                cx.stop_propagation();
+            })
             .on_hover(move |is_hovered, _window, cx| {
                 let changed = {
                     let mut runtime = hover_state.borrow_mut();

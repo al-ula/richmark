@@ -231,6 +231,28 @@ pub trait BlockRenderer: 'static {
         Size::new(context.max_width(), pt_to_px(44.0, context.zoom()))
     }
 
+    /// Estimates the height (in pixels) of an off-screen custom leaf block (`block_shape::Leaf`)
+    /// without requiring a GPUI [`Window`].
+    ///
+    /// Returning `Some(height)` overrides the default unmeasured height in
+    /// [`crate::layout::flow::FlowLayout`] so scrollbar size and scroll anchoring stay accurate
+    /// before the block enters the viewport.
+    fn estimate_leaf_height(
+        &self,
+        _context: BlockLeafMeasureContext<'_, <Self::Spec as BlockSpec>::Data>,
+    ) -> Option<f32> {
+        None
+    }
+
+    /// Optionally schedules background dimension pre-measurement for off-screen custom leaf
+    /// blocks of this kind while deferring full rendering until viewport entry.
+    fn premeasure_leaf_blocks(
+        &self,
+        _blocks: &[(BlockId, &<Self::Spec as BlockSpec>::Data)],
+        _cx: &mut App,
+    ) {
+    }
+
     /// Measures chrome insets (in pixels) reserved around a custom text, container, or grid block.
     fn measure_chrome(
         &self,

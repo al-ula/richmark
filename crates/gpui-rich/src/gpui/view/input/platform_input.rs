@@ -239,7 +239,8 @@ impl EntityInputHandler for RichDocumentView {
             .with_components(&self.document.components)
             .with_optional_font_resolver(self.font_resolver.as_deref())
             .with_ui_font_family(self.last_ui_font_family.clone())
-            .with_image_assets(&self.asset_cache, self.asset_provider.is_some());
+            .with_image_assets(&self.asset_cache, self.asset_provider.is_some())
+            .with_image_dimensions(&self.premeasurement.image_dimensions);
         let canvas_rect = self.flow.range_bounds_in_block(
             block_id,
             committed_range,
@@ -275,7 +276,8 @@ impl EntityInputHandler for RichDocumentView {
             .with_components(&self.document.components)
             .with_optional_font_resolver(self.font_resolver.as_deref())
             .with_ui_font_family(self.last_ui_font_family.clone())
-            .with_image_assets(&self.asset_cache, self.asset_provider.is_some());
+            .with_image_assets(&self.asset_cache, self.asset_provider.is_some())
+            .with_image_dimensions(&self.premeasurement.image_dimensions);
         let hit = self.flow.hit_test_canvas(
             canvas_point,
             &self.document,
