@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.al_ula.Richmark</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <name>Richmark</name>
+  <summary>Source-preserving Markdown editor</summary>
+  <description>
+    <p>
+      Richmark is a desktop Markdown editor with rich document editing and lossless source projection.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.al_ula.Richmark.desktop</launchable>
+  <url type="homepage">https://github.com/al-ula/richmark</url>
+  <provides>
+    <binary>richmark</binary>
+  </provides>
+  <content_rating type="oars-1.1" />
+</component>

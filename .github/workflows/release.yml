@@ -13,8 +13,8 @@ env:
 
 jobs:
   release:
-    name: Build Linux binary & create GitHub Release
-    runs-on: ubuntu-latest
+    name: Build Linux artifacts & create GitHub Release
+    runs-on: ubuntu-22.04
     permissions:
       contents: write
     steps:
@@ -23,6 +23,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
+            appstream \
+            desktop-file-utils \
+            librsvg2-bin \
             pkg-config \
             libfontconfig1-dev \
             libfreetype6-dev \
@@ -33,25 +36,52 @@ jobs:
             libxcb-xkb-dev \
             libxkbcommon-dev \
             libxkbcommon-x11-dev \
-            libvulkan-dev
+            libvulkan-dev \
+            zsync
       - name: Set up Rust toolchain
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: gpui-linux
+          shared-key: gpui-linux-22.04
       - name: Build release binary
         run: cargo build -p richmark --release --locked
-      - name: Package Linux artifact
+      - name: Package Linux tarball
         run: |
           mkdir -p dist
           archive="richmark-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu.tar.gz"
           tar -czf "dist/${archive}" -C target/release richmark
           (cd dist && sha256sum "${archive}" > "${archive}.sha256")
+      - name: Package Linux AppImage & zsync
+        run: |
+          ./crates/richmark/packaging/linux/build-appimage.sh \
+            --version "${GITHUB_REF_NAME}" \
+            --binary target/release/richmark \
+            --out-dir dist \
+            --repo "${GITHUB_REPOSITORY}" \
+            --download-appimagetool
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          mkdir -p dist
+          version="${GITHUB_REF_NAME#v}"
+          awk -v prefix="## [${version}]" '
+            BEGIN { in_section = 0 }
+            !in_section && index($0, prefix) == 1 && (length($0) == length(prefix) || substr($0, length(prefix) + 1, 1) == " ") {
+              in_section = 1
+              next
+            }
+            in_section && ($0 ~ "^## \\[" || $0 ~ "^\\[[^]]+\\]: ") { exit }
+            in_section { print }
+          ' CHANGELOG.md | sed -e '/./,$!d' -e ':a' -e '/^\n*$/{$d;N;ba' -e '}' > dist/RELEASE_NOTES.md
+          if [[ ! -s dist/RELEASE_NOTES.md ]]; then
+            echo "error: no changelog section found for version '${version}' in CHANGELOG.md" >&2
+            exit 1
+          fi
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           archive="richmark-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu.tar.gz"
+          appimage="Richmark-${GITHUB_REF_NAME}-x86_64.AppImage"
           prerelease_args=()
           if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
             prerelease_args+=(--prerelease)
@@ -59,6 +89,9 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" \
             "dist/${archive}" \
             "dist/${archive}.sha256" \
+            "dist/${appimage}" \
+            "dist/${appimage}.zsync" \
+            "dist/${appimage}.sha256" \
             --title "Richmark ${GITHUB_REF_NAME}" \
-            --generate-notes \
+            --notes-file dist/RELEASE_NOTES.md \
             "${prerelease_args[@]}"

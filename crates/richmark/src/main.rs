@@ -74,6 +74,7 @@ fn main() {
                 });
             let options = WindowOptions {
                 window_bounds: Some(window_bounds),
+                app_id: Some("io.github.al_ula.Richmark".to_owned()),
                 ..TitleBar::window_options()
             };
 

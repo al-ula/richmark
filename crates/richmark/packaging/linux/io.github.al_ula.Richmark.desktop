@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Richmark
+GenericName=Markdown Editor
+Comment=Source-preserving Markdown editor
+Exec=richmark %F
+Icon=richmark
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/markdown;text/x-markdown;text/plain;
+StartupNotify=true
+StartupWMClass=io.github.al_ula.Richmark
+Keywords=markdown;editor;notes;writing;

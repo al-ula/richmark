@@ -21,6 +21,10 @@ build:
 build-release:
     cargo build -p richmark --release -j {{jobs}}
 
+# Build the Linux x86_64 AppImage and zsync update metadata
+package-appimage:
+    ./crates/richmark/packaging/linux/build-appimage.sh --download-appimagetool --jobs {{jobs}}
+
 # Build the Richmark WebAssembly bundle
 web-build:
     {{web}}/build.sh
