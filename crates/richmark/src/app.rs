@@ -64,6 +64,7 @@ pub struct RichmarkApp {
     pub(crate) book_index: BookIndexHandle,
     pub(crate) navigation_history: NavigationHistory,
     footer_visible: bool,
+    always_show_tab_bar: bool,
     soft_breaks_visible: bool,
     hard_break_markers_visible: bool,
     collapsible_headings: bool,
@@ -234,6 +235,7 @@ impl RichmarkApp {
             book_index,
             navigation_history: NavigationHistory::default(),
             footer_visible: true,
+            always_show_tab_bar: false,
             soft_breaks_visible: false,
             hard_break_markers_visible: false,
             collapsible_headings: true,
@@ -295,6 +297,7 @@ impl RichmarkApp {
             AppCommand::AssignTheme { .. }
                 | AppCommand::SetThemeSelection(_)
                 | AppCommand::SetFooterVisible(_)
+                | AppCommand::SetAlwaysShowTabBar(_)
                 | AppCommand::SetSoftBreaksVisible(_)
                 | AppCommand::SetHardBreakMarkersVisible(_)
                 | AppCommand::SetCollapsibleHeadings(_)
@@ -419,6 +422,10 @@ impl RichmarkApp {
 
                 if self.footer_visible != defaults.footer_visible {
                     self.footer_visible = defaults.footer_visible;
+                    changed = true;
+                }
+                if self.always_show_tab_bar != defaults.always_show_tab_bar {
+                    self.always_show_tab_bar = defaults.always_show_tab_bar;
                     changed = true;
                 }
                 if self.soft_breaks_visible != defaults.soft_breaks_visible {
@@ -702,6 +709,14 @@ impl RichmarkApp {
                     return CommandOutcome::NoOp;
                 }
                 self.footer_visible = visible;
+                context.notify();
+                CommandOutcome::Executed
+            }
+            AppCommand::SetAlwaysShowTabBar(visible) => {
+                if self.always_show_tab_bar == visible {
+                    return CommandOutcome::NoOp;
+                }
+                self.always_show_tab_bar = visible;
                 context.notify();
                 CommandOutcome::Executed
             }
@@ -990,6 +1005,10 @@ impl RichmarkApp {
 
     pub(crate) fn footer_visible(&self) -> bool {
         self.footer_visible
+    }
+
+    pub(crate) fn always_show_tab_bar(&self) -> bool {
+        self.always_show_tab_bar
     }
 
     pub(crate) fn soft_breaks_visible(&self) -> bool {

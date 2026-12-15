@@ -2,9 +2,10 @@
 
 use crate::RichmarkApp;
 use crate::app::commands::{
-    ActivePresentationSettings, ActiveTabIsBinary, ActiveTabIsReadOnly, AppCommand, CloseTab,
-    CollapsibleHeadings, FooterVisible, NewTab, OpenCommandLauncher, OpenFile, OpenKeymap,
-    OpenSettings, Save, SidebarOpen, SourceRevealed, ToggleSidebar, ToggleSourceMode,
+    ActivePresentationSettings, ActiveTabIsBinary, ActiveTabIsReadOnly, AlwaysShowTabBar,
+    AppCommand, CloseTab, CollapsibleHeadings, FooterVisible, NewTab, OpenCommandLauncher,
+    OpenFile, OpenKeymap, OpenSettings, Save, SidebarOpen, SourceRevealed, ToggleSidebar,
+    ToggleSourceMode,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::app::commands::{OpenDirectoryPath, RecentDirectories, RecentFiles, SaveAs};
@@ -28,6 +29,7 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
     let source_revealed = app.query(SourceRevealed, context);
     let collapsible_headings = app.query(CollapsibleHeadings, context);
     let footer_visible = app.query(FooterVisible, context);
+    let always_show_tab_bar = app.query(AlwaysShowTabBar, context);
     let presentation = app.query(ActivePresentationSettings, context);
     let layout_mode = presentation.layout_mode;
     let page_size = presentation.page_size;
@@ -230,6 +232,12 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
                             AppCommand::SetFooterVisible(!footer_visible)
                         })
                         .checked(footer_visible),
+                    )
+                    .item(
+                        command_item("Always Show Tab Bar", &view_app, move || {
+                            AppCommand::SetAlwaysShowTabBar(!always_show_tab_bar)
+                        })
+                        .checked(always_show_tab_bar),
                     )
             })
             .separator()

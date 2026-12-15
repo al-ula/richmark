@@ -4,9 +4,9 @@ use super::controls::{dispatch_setting_command, render_setting_control};
 use super::widgets::render_custom_margins_strip;
 use crate::RichmarkApp;
 use crate::app::commands::{
-    ActiveLaunchBehavior, ActivePresentationSettings, ActiveStatusMetric, AppCommand,
-    CollapsibleHeadings, FooterVisible, HardBreakMarkersVisible, LaunchBehavior, SoftBreaksVisible,
-    ThemeSelection, ThemeSettings, ThemeSettingsSnapshot,
+    ActiveLaunchBehavior, ActivePresentationSettings, ActiveStatusMetric, AlwaysShowTabBar,
+    AppCommand, CollapsibleHeadings, FooterVisible, HardBreakMarkersVisible, LaunchBehavior,
+    SoftBreaksVisible, ThemeSelection, ThemeSettings, ThemeSettingsSnapshot,
 };
 use crate::app::persistence::AppSettings;
 use crate::app::presentation::{DocumentLayoutMode, PresentationSettings};
@@ -99,6 +99,7 @@ pub(super) enum SettingId {
     ThemeDirectory,
     StatusBar,
     StatusBarMetric,
+    AlwaysShowTabBar,
     UiFontFamily,
     UiFontSize,
     LayoutMode,
@@ -174,6 +175,13 @@ pub(super) const SETTING_ITEMS: &[SettingItem] = &[
         section: SettingsSection::Interface,
         title: "Status bar metric",
         keywords: "footer words characters count counter both",
+    },
+    SettingItem {
+        id: SettingId::AlwaysShowTabBar,
+        category: SettingsCategory::Appearance,
+        section: SettingsSection::Interface,
+        title: "Always show tab bar",
+        keywords: "tab bar strip single tab persist hide auto visibility",
     },
     SettingItem {
         id: SettingId::UiFontFamily,
@@ -314,6 +322,7 @@ pub(super) struct SettingsSnapshot {
     pub(super) launch_behavior: LaunchBehavior,
     pub(super) theme: ThemeSettingsSnapshot,
     pub(super) footer_visible: bool,
+    pub(super) always_show_tab_bar: bool,
     pub(super) status_metric: StatusMetric,
     pub(super) soft_breaks_visible: bool,
     pub(super) hard_break_markers_visible: bool,
@@ -327,6 +336,7 @@ impl SettingsSnapshot {
             launch_behavior: app.query(ActiveLaunchBehavior, context),
             theme: app.query(ThemeSettings, context),
             footer_visible: app.query(FooterVisible, context),
+            always_show_tab_bar: app.query(AlwaysShowTabBar, context),
             status_metric: app.query(ActiveStatusMetric, context),
             soft_breaks_visible: app.query(SoftBreaksVisible, context),
             hard_break_markers_visible: app.query(HardBreakMarkersVisible, context),
@@ -348,6 +358,7 @@ impl SettingsSnapshot {
             SettingId::ThemeDirectory => false,
             SettingId::StatusBar => self.footer_visible != defaults.footer_visible,
             SettingId::StatusBarMetric => self.status_metric != defaults.status_metric,
+            SettingId::AlwaysShowTabBar => self.always_show_tab_bar != defaults.always_show_tab_bar,
             SettingId::UiFontFamily => p.ui_font_family != dp.ui_font_family,
             SettingId::UiFontSize => p.ui_font_size_px != dp.ui_font_size_px,
             SettingId::LayoutMode => p.layout_mode != dp.layout_mode,
@@ -400,6 +411,9 @@ impl SettingsSnapshot {
             SettingId::ThemeDirectory => None,
             SettingId::StatusBar => Some(AppCommand::SetFooterVisible(defaults.footer_visible)),
             SettingId::StatusBarMetric => Some(AppCommand::SetStatusMetric(defaults.status_metric)),
+            SettingId::AlwaysShowTabBar => Some(AppCommand::SetAlwaysShowTabBar(
+                defaults.always_show_tab_bar,
+            )),
             SettingId::UiFontFamily => Some(AppCommand::SetUiFontFamily(dp.ui_font_family)),
             SettingId::UiFontSize => Some(AppCommand::SetUiFontSize(dp.ui_font_size_px)),
             SettingId::LayoutMode => Some(AppCommand::SetLayoutMode(dp.layout_mode)),

@@ -203,6 +203,7 @@ pub(super) enum LauncherAction {
     SetSidebarOpen(bool),
     ShowSidebarPanel(SidebarPanel),
     SetFooterVisible(bool),
+    SetAlwaysShowTabBar(bool),
     CycleStatusMetric,
     SetCollapsibleHeadings(bool),
     SetSoftBreaksVisible(bool),
@@ -299,6 +300,13 @@ pub(super) fn execute_action(
         LauncherAction::SetFooterVisible(visible) => {
             app.dispatch_command_in_window(
                 AppCommand::SetFooterVisible(visible),
+                window,
+                app_context,
+            );
+        }
+        LauncherAction::SetAlwaysShowTabBar(visible) => {
+            app.dispatch_command_in_window(
+                AppCommand::SetAlwaysShowTabBar(visible),
                 window,
                 app_context,
             );

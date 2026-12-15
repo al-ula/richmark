@@ -3,9 +3,9 @@
 use super::commands::{
     ActiveDocumentStats, ActiveExternalChangePending, ActiveLaunchBehavior, ActiveOutlineHeadings,
     ActiveSidebarPanel, ActiveStatusMetric, ActiveTabIndex, ActiveTabIsBinary, ActiveTabIsReadOnly,
-    ActiveWindowTitle, AppCommand, CollapsibleHeadings, EditorQuery, FooterVisible,
-    HardBreakMarkersVisible, KeymapSettings, SidebarOpen, SidebarPanel, SoftBreaksVisible,
-    SourceRevealed, TabCount, ThemeSettings,
+    ActiveWindowTitle, AlwaysShowTabBar, AppCommand, CollapsibleHeadings, EditorQuery,
+    FooterVisible, HardBreakMarkersVisible, KeymapSettings, SidebarOpen, SidebarPanel,
+    SoftBreaksVisible, SourceRevealed, TabCount, ThemeSettings,
 };
 #[cfg(not(target_family = "wasm"))]
 use super::commands::{OpenDirectoryPath, RecentDirectories, RecentFiles};
@@ -40,6 +40,7 @@ pub enum RemoteQuery {
     SidebarOpen,
     ActiveSidebarPanel,
     FooterVisible,
+    AlwaysShowTabBar,
     ActiveStatusMetric,
     ActiveDocumentStats,
     ActiveOutlineHeadings,
@@ -148,6 +149,7 @@ pub fn execute_remote_query(
             serde_json::to_value(app.query(ActiveSidebarPanel, context))
         }
         RemoteQuery::FooterVisible => serde_json::to_value(app.query(FooterVisible, context)),
+        RemoteQuery::AlwaysShowTabBar => serde_json::to_value(app.query(AlwaysShowTabBar, context)),
         RemoteQuery::ActiveStatusMetric => {
             serde_json::to_value(app.query(ActiveStatusMetric, context))
         }

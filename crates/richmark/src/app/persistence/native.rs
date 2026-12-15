@@ -524,6 +524,7 @@ mod tests {
             light_theme: Some("Solarized Light".to_owned()),
             dark_theme: Some("Gruvbox Dark".to_owned()),
             footer_visible: false,
+            always_show_tab_bar: true,
             soft_breaks_visible: true,
             hard_break_markers_visible: false,
             collapsible_headings: false,

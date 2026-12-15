@@ -45,6 +45,8 @@ pub struct AppSettings {
     pub dark_theme: Option<String>,
     /// Whether the bottom status bar is visible.
     pub footer_visible: bool,
+    /// Whether the tab bar remains visible when only one tab is open.
+    pub always_show_tab_bar: bool,
     /// Whether soft line breaks display as visible line breaks in Rich mode.
     pub soft_breaks_visible: bool,
     /// Whether Markdown hard line break markers display in Rich mode.
@@ -67,6 +69,7 @@ impl Default for AppSettings {
             light_theme: None,
             dark_theme: None,
             footer_visible: true,
+            always_show_tab_bar: false,
             soft_breaks_visible: false,
             hard_break_markers_visible: false,
             collapsible_headings: true,
@@ -445,6 +448,7 @@ mod tests {
             light_theme: Some("Solarized Light".to_owned()),
             dark_theme: Some("Catppuccin Mocha".to_owned()),
             footer_visible: false,
+            always_show_tab_bar: true,
             soft_breaks_visible: true,
             hard_break_markers_visible: true,
             collapsible_headings: false,

@@ -172,6 +172,21 @@ pub(super) fn render_setting_control(
                 .child(Tab::new().label("Both"))
                 .into_any_element()
         }
+        SettingId::AlwaysShowTabBar => {
+            let target_app = app.clone();
+            Switch::new("settings-always-show-tab-bar")
+                .small()
+                .checked(snapshot.always_show_tab_bar)
+                .on_change(move |checked: &bool, window, application| {
+                    dispatch_setting(
+                        &target_app,
+                        AppCommand::SetAlwaysShowTabBar(*checked),
+                        window,
+                        application,
+                    );
+                })
+                .into_any_element()
+        }
         SettingId::UiFontFamily => render_font_picker(
             "settings-ui-font-family",
             snapshot.presentation.ui_font_family.as_deref(),
@@ -516,6 +531,7 @@ pub(super) fn dispatch_setting_command(
             name: name.clone(),
         },
         AppCommand::SetFooterVisible(visible) => AppCommand::SetFooterVisible(*visible),
+        AppCommand::SetAlwaysShowTabBar(visible) => AppCommand::SetAlwaysShowTabBar(*visible),
         AppCommand::SetStatusMetric(metric) => AppCommand::SetStatusMetric(*metric),
         AppCommand::SetSoftBreaksVisible(visible) => AppCommand::SetSoftBreaksVisible(*visible),
         AppCommand::SetHardBreakMarkersVisible(visible) => {

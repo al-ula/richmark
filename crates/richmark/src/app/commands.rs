@@ -192,6 +192,8 @@ pub enum AppCommand {
     },
     /// Show or hide the footer status bar.
     SetFooterVisible(bool),
+    /// Show the tab bar even when only one document tab is open.
+    SetAlwaysShowTabBar(bool),
     /// Select the document metric shown in the footer status bar.
     SetStatusMetric(StatusMetric),
     /// Cycle the document metric shown in the footer status bar.
@@ -400,6 +402,17 @@ impl AppQuery for FooterVisible {
 
     fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
         app.footer_visible()
+    }
+}
+
+/// Whether the tab bar remains visible when only one tab is open.
+pub struct AlwaysShowTabBar;
+
+impl AppQuery for AlwaysShowTabBar {
+    type Output = bool;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.always_show_tab_bar()
     }
 }
 

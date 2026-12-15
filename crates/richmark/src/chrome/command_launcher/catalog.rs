@@ -8,9 +8,9 @@ use super::subcommands::{
 use crate::RichmarkApp;
 use crate::app::commands::{
     ActiveExternalChangePending, ActiveOutlineHeadings, ActiveSidebarPanel, ActiveTabIsBinary,
-    ActiveTabIsReadOnly, CloseTab, CollapsibleHeadings, FooterVisible, HardBreakMarkersVisible,
-    NewTab, OpenFile, OpenKeymap, OpenSettings, Save, SidebarOpen, SidebarPanel, SoftBreaksVisible,
-    SourceRevealed, ToggleSidebar, ToggleSourceMode,
+    ActiveTabIsReadOnly, AlwaysShowTabBar, CloseTab, CollapsibleHeadings, FooterVisible,
+    HardBreakMarkersVisible, NewTab, OpenFile, OpenKeymap, OpenSettings, Save, SidebarOpen,
+    SidebarPanel, SoftBreaksVisible, SourceRevealed, ToggleSidebar, ToggleSourceMode,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::app::commands::{OpenDirectoryPath, RecentDirectories, RecentFiles, SaveAs};
@@ -305,6 +305,7 @@ fn append_view_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &s
     let sidebar_open = app.query(SidebarOpen, context);
     let sidebar_panel = app.query(ActiveSidebarPanel, context);
     let footer_visible = app.query(FooterVisible, context);
+    let always_show_tab_bar = app.query(AlwaysShowTabBar, context);
     let collapsible_headings = app.query(CollapsibleHeadings, context);
     let soft_breaks_visible = app.query(SoftBreaksVisible, context);
     let hard_break_markers_visible = app.query(HardBreakMarkersVisible, context);
@@ -365,6 +366,16 @@ fn append_view_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &s
             .checked(footer_visible),
         &["footer", "word count", "metrics"],
         LauncherAction::SetFooterVisible(!footer_visible),
+    );
+
+    group.push(
+        "Toggle Always Show Tab Bar",
+        CommandItem::new()
+            .label("Toggle Always Show Tab Bar")
+            .icon(IconName::Minus)
+            .checked(always_show_tab_bar),
+        &["tab", "tabs", "tab bar", "strip", "single", "persist"],
+        LauncherAction::SetAlwaysShowTabBar(!always_show_tab_bar),
     );
 
     group.push(

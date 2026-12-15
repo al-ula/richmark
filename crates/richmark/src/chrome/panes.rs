@@ -1,7 +1,8 @@
 use crate::RichmarkApp;
 use crate::app::commands::{
     ActiveDocumentStats, ActiveExternalChangePending, ActiveStatusNotice, ActiveTabIndex,
-    ActiveTabIsBinary, ActiveTabIsReadOnly, AppCommand, EditorQuery, FooterVisible, SourceRevealed,
+    ActiveTabIsBinary, ActiveTabIsReadOnly, AlwaysShowTabBar, AppCommand, EditorQuery,
+    FooterVisible, SourceRevealed,
 };
 use crate::document_tab::DocumentTab;
 use gpui_kit::assets::IconName;
@@ -263,9 +264,10 @@ pub fn render_footer_bar(
     )
 }
 
-/// Renders the auto-hiding document tab strip and new-tab button when more than one tab is open.
+/// Renders the document tab strip and new-tab button when multiple tabs are open or the tab bar is
+/// configured to stay visible with a single tab.
 pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> Option<AnyElement> {
-    if app.tabs().len() <= 1 {
+    if app.tabs().is_empty() || (app.tabs().len() <= 1 && !app.query(AlwaysShowTabBar, context)) {
         return None;
     }
 

@@ -99,6 +99,7 @@ impl RichmarkApp {
 
     fn apply_persisted_settings(&mut self, settings: AppSettings, context: &mut Context<Self>) {
         self.footer_visible = settings.footer_visible;
+        self.always_show_tab_bar = settings.always_show_tab_bar;
         self.soft_breaks_visible = settings.soft_breaks_visible;
         self.hard_break_markers_visible = settings.hard_break_markers_visible;
         self.collapsible_headings = settings.collapsible_headings;
@@ -453,6 +454,7 @@ impl RichmarkApp {
             light_theme: Some(light_theme),
             dark_theme: Some(dark_theme),
             footer_visible: self.footer_visible,
+            always_show_tab_bar: self.always_show_tab_bar,
             soft_breaks_visible: self.soft_breaks_visible,
             hard_break_markers_visible: self.hard_break_markers_visible,
             collapsible_headings: self.collapsible_headings,
