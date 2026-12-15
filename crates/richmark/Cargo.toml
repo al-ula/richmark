@@ -28,6 +28,9 @@ tempfile = "3.27.0"
 trash = "5.4.0"
 ureq = "3.5.2"
 
+[target."cfg(unix)".dependencies]
+libc = "0.2.191"
+
 [[example]]
 name = "docs_viewer"
 path = "examples/docs_viewer/main.rs"

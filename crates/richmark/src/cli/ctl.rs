@@ -188,6 +188,8 @@ pub fn run_ctl(args: CtlArgs) -> Result<(), String> {
             let stdin_is_terminal = io::stdin().is_terminal();
             let launch_args = CliArgs {
                 command: None,
+                foreground: false,
+                launch_config_stdin: false,
                 read_only,
                 source,
                 rich,

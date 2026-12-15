@@ -30,8 +30,8 @@ fn main() {
         }
     }
 
-    let launch_config = match richmark::cli::parse_invocation_from_env() {
-        Ok(richmark::cli::CliInvocation::Launch(config)) => config,
+    let (launch_config, foreground) = match richmark::cli::parse_invocation_from_env() {
+        Ok(richmark::cli::CliInvocation::Launch { config, foreground }) => (config, foreground),
         Ok(richmark::cli::CliInvocation::Control(ctl_args)) => {
             if let Err(error) = richmark::cli::ctl::run_ctl(ctl_args) {
                 eprintln!("richmark: {error}");
@@ -44,6 +44,13 @@ fn main() {
             std::process::exit(1);
         }
     };
+    if !foreground {
+        if let Err(error) = richmark::cli::detach::spawn_detached(&launch_config) {
+            eprintln!("richmark: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let mut launch_config = Some(launch_config);
 
     gpui_kit::application()

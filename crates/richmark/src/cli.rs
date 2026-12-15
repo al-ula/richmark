@@ -1,6 +1,9 @@
 //! Command-line argument parsing and startup target resolution for native Richmark.
 
 pub mod ctl;
+pub mod detach;
+#[cfg(test)]
+mod tests;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use std::io::{self, IsTerminal as _, Read as _};
@@ -17,7 +20,12 @@ pub enum CliCommand {
 #[derive(Debug)]
 pub enum CliInvocation {
     /// Launch a new Richmark GUI window with the resolved startup configuration.
-    Launch(LaunchConfig),
+    Launch {
+        /// Resolved startup targets and view overrides.
+        config: LaunchConfig,
+        /// When `true`, stay attached to the invoking terminal instead of detaching.
+        foreground: bool,
+    },
     /// Run a headless `richmark ctl` command against a live session.
     Control(ctl::CtlArgs),
 }
@@ -37,6 +45,14 @@ pub struct CliArgs {
     /// Optional headless control subcommand.
     #[command(subcommand)]
     pub command: Option<CliCommand>,
+
+    /// Stay attached to the current terminal instead of detaching into the background.
+    #[arg(long = "foreground")]
+    pub foreground: bool,
+
+    /// Internal flag used by detached launches to read a serialized `LaunchConfig` from stdin.
+    #[arg(long = "launch-config-stdin", hide = true)]
+    pub launch_config_stdin: bool,
 
     /// Open initial document tab(s) in read-only mode.
     #[arg(short = 'r', long = "read-only")]
@@ -207,24 +223,32 @@ pub fn parse_invocation_from_env() -> Result<CliInvocation, String> {
     if let Some(CliCommand::Ctl(ctl_args)) = args.command {
         return Ok(CliInvocation::Control(ctl_args));
     }
+    if args.launch_config_stdin {
+        let config = detach::read_launch_config_from_stdin()?;
+        return Ok(CliInvocation::Launch {
+            config,
+            foreground: true,
+        });
+    }
+    let foreground = args.foreground;
     let current_dir = std::env::current_dir()
         .map_err(|error| format!("could not determine working directory: {error}"))?;
     let stdin = io::stdin();
     let stdin_is_terminal = stdin.is_terminal();
-    resolve_launch_config(args, &current_dir, stdin_is_terminal, || {
+    let config = resolve_launch_config(args, &current_dir, stdin_is_terminal, || {
         let mut buffer = String::new();
         io::stdin()
             .read_to_string(&mut buffer)
             .map(|_| buffer)
             .map_err(|error| format!("could not read standard input as UTF-8: {error}"))
-    })
-    .map(CliInvocation::Launch)
+    })?;
+    Ok(CliInvocation::Launch { config, foreground })
 }
 
 /// Parses process arguments and resolves paths and stdin into a [`LaunchConfig`].
 pub fn parse_from_env() -> Result<LaunchConfig, String> {
     match parse_invocation_from_env()? {
-        CliInvocation::Launch(config) => Ok(config),
+        CliInvocation::Launch { config, .. } => Ok(config),
         CliInvocation::Control(_) => {
             Err("expected GUI launch arguments, found subcommand".to_owned())
         }
@@ -399,202 +423,5 @@ fn resolve_relative(base_dir: &Path, path: &Path) -> PathBuf {
         path.to_path_buf()
     } else {
         base_dir.join(path)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        AppearanceOption, CliArgs, LaunchFileTarget, SidebarOption, SourceLocation, ViewMode,
-        parse_path_and_location, resolve_launch_config,
-    };
-    use clap::Parser as _;
-    use std::fs;
-    use std::path::{Path, PathBuf};
-
-    #[test]
-    fn parses_path_with_line_and_column_and_preserves_existing_colon_filenames() {
-        assert_eq!(
-            parse_path_and_location("notes.md:12", |_| false),
-            (
-                PathBuf::from("notes.md"),
-                Some(SourceLocation {
-                    line: 12,
-                    column: None,
-                })
-            )
-        );
-        assert_eq!(
-            parse_path_and_location("notes.md:12:5", |_| false),
-            (
-                PathBuf::from("notes.md"),
-                Some(SourceLocation {
-                    line: 12,
-                    column: Some(5),
-                })
-            )
-        );
-        assert_eq!(
-            parse_path_and_location("C:\\docs\\notes.md:7:3", |_| false),
-            (
-                PathBuf::from("C:\\docs\\notes.md"),
-                Some(SourceLocation {
-                    line: 7,
-                    column: Some(3),
-                })
-            )
-        );
-        assert_eq!(
-            parse_path_and_location("notes:2026.md", |path| path == Path::new("notes:2026.md")),
-            (PathBuf::from("notes:2026.md"), None)
-        );
-        assert_eq!(
-            parse_path_and_location("notes.md:0", |_| false),
-            (PathBuf::from("notes.md:0"), None)
-        );
-    }
-
-    #[test]
-    fn resolves_utf8_and_crlf_line_and_column_offsets() {
-        let text = "first\r\ncafé line\nthird";
-        assert_eq!(
-            SourceLocation {
-                line: 1,
-                column: Some(1),
-            }
-            .resolve_byte_offset(text),
-            0
-        );
-        assert_eq!(
-            SourceLocation {
-                line: 2,
-                column: None,
-            }
-            .resolve_byte_offset(text),
-            7
-        );
-        // "café" is 5 bytes ('c','a','f', 2-byte 'é'), so column 5 is the space after 'é'.
-        assert_eq!(
-            SourceLocation {
-                line: 2,
-                column: Some(5),
-            }
-            .resolve_byte_offset(text),
-            12
-        );
-        // Out-of-bounds line clamps to end of buffer; out-of-bounds column clamps to line end.
-        assert_eq!(
-            SourceLocation {
-                line: 1,
-                column: Some(99),
-            }
-            .resolve_byte_offset(text),
-            5
-        );
-        assert_eq!(
-            SourceLocation {
-                line: 99,
-                column: Some(1),
-            }
-            .resolve_byte_offset(text),
-            text.len()
-        );
-    }
-
-    #[test]
-    fn resolves_flags_directory_existing_and_new_files() -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        let docs_dir = temp.path().join("docs");
-        fs::create_dir(&docs_dir)?;
-        let existing = docs_dir.join("readme.md");
-        fs::write(&existing, "# Hi\n")?;
-
-        let args = CliArgs::try_parse_from([
-            "richmark",
-            "--read-only",
-            "--source",
-            "--sidebar",
-            "outline",
-            "--appearance",
-            "dark",
-            "--theme",
-            "Catppuccin Mocha",
-            "docs",
-            "docs/readme.md:1:3",
-            "docs/new.md",
-        ])?;
-
-        let config = resolve_launch_config(args, temp.path(), true, || Ok(String::new()))?;
-        assert_eq!(config.directory, Some(docs_dir));
-        assert!(config.read_only);
-        assert_eq!(config.view_mode, Some(ViewMode::Source));
-        assert_eq!(config.sidebar, Some(SidebarOption::Outline));
-        assert_eq!(config.appearance, Some(AppearanceOption::Dark));
-        assert_eq!(config.theme.as_deref(), Some("Catppuccin Mocha"));
-        assert_eq!(
-            config.files,
-            vec![
-                LaunchFileTarget::Existing {
-                    path: existing,
-                    location: Some(SourceLocation {
-                        line: 1,
-                        column: Some(3),
-                    }),
-                },
-                LaunchFileTarget::NewFile {
-                    path: temp.path().join("docs/new.md"),
-                    location: None,
-                },
-            ]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn rejects_invalid_directory_and_missing_parent_combinations()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-        fs::create_dir(temp.path().join("a"))?;
-        fs::create_dir(temp.path().join("b"))?;
-
-        let multi_dir = CliArgs::try_parse_from(["richmark", "a", "b"])?;
-        assert!(resolve_launch_config(multi_dir, temp.path(), true, || Ok(String::new())).is_err());
-
-        let missing_parent = CliArgs::try_parse_from(["richmark", "missing/file.md"])?;
-        assert!(
-            resolve_launch_config(missing_parent, temp.path(), true, || Ok(String::new())).is_err()
-        );
-
-        assert!(CliArgs::try_parse_from(["richmark", "--source", "--rich"]).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn handles_explicit_and_piped_stdin() -> Result<(), Box<dyn std::error::Error>> {
-        let temp = tempfile::tempdir()?;
-
-        let explicit = CliArgs::try_parse_from(["richmark", "-"])?;
-        let config = resolve_launch_config(explicit, temp.path(), true, || Ok("# Stdin".into()))?;
-        assert_eq!(
-            config.files,
-            vec![LaunchFileTarget::Stdin {
-                source: "# Stdin".to_owned(),
-            }]
-        );
-
-        let piped = CliArgs::try_parse_from(["richmark"])?;
-        let config = resolve_launch_config(piped, temp.path(), false, || Ok("piped".into()))?;
-        assert_eq!(
-            config.files,
-            vec![LaunchFileTarget::Stdin {
-                source: "piped".to_owned(),
-            }]
-        );
-
-        let empty_non_tty = CliArgs::try_parse_from(["richmark"])?;
-        let config =
-            resolve_launch_config(empty_non_tty, temp.path(), false, || Ok(String::new()))?;
-        assert!(config.files.is_empty());
-        Ok(())
     }
 }

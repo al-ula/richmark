@@ -6410,6 +6410,7 @@ dependencies = [
  "gpui-rich",
  "interprocess",
  "js-sys",
+ "libc",
  "log",
  "notify",
  "serde",
