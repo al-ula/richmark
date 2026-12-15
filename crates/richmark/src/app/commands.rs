@@ -76,6 +76,8 @@ pub enum AppCommand {
     SetCollapsibleHeadings(bool),
     /// Configure whether a primary launch restores the previous session or opens a blank document.
     SetLaunchBehavior(LaunchBehavior),
+    /// Configure whether launching with a file or folder skips restoring the previous session.
+    SetLaunchTargetsOverrideSession(bool),
     /// Open a fresh empty document tab and make it active.
     NewTab,
     /// Open a document with `title`, optional filesystem `path`, and exact UTF-8 `source` in a new tab.
@@ -323,6 +325,17 @@ impl AppQuery for ActiveLaunchBehavior {
 
     fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
         app.launch_behavior()
+    }
+}
+
+/// Whether launching with a file or folder overrides persisted session state.
+pub struct LaunchTargetsOverrideSession;
+
+impl AppQuery for LaunchTargetsOverrideSession {
+    type Output = bool;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.launch_targets_override_session()
     }
 }
 

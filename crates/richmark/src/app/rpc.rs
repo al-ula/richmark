@@ -4,8 +4,8 @@ use super::commands::{
     ActiveDocumentStats, ActiveExternalChangePending, ActiveLaunchBehavior, ActiveOutlineHeadings,
     ActiveSidebarPanel, ActiveStatusMetric, ActiveTabIndex, ActiveTabIsBinary, ActiveTabIsReadOnly,
     ActiveWindowTitle, AlwaysShowTabBar, AppCommand, CollapsibleHeadings, EditorQuery,
-    FooterVisible, HardBreakMarkersVisible, KeymapSettings, SidebarOpen, SidebarPanel,
-    SoftBreaksVisible, SourceRevealed, TabCount, ThemeSettings,
+    FooterVisible, HardBreakMarkersVisible, KeymapSettings, LaunchTargetsOverrideSession,
+    SidebarOpen, SidebarPanel, SoftBreaksVisible, SourceRevealed, TabCount, ThemeSettings,
 };
 #[cfg(not(target_family = "wasm"))]
 use super::commands::{OpenDirectoryPath, RecentDirectories, RecentFiles};
@@ -32,6 +32,7 @@ pub enum RemoteQuery {
     HardBreakMarkersVisible,
     CollapsibleHeadings,
     ActiveLaunchBehavior,
+    LaunchTargetsOverrideSession,
     TabCount,
     ActiveTabIndex,
     ActiveTabIsBinary,
@@ -132,6 +133,9 @@ pub fn execute_remote_query(
         }
         RemoteQuery::ActiveLaunchBehavior => {
             serde_json::to_value(app.query(ActiveLaunchBehavior, context))
+        }
+        RemoteQuery::LaunchTargetsOverrideSession => {
+            serde_json::to_value(app.query(LaunchTargetsOverrideSession, context))
         }
         RemoteQuery::TabCount => serde_json::to_value(app.query(TabCount, context)),
         RemoteQuery::ActiveTabIndex => serde_json::to_value(app.query(ActiveTabIndex, context)),

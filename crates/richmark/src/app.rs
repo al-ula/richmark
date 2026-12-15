@@ -70,6 +70,7 @@ pub struct RichmarkApp {
     collapsible_headings: bool,
     status_metric: StatusMetric,
     launch_behavior: LaunchBehavior,
+    launch_targets_override_session: bool,
     presentation: presentation::PresentationSettings,
     pub(super) persistence_enabled: bool,
     #[cfg(not(target_family = "wasm"))]
@@ -126,11 +127,18 @@ impl RichmarkApp {
         let mut app = Self::from_source(String::new(), window, context);
         #[cfg(not(target_family = "wasm"))]
         let session_lock = persistence::try_acquire_session_lock();
+        #[cfg(not(target_family = "wasm"))]
+        let restore_plan = persistence::resolve_native_restore_plan(
+            settings.launch_behavior,
+            settings.launch_targets_override_session,
+            false,
+            false,
+        );
         app.initialize_persistence(
             settings,
             state,
             #[cfg(not(target_family = "wasm"))]
-            true,
+            restore_plan,
             #[cfg(not(target_family = "wasm"))]
             session_lock,
             window,
@@ -241,6 +249,7 @@ impl RichmarkApp {
             collapsible_headings: true,
             status_metric: StatusMetric::default(),
             launch_behavior: LaunchBehavior::default(),
+            launch_targets_override_session: true,
             presentation: presentation::PresentationSettings::default(),
             persistence_enabled: false,
             #[cfg(not(target_family = "wasm"))]
@@ -302,6 +311,7 @@ impl RichmarkApp {
                 | AppCommand::SetHardBreakMarkersVisible(_)
                 | AppCommand::SetCollapsibleHeadings(_)
                 | AppCommand::SetLaunchBehavior(_)
+                | AppCommand::SetLaunchTargetsOverrideSession(_)
                 | AppCommand::SetStatusMetric(_)
                 | AppCommand::CycleStatusMetric
                 | AppCommand::SetLayoutMode(_)
@@ -458,6 +468,11 @@ impl RichmarkApp {
                 }
                 if self.launch_behavior != defaults.launch_behavior {
                     self.launch_behavior = defaults.launch_behavior;
+                    changed = true;
+                }
+                if self.launch_targets_override_session != defaults.launch_targets_override_session
+                {
+                    self.launch_targets_override_session = defaults.launch_targets_override_session;
                     changed = true;
                 }
                 if self.presentation != defaults.presentation {
@@ -761,6 +776,14 @@ impl RichmarkApp {
                 context.notify();
                 CommandOutcome::Executed
             }
+            AppCommand::SetLaunchTargetsOverrideSession(override_session) => {
+                if self.launch_targets_override_session == override_session {
+                    return CommandOutcome::NoOp;
+                }
+                self.launch_targets_override_session = override_session;
+                context.notify();
+                CommandOutcome::Executed
+            }
             AppCommand::SetStatusMetric(metric) => {
                 if self.status_metric == metric {
                     return CommandOutcome::NoOp;
@@ -1029,6 +1052,10 @@ impl RichmarkApp {
 
     pub(crate) fn launch_behavior(&self) -> LaunchBehavior {
         self.launch_behavior
+    }
+
+    pub(crate) fn launch_targets_override_session(&self) -> bool {
+        self.launch_targets_override_session
     }
 
     pub(crate) fn presentation(&self) -> &presentation::PresentationSettings {

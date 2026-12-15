@@ -1,5 +1,6 @@
 //! Session restore, debounced persistence scheduling, and recovery sync for [`RichmarkApp`].
 
+#[cfg(target_family = "wasm")]
 use super::super::commands::LaunchBehavior;
 #[cfg(not(target_family = "wasm"))]
 use super::super::files::io::is_path_read_only;
@@ -9,7 +10,8 @@ use super::WebWorkspaceTab;
 use super::{AppSettings, AppState, SCHEMA_VERSION, SidebarState, save_settings, save_state};
 #[cfg(not(target_family = "wasm"))]
 use super::{
-    DirectoryState, PersistedTab, RecoverySnapshot, SessionLock, WindowState, record_recent_path,
+    DirectoryState, NativeRestorePlan, PersistedTab, RecoverySnapshot, SessionLock, WindowState,
+    record_recent_path,
 };
 use crate::RichmarkApp;
 #[cfg(not(target_family = "wasm"))]
@@ -44,7 +46,7 @@ impl RichmarkApp {
         &mut self,
         settings: AppSettings,
         state: AppState,
-        #[cfg(not(target_family = "wasm"))] restore_directory: bool,
+        #[cfg(not(target_family = "wasm"))] restore_plan: NativeRestorePlan,
         #[cfg(not(target_family = "wasm"))] session_lock: Option<SessionLock>,
         window: &mut Window,
         context: &mut Context<Self>,
@@ -58,7 +60,7 @@ impl RichmarkApp {
         self.restore_persisted_state(
             state,
             #[cfg(not(target_family = "wasm"))]
-            restore_directory,
+            restore_plan,
             window,
             context,
         );
@@ -105,6 +107,7 @@ impl RichmarkApp {
         self.collapsible_headings = settings.collapsible_headings;
         self.status_metric = settings.status_metric;
         self.launch_behavior = settings.launch_behavior;
+        self.launch_targets_override_session = settings.launch_targets_override_session;
         self.presentation = settings.presentation.normalized();
         theme_settings::set_ui_font_overrides(
             self.presentation.ui_font_family.clone(),
@@ -122,10 +125,13 @@ impl RichmarkApp {
     fn restore_persisted_state(
         &mut self,
         state: AppState,
-        #[cfg(not(target_family = "wasm"))] restore_directory: bool,
+        #[cfg(not(target_family = "wasm"))] restore_plan: NativeRestorePlan,
         window: &mut Window,
         context: &mut Context<Self>,
     ) {
+        #[cfg(not(target_family = "wasm"))]
+        let should_restore_session = self.owns_session() && restore_plan.restore_session;
+        #[cfg(target_family = "wasm")]
         let should_restore_session =
             self.owns_session() && self.launch_behavior == LaunchBehavior::RestoreSession;
 
@@ -141,7 +147,9 @@ impl RichmarkApp {
 
             #[cfg(not(target_family = "wasm"))]
             {
-                if restore_directory && let Some(directory_state) = state.directory {
+                if restore_plan.restore_directory
+                    && let Some(directory_state) = state.directory
+                {
                     self.restore_directory_state(directory_state, context);
                 }
                 self.restore_native_tabs(state.tabs, state.active_tab_index, window, context);
@@ -460,6 +468,7 @@ impl RichmarkApp {
             collapsible_headings: self.collapsible_headings,
             status_metric: self.status_metric,
             launch_behavior: self.launch_behavior,
+            launch_targets_override_session: self.launch_targets_override_session,
             presentation: self.presentation.clone(),
         };
         save_settings(&settings);

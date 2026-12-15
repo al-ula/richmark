@@ -54,6 +54,22 @@ pub(super) fn render_setting_control(
                 .child(Tab::new().label("New document"))
                 .into_any_element()
         }
+        #[cfg(not(target_family = "wasm"))]
+        SettingId::LaunchTargetsOverrideSession => {
+            let target_app = app.clone();
+            Switch::new("settings-launch-targets-override-session")
+                .small()
+                .checked(snapshot.launch_targets_override_session)
+                .on_change(move |checked: &bool, window, application| {
+                    dispatch_setting(
+                        &target_app,
+                        AppCommand::SetLaunchTargetsOverrideSession(*checked),
+                        window,
+                        application,
+                    );
+                })
+                .into_any_element()
+        }
         SettingId::ThemeMode => {
             let selection_index = match snapshot.theme.selection {
                 ThemeSelection::Auto => 0,
@@ -539,6 +555,9 @@ pub(super) fn dispatch_setting_command(
         }
         AppCommand::SetCollapsibleHeadings(enabled) => AppCommand::SetCollapsibleHeadings(*enabled),
         AppCommand::SetLaunchBehavior(behavior) => AppCommand::SetLaunchBehavior(*behavior),
+        AppCommand::SetLaunchTargetsOverrideSession(override_session) => {
+            AppCommand::SetLaunchTargetsOverrideSession(*override_session)
+        }
         AppCommand::SetLayoutMode(mode) => AppCommand::SetLayoutMode(*mode),
         AppCommand::SetPageSize(size) => AppCommand::SetPageSize(*size),
         AppCommand::SetMargins(edges) => AppCommand::SetMargins(*edges),

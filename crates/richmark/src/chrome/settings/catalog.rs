@@ -3,6 +3,8 @@
 use super::controls::{dispatch_setting_command, render_setting_control};
 use super::widgets::render_custom_margins_strip;
 use crate::RichmarkApp;
+#[cfg(not(target_family = "wasm"))]
+use crate::app::commands::LaunchTargetsOverrideSession;
 use crate::app::commands::{
     ActiveLaunchBehavior, ActivePresentationSettings, ActiveStatusMetric, AlwaysShowTabBar,
     AppCommand, CollapsibleHeadings, FooterVisible, HardBreakMarkersVisible, LaunchBehavior,
@@ -92,6 +94,8 @@ impl SettingsSection {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SettingId {
     LaunchBehavior,
+    #[cfg(not(target_family = "wasm"))]
+    LaunchTargetsOverrideSession,
     ThemeMode,
     LightTheme,
     DarkTheme,
@@ -132,6 +136,14 @@ pub(super) const SETTING_ITEMS: &[SettingItem] = &[
         section: SettingsSection::Startup,
         title: "On launch",
         keywords: "startup launch restore session last tabs open new blank document",
+    },
+    #[cfg(not(target_family = "wasm"))]
+    SettingItem {
+        id: SettingId::LaunchTargetsOverrideSession,
+        category: SettingsCategory::General,
+        section: SettingsSection::Startup,
+        title: "Replace session on file or folder launch",
+        keywords: "startup launch cli os file folder path override replace persisted session tabs directory",
     },
     SettingItem {
         id: SettingId::ThemeMode,
@@ -320,6 +332,8 @@ pub(super) const SETTING_ITEMS: &[SettingItem] = &[
 
 pub(super) struct SettingsSnapshot {
     pub(super) launch_behavior: LaunchBehavior,
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) launch_targets_override_session: bool,
     pub(super) theme: ThemeSettingsSnapshot,
     pub(super) footer_visible: bool,
     pub(super) always_show_tab_bar: bool,
@@ -334,6 +348,8 @@ impl SettingsSnapshot {
     pub(super) fn read(app: &RichmarkApp, context: &App) -> Self {
         Self {
             launch_behavior: app.query(ActiveLaunchBehavior, context),
+            #[cfg(not(target_family = "wasm"))]
+            launch_targets_override_session: app.query(LaunchTargetsOverrideSession, context),
             theme: app.query(ThemeSettings, context),
             footer_visible: app.query(FooterVisible, context),
             always_show_tab_bar: app.query(AlwaysShowTabBar, context),
@@ -351,6 +367,10 @@ impl SettingsSnapshot {
         let p = &self.presentation;
         match id {
             SettingId::LaunchBehavior => self.launch_behavior != defaults.launch_behavior,
+            #[cfg(not(target_family = "wasm"))]
+            SettingId::LaunchTargetsOverrideSession => {
+                self.launch_targets_override_session != defaults.launch_targets_override_session
+            }
             SettingId::ThemeMode => self.theme.selection != defaults.theme_selection,
             SettingId::LightTheme => self.theme.light != self.theme.default_light,
             SettingId::DarkTheme => self.theme.dark != self.theme.default_dark,
@@ -397,6 +417,12 @@ impl SettingsSnapshot {
         match id {
             SettingId::LaunchBehavior => {
                 Some(AppCommand::SetLaunchBehavior(defaults.launch_behavior))
+            }
+            #[cfg(not(target_family = "wasm"))]
+            SettingId::LaunchTargetsOverrideSession => {
+                Some(AppCommand::SetLaunchTargetsOverrideSession(
+                    defaults.launch_targets_override_session,
+                ))
             }
             SettingId::ThemeMode => Some(AppCommand::SetThemeSelection(defaults.theme_selection)),
             SettingId::LightTheme => Some(AppCommand::AssignTheme {
@@ -568,6 +594,12 @@ fn item_subtitle(id: SettingId, snapshot: &SettingsSnapshot) -> Option<SharedStr
             ),
             ThemeSelection::Light | ThemeSelection::Dark => None,
         },
+        #[cfg(not(target_family = "wasm"))]
+        SettingId::LaunchTargetsOverrideSession
+            if snapshot.launch_behavior == LaunchBehavior::NewDocument =>
+        {
+            Some("Applies when restoring session".into())
+        }
         SettingId::PageSize if snapshot.presentation.layout_mode == DocumentLayoutMode::Fill => {
             Some("Applies in Paper and Paged modes".into())
         }
@@ -625,9 +657,22 @@ mod tests {
 
         let launch_matched: Vec<SettingId> = SETTING_ITEMS
             .iter()
-            .filter(|item| matches_item(item, "launch"))
+            .filter(|item| matches_item(item, "blank document"))
             .map(|item| item.id)
             .collect();
         assert_eq!(launch_matched, vec![SettingId::LaunchBehavior]);
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let override_matched: Vec<SettingId> = SETTING_ITEMS
+                .iter()
+                .filter(|item| matches_item(item, "cli override"))
+                .map(|item| item.id)
+                .collect();
+            assert_eq!(
+                override_matched,
+                vec![SettingId::LaunchTargetsOverrideSession]
+            );
+        }
     }
 }

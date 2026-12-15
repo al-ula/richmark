@@ -57,6 +57,8 @@ pub struct AppSettings {
     pub status_metric: StatusMetric,
     /// Startup behavior when launching a primary session.
     pub launch_behavior: LaunchBehavior,
+    /// Whether launching with a file or folder skips restoring the previous session.
+    pub launch_targets_override_session: bool,
     /// Document layout, margins, typography, and font preferences.
     pub presentation: PresentationSettings,
 }
@@ -75,6 +77,7 @@ impl Default for AppSettings {
             collapsible_headings: true,
             status_metric: StatusMetric::default(),
             launch_behavior: LaunchBehavior::default(),
+            launch_targets_override_session: true,
             presentation: PresentationSettings::default(),
         }
     }
@@ -425,6 +428,31 @@ pub fn prune_recovery_snapshots(active_ids: &HashSet<String>) {
     native::prune_recovery_snapshots(active_ids);
 }
 
+/// Which parts of native persisted session state should be restored on startup.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) struct NativeRestorePlan {
+    pub restore_session: bool,
+    pub restore_directory: bool,
+}
+
+/// Resolves whether a native startup restores the previous session and open directory.
+#[cfg(not(target_family = "wasm"))]
+pub(in crate::app) fn resolve_native_restore_plan(
+    launch_behavior: LaunchBehavior,
+    launch_targets_override_session: bool,
+    has_launch_files: bool,
+    has_launch_directory: bool,
+) -> NativeRestorePlan {
+    let has_launch_targets = has_launch_files || has_launch_directory;
+    let restore_session = launch_behavior == LaunchBehavior::RestoreSession
+        && !(has_launch_targets && launch_targets_override_session);
+    NativeRestorePlan {
+        restore_session,
+        restore_directory: restore_session && !has_launch_directory,
+    }
+}
+
 /// Attempts to claim exclusive ownership of the persisted native desktop session.
 ///
 /// Returns `None` when another live Richmark process already holds the lock.
@@ -454,11 +482,59 @@ mod tests {
             collapsible_headings: false,
             status_metric: StatusMetric::WordsAndCharacters,
             launch_behavior: LaunchBehavior::NewDocument,
+            launch_targets_override_session: false,
             presentation: PresentationSettings::default(),
         };
         let encoded = serde_json::to_string(&custom).expect("serialize settings");
         let decoded: AppSettings = serde_json::from_str(&encoded).expect("deserialize settings");
         assert_eq!(decoded, custom);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn native_restore_plan_respects_launch_target_override() {
+        assert_eq!(
+            resolve_native_restore_plan(LaunchBehavior::RestoreSession, true, false, false),
+            NativeRestorePlan {
+                restore_session: true,
+                restore_directory: true,
+            }
+        );
+        assert_eq!(
+            resolve_native_restore_plan(LaunchBehavior::RestoreSession, true, true, false),
+            NativeRestorePlan {
+                restore_session: false,
+                restore_directory: false,
+            }
+        );
+        assert_eq!(
+            resolve_native_restore_plan(LaunchBehavior::RestoreSession, true, false, true),
+            NativeRestorePlan {
+                restore_session: false,
+                restore_directory: false,
+            }
+        );
+        assert_eq!(
+            resolve_native_restore_plan(LaunchBehavior::RestoreSession, false, true, false),
+            NativeRestorePlan {
+                restore_session: true,
+                restore_directory: true,
+            }
+        );
+        assert_eq!(
+            resolve_native_restore_plan(LaunchBehavior::RestoreSession, false, false, true),
+            NativeRestorePlan {
+                restore_session: true,
+                restore_directory: false,
+            }
+        );
+        assert_eq!(
+            resolve_native_restore_plan(LaunchBehavior::NewDocument, false, false, false),
+            NativeRestorePlan {
+                restore_session: false,
+                restore_directory: false,
+            }
+        );
     }
 
     #[test]

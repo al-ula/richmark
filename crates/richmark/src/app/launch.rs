@@ -62,16 +62,14 @@ impl RichmarkApp {
         window: &mut Window,
         context: &mut Context<Self>,
     ) -> Self {
-        let restore_directory = config.directory.is_none();
-        let mut app = Self::from_source(String::new(), window, context);
-        app.initialize_persistence(
-            settings,
-            state,
-            restore_directory,
-            session_lock,
-            window,
-            context,
+        let restore_plan = persistence::resolve_native_restore_plan(
+            settings.launch_behavior,
+            settings.launch_targets_override_session,
+            !config.files.is_empty(),
+            config.directory.is_some(),
         );
+        let mut app = Self::from_source(String::new(), window, context);
+        app.initialize_persistence(settings, state, restore_plan, session_lock, window, context);
         app.apply_launch_config(config, window, context);
         app
     }

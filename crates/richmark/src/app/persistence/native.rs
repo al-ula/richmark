@@ -530,6 +530,7 @@ mod tests {
             collapsible_headings: false,
             status_metric: StatusMetric::Characters,
             launch_behavior: LaunchBehavior::NewDocument,
+            launch_targets_override_session: false,
             presentation: Default::default(),
         };
         save_settings_to(&dirs, &settings);
