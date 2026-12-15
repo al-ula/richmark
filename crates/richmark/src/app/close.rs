@@ -40,6 +40,9 @@ impl RichmarkApp {
         window: &mut Window,
         context: &mut Context<Self>,
     ) -> CommandOutcome {
+        if self.pending_close.is_some() {
+            return CommandOutcome::NoOp;
+        }
         let dirty_entries = self.dirty_document_entries(context);
         match dirty_entries.len() {
             0 => {
@@ -78,12 +81,13 @@ impl RichmarkApp {
         context: &mut Context<Self>,
     ) -> bool {
         if self.allow_window_close {
-            self.persist_state_now(context);
+            self.persist_clean_shutdown_state(context);
             return true;
         }
         let dirty_entries = self.dirty_document_entries(context);
         if dirty_entries.is_empty() {
-            self.persist_state_now(context);
+            self.allow_window_close = true;
+            self.persist_clean_shutdown_state(context);
             return true;
         }
         self.request_close_window(window, context);
@@ -193,28 +197,24 @@ impl RichmarkApp {
     }
 
     fn finish_close_window_now(&mut self, window: &mut Window, context: &mut Context<Self>) {
-        self.allow_window_close = true;
-        self.persist_state_now(context);
         #[cfg(not(target_family = "wasm"))]
-        window.remove_window();
+        {
+            self.allow_window_close = true;
+            self.persist_clean_shutdown_state(context);
+            window.remove_window();
+        }
         #[cfg(target_family = "wasm")]
         {
             let _ = window;
-            let replacement = self.new_untitled_tab("Untitled", context);
-            self.tabs.clear();
-            self.tabs.push(replacement);
-            self.active_tab_index = 0;
-            self.next_untitled_number = 2;
-            self.allow_window_close = false;
-            context.notify();
+            self.reset_web_workspace_to_untitled(context);
         }
     }
 
     fn finish_close_window_async(&mut self, context: &mut Context<Self>) {
-        self.allow_window_close = true;
-        self.persist_state_now(context);
         #[cfg(not(target_family = "wasm"))]
         {
+            self.allow_window_close = true;
+            self.persist_clean_shutdown_state(context);
             let window_handle = self.window;
             context.defer(move |application| {
                 if let Err(error) = window_handle.update(application, |_root, window, _| {
@@ -226,14 +226,20 @@ impl RichmarkApp {
         }
         #[cfg(target_family = "wasm")]
         {
-            let replacement = self.new_untitled_tab("Untitled", context);
-            self.tabs.clear();
-            self.tabs.push(replacement);
-            self.active_tab_index = 0;
-            self.next_untitled_number = 2;
-            self.allow_window_close = false;
-            context.notify();
+            self.reset_web_workspace_to_untitled(context);
         }
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn reset_web_workspace_to_untitled(&mut self, context: &mut Context<Self>) {
+        let replacement = self.new_untitled_tab("Untitled", context);
+        self.tabs.clear();
+        self.tabs.push(replacement);
+        self.active_tab_index = 0;
+        self.next_untitled_number = 2;
+        self.allow_window_close = false;
+        self.persist_state_now(context);
+        context.notify();
     }
 
     fn dirty_document_entries(&self, context: &App) -> Vec<UnsavedDocumentEntry> {
@@ -328,5 +334,153 @@ mod tests {
             ),
             "Untitled (A very long heading title th...)"
         );
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn window_close_requires_clean_files_and_clears_recovery_on_clean_shutdown() {
+        use crate::RichmarkApp;
+        use crate::app::commands::AppCommand;
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::{App, AppContext as _, WindowOptions};
+        use gpui_rich::model::command::{CommandOutcome, RichCommand};
+        use std::path::PathBuf;
+
+        let (finished, result) = std::sync::mpsc::channel();
+        gpui_kit::platform::headless().run(move |application: &mut App| {
+            gpui_kit::init(application);
+            crate::register_bundled_themes(application);
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let (clean_window, clean_app) =
+                    gpui_kit::open_window(WindowOptions::default(), application, |window, cx| {
+                        cx.new(|view_cx| RichmarkApp::from_source(String::new(), window, view_cx))
+                    })
+                    .expect("open clean window");
+
+                clean_window
+                    .update(application, |_, window, application| {
+                        let should_close = clean_app.update(application, |app, context| {
+                            app.handle_window_should_close(window, context)
+                        });
+                        assert!(should_close);
+                        assert!(!window.has_active_dialog(application));
+                        assert!(clean_app.read(application).allow_window_close);
+                    })
+                    .expect("verify clean close");
+
+                let (dirty_window, dirty_app) =
+                    gpui_kit::open_window(WindowOptions::default(), application, |window, cx| {
+                        cx.new(|view_cx| RichmarkApp::from_source(String::new(), window, view_cx))
+                    })
+                    .expect("open dirty window");
+
+                let note_path = PathBuf::from("/tmp/richmark-close-test.md");
+                dirty_window
+                    .update(application, |_, window, application| {
+                        dirty_app.update(application, |app, context| {
+                            assert_eq!(
+                                app.dispatch_command_in_window(
+                                    AppCommand::OpenDocument {
+                                        title: "richmark-close-test.md".to_owned(),
+                                        source: "Initial".to_owned(),
+                                        path: Some(note_path.clone()),
+                                    },
+                                    window,
+                                    context,
+                                ),
+                                CommandOutcome::Executed,
+                            );
+                            assert_eq!(
+                                app.dispatch_command_in_window(
+                                    AppCommand::Editor(RichCommand::InsertText(" edit".to_owned())),
+                                    window,
+                                    context,
+                                ),
+                                CommandOutcome::Executed,
+                            );
+                            assert_eq!(
+                                app.dispatch_command_in_window(AppCommand::NewTab, window, context),
+                                CommandOutcome::Executed,
+                            );
+                            assert_eq!(
+                                app.dispatch_command_in_window(
+                                    AppCommand::Editor(RichCommand::InsertText(
+                                        "Unsaved draft".to_owned(),
+                                    )),
+                                    window,
+                                    context,
+                                ),
+                                CommandOutcome::Executed,
+                            );
+
+                            // Active session writes recovery snapshots for crash recovery.
+                            let crash_plan = app.collect_native_state_plan(context, true);
+                            assert_eq!(crash_plan.save_snapshots.len(), 2);
+                            assert_eq!(crash_plan.active_recovery_ids.len(), 2);
+                            assert_eq!(crash_plan.state.tabs.len(), 2);
+                            assert!(
+                                crash_plan
+                                    .state
+                                    .tabs
+                                    .iter()
+                                    .all(|tab| tab.recovery_id.is_some())
+                            );
+
+                            // Window close must refuse while dirty files remain and open the dialog.
+                            assert!(!app.handle_window_should_close(window, context));
+                            assert!(!app.allow_window_close);
+                        });
+                        assert!(window.has_active_dialog(application));
+                        window.close_dialog(application);
+
+                        // RequestCloseWindow (used by Linux TitleBar close button) also prompts.
+                        dirty_app.update(application, |app, context| {
+                            assert_eq!(
+                                app.dispatch_command_in_window(
+                                    AppCommand::RequestCloseWindow,
+                                    window,
+                                    context,
+                                ),
+                                CommandOutcome::Executed,
+                            );
+                            assert!(!app.allow_window_close);
+                        });
+                        assert!(window.has_active_dialog(application));
+                        window.close_dialog(application);
+
+                        // Discarding on close approves shutdown and strips all recovery snapshots.
+                        dirty_app.update(application, |app, context| {
+                            assert_eq!(
+                                app.dispatch_command_in_window(
+                                    AppCommand::DiscardAndCloseWindow,
+                                    window,
+                                    context,
+                                ),
+                                CommandOutcome::Executed,
+                            );
+                            assert!(app.allow_window_close);
+
+                            let shutdown_plan =
+                                app.collect_native_state_plan(context, !app.allow_window_close);
+                            assert!(shutdown_plan.save_snapshots.is_empty());
+                            assert!(shutdown_plan.active_recovery_ids.is_empty());
+                            assert_eq!(shutdown_plan.remove_snapshot_ids.len(), 2);
+                            assert_eq!(shutdown_plan.state.tabs.len(), 1);
+                            assert_eq!(shutdown_plan.state.tabs[0].path, Some(note_path));
+                            assert_eq!(shutdown_plan.state.tabs[0].recovery_id, None);
+                        });
+                    })
+                    .expect("verify dirty close and clean shutdown");
+            }));
+            finished.send(outcome).expect("report headless test result");
+            application
+                .spawn(async move |application| {
+                    application.update(|application| application.quit());
+                })
+                .detach();
+        });
+        if let Err(failure) = result.recv().expect("headless test result") {
+            std::panic::resume_unwind(failure);
+        }
     }
 }

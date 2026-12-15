@@ -28,6 +28,15 @@ use std::time::Duration;
 
 const STATE_SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
 
+/// Computed native session state and recovery file mutations for a single persistence pass.
+#[cfg(not(target_family = "wasm"))]
+pub(in crate::app) struct NativeStatePlan {
+    pub state: AppState,
+    pub save_snapshots: Vec<RecoverySnapshot>,
+    pub remove_snapshot_ids: Vec<String>,
+    pub active_recovery_ids: HashSet<String>,
+}
+
 impl RichmarkApp {
     /// Returns true when this instance owns session-state writes (`state.json` and `recovery/`).
     pub(in crate::app) fn owns_session(&self) -> bool {
@@ -66,36 +75,23 @@ impl RichmarkApp {
         );
 
         #[cfg(not(target_family = "wasm"))]
-        {
-            let weak_for_close = context.entity().downgrade();
-            window.on_window_should_close(context, move |window, application| {
-                let Some(app_entity) = weak_for_close.upgrade() else {
-                    return true;
-                };
-                app_entity.update(application, |app, context| {
-                    app.handle_window_should_close(window, context)
-                })
-            });
-
-            if self.owns_session() {
-                self.last_window_state =
-                    Some(WindowState::from_window_bounds(window.window_bounds()));
-                let bounds_subscription =
-                    context.observe_window_bounds(window, |this, window, context| {
-                        let current = WindowState::from_window_bounds(window.window_bounds());
-                        if this.last_window_state != Some(current) {
-                            this.last_window_state = Some(current);
-                            this.schedule_state_save(context);
-                        }
-                    });
-                self._window_bounds_subscription = Some(bounds_subscription);
-
-                let quit_subscription = context.on_app_quit(|app, context| {
-                    app.persist_state_now(context);
-                    async {}
+        if self.owns_session() {
+            self.last_window_state = Some(WindowState::from_window_bounds(window.window_bounds()));
+            let bounds_subscription =
+                context.observe_window_bounds(window, |this, window, context| {
+                    let current = WindowState::from_window_bounds(window.window_bounds());
+                    if this.last_window_state != Some(current) {
+                        this.last_window_state = Some(current);
+                        this.schedule_state_save(context);
+                    }
                 });
-                self._app_quit_subscription = Some(quit_subscription);
-            }
+            self._window_bounds_subscription = Some(bounds_subscription);
+
+            let quit_subscription = context.on_app_quit(|app, context| {
+                app.persist_state_now(context);
+                async {}
+            });
+            self._app_quit_subscription = Some(quit_subscription);
         }
     }
 
@@ -476,7 +472,7 @@ impl RichmarkApp {
 
     /// Schedules a debounced session state (and recovery / web workspace) write.
     pub(in crate::app) fn schedule_state_save(&mut self, context: &mut Context<Self>) {
-        if !self.owns_session() {
+        if !self.owns_session() || self.allow_window_close {
             return;
         }
         self.state_save_generation = self.state_save_generation.wrapping_add(1);
@@ -505,7 +501,7 @@ impl RichmarkApp {
         }
 
         #[cfg(not(target_family = "wasm"))]
-        let state = self.build_native_state_and_sync_recovery(context);
+        let state = self.build_native_state_and_sync_recovery(context, !self.allow_window_close);
 
         #[cfg(target_family = "wasm")]
         let state = self.build_web_state(context);
@@ -513,15 +509,50 @@ impl RichmarkApp {
         save_state(&state);
     }
 
+    /// Writes clean shutdown state and deletes all crash-recovery snapshots.
     #[cfg(not(target_family = "wasm"))]
-    fn build_native_state_and_sync_recovery(&mut self, context: &App) -> AppState {
+    pub(in crate::app) fn persist_clean_shutdown_state(&mut self, context: &App) {
+        // Invalidate any queued debounced write so teardown cannot recreate recovery files.
+        self.state_save_generation = self.state_save_generation.wrapping_add(1);
+        if !self.owns_session() {
+            return;
+        }
+        let state = self.build_native_state_and_sync_recovery(context, false);
+        save_state(&state);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn build_native_state_and_sync_recovery(
+        &mut self,
+        context: &App,
+        include_recovery: bool,
+    ) -> AppState {
+        let plan = self.collect_native_state_plan(context, include_recovery);
+        for snapshot in &plan.save_snapshots {
+            super::save_recovery_snapshot(snapshot);
+        }
+        for previous_id in &plan.remove_snapshot_ids {
+            super::remove_recovery_snapshot(previous_id);
+        }
+        super::prune_recovery_snapshots(&plan.active_recovery_ids);
+        plan.state
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(in crate::app) fn collect_native_state_plan(
+        &mut self,
+        context: &App,
+        include_recovery: bool,
+    ) -> NativeStatePlan {
         let mut active_recovery_ids = HashSet::new();
+        let mut save_snapshots = Vec::new();
+        let mut remove_snapshot_ids = Vec::new();
         let mut persisted_tabs = Vec::with_capacity(self.tabs.len());
         let mut persisted_active_index = 0usize;
         let process_id = std::process::id();
 
         for (index, tab) in self.tabs.iter_mut().enumerate() {
-            let needs_recovery = if tab.is_binary() {
+            let needs_recovery = if !include_recovery || tab.is_binary() {
                 false
             } else if tab.is_untitled() {
                 tab.source(context).is_some_and(|text| !text.is_empty())
@@ -539,21 +570,20 @@ impl RichmarkApp {
                     }
                 };
                 if let Some(source) = tab.source(context) {
-                    let snapshot = RecoverySnapshot {
+                    save_snapshots.push(RecoverySnapshot {
                         version: SCHEMA_VERSION,
                         id: id.clone(),
                         path: tab.path().map(Path::to_path_buf),
                         title: tab.title().to_string(),
                         source: source.to_owned(),
                         is_untitled: tab.is_untitled(),
-                    };
-                    super::save_recovery_snapshot(&snapshot);
+                    });
                 }
                 active_recovery_ids.insert(id.clone());
                 Some(id)
             } else {
                 if let Some(previous_id) = tab.recovery_id().map(str::to_owned) {
-                    super::remove_recovery_snapshot(&previous_id);
+                    remove_snapshot_ids.push(previous_id);
                     tab.set_recovery_id(None);
                 }
                 None
@@ -577,14 +607,12 @@ impl RichmarkApp {
             }
         }
 
-        super::prune_recovery_snapshots(&active_recovery_ids);
-
         let directory = self.open_directory.as_ref().map(|open_dir| DirectoryState {
             root: open_dir.root().to_path_buf(),
             expanded: open_dir.expanded_directories(),
         });
 
-        AppState {
+        let state = AppState {
             version: SCHEMA_VERSION,
             window: self.last_window_state,
             sidebar: SidebarState {
@@ -597,6 +625,13 @@ impl RichmarkApp {
             active_tab_index: persisted_active_index,
             recent_files: self.recent_files.clone(),
             recent_directories: self.recent_directories.clone(),
+        };
+
+        NativeStatePlan {
+            state,
+            save_snapshots,
+            remove_snapshot_ids,
+            active_recovery_ids,
         }
     }
 

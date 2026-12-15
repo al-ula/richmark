@@ -98,40 +98,58 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
         IconName::PanelLeftOpen
     };
 
+    let close_app = context.entity().downgrade();
+
     div()
         .relative()
         .w_full()
         .child(
-            TitleBar::new().child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .on_mouse_down(MouseButton::Left, |_event, _window, application| {
-                        application.stop_propagation();
-                    })
-                    .on_mouse_up(MouseButton::Left, |_event, _window, application| {
-                        application.stop_propagation();
-                    })
-                    .child(
-                        Button::new("toggle-sidebar")
-                            .ghost()
-                            .small()
-                            .icon(sidebar_icon)
-                            .when(sidebar_open, |button| {
-                                button
-                                    .bg(theme.secondary)
-                                    .text_color(theme.secondary_foreground)
-                            })
-                            .on_click(context.listener(move |this, _event, _window, context| {
-                                this.dispatch_command(
-                                    AppCommand::SetSidebarOpen(!sidebar_open),
-                                    context,
-                                );
-                            })),
-                    )
-                    .child(app_menu),
-            ),
+            TitleBar::new()
+                .on_close_window(move |_, window, application| {
+                    if let Some(entity) = close_app.upgrade() {
+                        entity.update(application, |app, context| {
+                            app.dispatch_command_in_window(
+                                AppCommand::RequestCloseWindow,
+                                window,
+                                context,
+                            );
+                        });
+                    } else {
+                        window.remove_window();
+                    }
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .on_mouse_down(MouseButton::Left, |_event, _window, application| {
+                            application.stop_propagation();
+                        })
+                        .on_mouse_up(MouseButton::Left, |_event, _window, application| {
+                            application.stop_propagation();
+                        })
+                        .child(
+                            Button::new("toggle-sidebar")
+                                .ghost()
+                                .small()
+                                .icon(sidebar_icon)
+                                .when(sidebar_open, |button| {
+                                    button
+                                        .bg(theme.secondary)
+                                        .text_color(theme.secondary_foreground)
+                                })
+                                .on_click(context.listener(
+                                    move |this, _event, _window, context| {
+                                        this.dispatch_command(
+                                            AppCommand::SetSidebarOpen(!sidebar_open),
+                                            context,
+                                        );
+                                    },
+                                )),
+                        )
+                        .child(app_menu),
+                ),
         )
         .child(
             div()

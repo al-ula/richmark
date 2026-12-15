@@ -159,6 +159,19 @@ impl RichmarkApp {
                 theme_settings::follow_appearance(window.appearance(), context)
             });
 
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let weak_for_close = context.entity().downgrade();
+            window.on_window_should_close(context, move |window, application| {
+                let Some(app_entity) = weak_for_close.upgrade() else {
+                    return true;
+                };
+                app_entity.update(application, |app, context| {
+                    app.handle_window_should_close(window, context)
+                })
+            });
+        }
+
         let book_index = BookIndexHandle::new();
         let mut initial_tab = DocumentTab::new_untitled(
             1,

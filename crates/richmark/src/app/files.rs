@@ -184,7 +184,11 @@ impl RichmarkApp {
                 let selection = receiver.await;
                 if let Err(error) = weak_app.update(async_app, |app, context| match selection {
                     Ok(Ok(Some(path))) => {
-                        app.save_to_path(tab_id, path, false, context);
+                        if app.save_to_path(tab_id, path, false, context)
+                            != CommandOutcome::Executed
+                        {
+                            app.abort_pending_close();
+                        }
                     }
                     Ok(Ok(None)) => {
                         app.abort_pending_close();
@@ -263,6 +267,7 @@ impl RichmarkApp {
                 if let Err(error) = weak_app.update(async_app, |app, context| match outcome {
                     SaveDiskOutcome::Saved | SaveDiskOutcome::Unchanged => {
                         let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id() == tab_id) else {
+                            app.abort_pending_close();
                             return;
                         };
                         if tab.path() != Some(path.as_path())
