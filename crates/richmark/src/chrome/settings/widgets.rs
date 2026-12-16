@@ -113,6 +113,34 @@ pub(super) fn render_margin_preset_picker(
         .into_any_element()
 }
 
+pub(super) fn collect_available_fonts(window: &Window) -> Vec<SharedString> {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let mut names = window.text_system().all_font_names();
+        names.sort_by_cached_key(|name| name.to_lowercase());
+        names.dedup();
+        names.into_iter().map(SharedString::from).collect()
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = window;
+        [
+            "Inter",
+            "IBM Plex Sans",
+            "Noto Sans",
+            "Georgia",
+            "Noto Serif",
+            "JetBrains Mono",
+            "sans-serif",
+            "serif",
+            "monospace",
+        ]
+        .into_iter()
+        .map(SharedString::from)
+        .collect()
+    }
+}
+
 pub(super) fn render_font_picker(
     id: &'static str,
     selected: Option<&str>,

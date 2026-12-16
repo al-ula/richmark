@@ -8,6 +8,7 @@ use self::catalog::{
     SETTING_ITEMS, SettingsCategory, SettingsSection, SettingsSnapshot, count_category_matches,
     dispatch_setting, matches_item, render_setting_item_row,
 };
+use self::widgets::collect_available_fonts;
 use crate::RichmarkApp;
 use crate::app::commands::AppCommand;
 use gpui_kit::assets::IconName;
@@ -20,8 +21,8 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Entity, Focusable as _, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, WeakEntity, Window, div, px,
+    IntoElement, ParentElement as _, Pixels, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, point, px,
 };
 
 const DIALOG_WIDTH: Pixels = px(720.0);
@@ -35,36 +36,9 @@ struct SettingsDialogState {
     active_section: Option<SettingsSection>,
     expanded: [bool; 3],
     available_fonts: Vec<SharedString>,
+    content_scroll_handle: ScrollHandle,
     search_input: Entity<InputState>,
     _search_subscription: Subscription,
-}
-
-fn collect_available_fonts(window: &Window) -> Vec<SharedString> {
-    #[cfg(not(target_family = "wasm"))]
-    {
-        let mut names = window.text_system().all_font_names();
-        names.sort_by_cached_key(|name| name.to_lowercase());
-        names.dedup();
-        names.into_iter().map(SharedString::from).collect()
-    }
-    #[cfg(target_family = "wasm")]
-    {
-        let _ = window;
-        [
-            "Inter",
-            "IBM Plex Sans",
-            "Noto Sans",
-            "Georgia",
-            "Noto Serif",
-            "JetBrains Mono",
-            "sans-serif",
-            "serif",
-            "monospace",
-        ]
-        .into_iter()
-        .map(SharedString::from)
-        .collect()
-    }
 }
 
 impl SettingsDialogState {
@@ -74,6 +48,30 @@ impl SettingsDialogState {
 
     fn set_expanded(&mut self, category: SettingsCategory, expanded: bool) {
         self.expanded[category.index()] = expanded;
+    }
+
+    fn scroll_to_top(&self) {
+        self.content_scroll_handle
+            .set_offset(point(px(0.0), px(0.0)));
+        self.content_scroll_handle.scroll_to_top_of_item(0);
+    }
+
+    fn scroll_to_section(&self, category: SettingsCategory, section: SettingsSection) {
+        let index = category
+            .sections()
+            .iter()
+            .filter(|&&candidate| {
+                SETTING_ITEMS
+                    .iter()
+                    .any(|item| item.category == category && item.section == candidate)
+            })
+            .position(|&candidate| candidate == section)
+            .unwrap_or(0);
+        if index == 0 {
+            self.scroll_to_top();
+        } else {
+            self.content_scroll_handle.scroll_to_top_of_item(index);
+        }
     }
 }
 
@@ -91,17 +89,30 @@ pub fn open_settings_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, c
 
     let available_fonts = collect_available_fonts(window);
     let state = context.new(|state_context| {
-        let search_subscription =
-            state_context.subscribe_in(&search_input, window, |_, _, event, window, _| {
+        let search_subscription = state_context.subscribe_in(
+            &search_input,
+            window,
+            |dialog_state: &mut SettingsDialogState, input, event, window, context| {
                 if matches!(event, InputEvent::Change) {
+                    if input.read(context).value().trim().is_empty() {
+                        if let Some(section) = dialog_state.active_section {
+                            dialog_state.scroll_to_section(dialog_state.active_category, section);
+                        } else {
+                            dialog_state.scroll_to_top();
+                        }
+                    } else {
+                        dialog_state.scroll_to_top();
+                    }
                     window.refresh();
                 }
-            });
+            },
+        );
         SettingsDialogState {
             active_category: SettingsCategory::Appearance,
             active_section: Some(SettingsSection::Theme),
             expanded: [false, true, false],
             available_fonts,
+            content_scroll_handle: ScrollHandle::new(),
             search_input: search_input.clone(),
             _search_subscription: search_subscription,
         }
@@ -114,12 +125,7 @@ pub fn open_settings_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, c
 
         let snapshot = SettingsSnapshot::read(app_entity.read(context), context);
         let dialog_state = state.read(context);
-        let active_category = dialog_state.active_category;
-        let active_section = dialog_state.active_section;
-        let expanded = dialog_state.expanded;
-        let available_fonts = dialog_state.available_fonts.clone();
-        let search_input = dialog_state.search_input.clone();
-        let query = search_input.read(context).value().to_string();
+        let query = dialog_state.search_input.read(context).value().to_string();
         let searching = !query.trim().is_empty();
         let has_modifications = snapshot.has_any_modification();
 
@@ -134,20 +140,12 @@ pub fn open_settings_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, c
         let card_bg = theme.popover;
         let radius = theme.radius;
 
-        let sidebar = render_sidebar(
-            &state,
-            &search_input,
-            active_category,
-            active_section,
-            expanded,
-            &query,
-            context,
-        );
+        let sidebar = render_sidebar(&state, dialog_state, &query, context);
 
         let right_title = if searching {
             "Search Results"
         } else {
-            active_category.label()
+            dialog_state.active_category.label()
         };
 
         let right_header = div()
@@ -174,15 +172,7 @@ pub fn open_settings_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, c
                     }),
             );
 
-        let content_pane = render_content_pane(
-            &app,
-            &snapshot,
-            &available_fonts,
-            active_category,
-            active_section,
-            &query,
-            context,
-        );
+        let content_pane = render_content_pane(&app, &snapshot, dialog_state, &query, context);
 
         let reset_app = app.clone();
         let footer = div()
@@ -272,13 +262,14 @@ pub fn open_settings_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, c
 
 fn render_sidebar(
     state: &Entity<SettingsDialogState>,
-    search_input: &Entity<InputState>,
-    active_category: SettingsCategory,
-    active_section: Option<SettingsSection>,
-    expanded: [bool; 3],
+    dialog_state: &SettingsDialogState,
     query: &str,
     context: &App,
 ) -> AnyElement {
+    let search_input = &dialog_state.search_input;
+    let active_category = dialog_state.active_category;
+    let active_section = dialog_state.active_section;
+    let expanded = dialog_state.expanded;
     let theme = context.theme();
     let foreground = theme.foreground;
     let muted_foreground = theme.muted_foreground;
@@ -366,6 +357,7 @@ fn render_sidebar(
                     dialog_state.active_category = category;
                     dialog_state.active_section = category.sections().first().copied();
                     dialog_state.set_expanded(category, true);
+                    dialog_state.scroll_to_top();
                 });
                 window.refresh();
             })
@@ -422,6 +414,7 @@ fn render_sidebar(
                         child_state.update(application, |dialog_state, _| {
                             dialog_state.active_category = category;
                             dialog_state.active_section = Some(section);
+                            dialog_state.scroll_to_section(category, section);
                         });
                         window.refresh();
                     })
@@ -446,12 +439,14 @@ fn render_sidebar(
 fn render_content_pane(
     app: &WeakEntity<RichmarkApp>,
     snapshot: &SettingsSnapshot,
-    available_fonts: &[SharedString],
-    active_category: SettingsCategory,
-    active_section: Option<SettingsSection>,
+    dialog_state: &SettingsDialogState,
     query: &str,
     context: &App,
 ) -> AnyElement {
+    let available_fonts = &dialog_state.available_fonts;
+    let content_scroll_handle = &dialog_state.content_scroll_handle;
+    let active_category = dialog_state.active_category;
+    let active_section = dialog_state.active_section;
     let theme = context.theme();
     let border_color = theme.border;
     let background = theme.background;
@@ -473,13 +468,15 @@ fn render_content_pane(
         .id("settings-content-pane")
         .flex_1()
         .min_h_0()
-        .overflow_y_scrollbar()
+        .w_full()
+        .overflow_y_scroll()
+        .restrict_scroll_to_axis()
+        .track_scroll(content_scroll_handle)
         .px(px(20.0))
-        .pt(px(4.0))
         .pb(px(18.0))
         .flex()
         .flex_col()
-        .gap(px(18.0));
+        .gap(px(14.0));
 
     let mut total_rendered = 0usize;
 
@@ -533,6 +530,8 @@ fn render_content_pane(
             }
 
             let section_block = div()
+                .flex_shrink_0()
+                .pt(px(4.0))
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
@@ -571,5 +570,15 @@ fn render_content_pane(
         );
     }
 
-    content.into_any_element()
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(content)
+        .vertical_scrollbar(content_scroll_handle)
+        .into_any_element()
 }
