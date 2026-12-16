@@ -7,6 +7,41 @@ impl InlineContent {
             return;
         }
         assert!(self.text.is_char_boundary(offset));
+        let delta = text.len();
+        let added_ascii = text.is_ascii();
+        let added_utf16 = if added_ascii {
+            delta
+        } else {
+            text.encode_utf16().count()
+        };
+
+        // Fast path: inheriting style extends the covering span in place with zero Vec allocations.
+        if style.is_none() && !self.spans.is_empty() {
+            self.text.insert_str(offset, text);
+            self.is_ascii &= added_ascii;
+            self.utf16_len += added_utf16;
+            for obj in &mut self.objects {
+                if obj.byte_offset >= offset {
+                    obj.byte_offset += delta;
+                }
+            }
+            let target_idx = if offset > 0 {
+                let query = offset - 1;
+                let idx = self.spans.partition_point(|span| span.range.end <= query);
+                idx.min(self.spans.len() - 1)
+            } else {
+                0
+            };
+            if let Some(target) = self.spans.get_mut(target_idx) {
+                target.range.end += delta;
+            }
+            for span in &mut self.spans[(target_idx + 1)..] {
+                span.range.start += delta;
+                span.range.end += delta;
+            }
+            return;
+        }
+
         let applied_style = style.unwrap_or_else(|| {
             if offset > 0 {
                 self.style_at(offset - 1)
@@ -15,8 +50,9 @@ impl InlineContent {
             }
         });
 
-        let delta = text.len();
         self.text.insert_str(offset, text);
+        self.is_ascii &= added_ascii;
+        self.utf16_len += added_utf16;
 
         for obj in &mut self.objects {
             if obj.byte_offset >= offset {
@@ -42,7 +78,6 @@ impl InlineContent {
                     style: span.style,
                 });
             } else {
-                // Split span around `offset`.
                 new_spans.push(StyleSpan {
                     range: span.range.start..offset,
                     style: span.style.clone(),
@@ -65,7 +100,7 @@ impl InlineContent {
             });
         }
         self.spans = new_spans;
-        self.normalize();
+        self.merge_adjacent_spans();
     }
 
     /// Deletes `range` and returns the removed `InlineContent` slice (for Undo/Redo).
@@ -79,6 +114,10 @@ impl InlineContent {
 
         let delta = range.end - range.start;
         self.text.replace_range(range.clone(), "");
+        self.utf16_len = self.utf16_len.saturating_sub(removed.utf16_len);
+        if !self.is_ascii && !removed.is_ascii {
+            self.is_ascii = self.text.is_ascii();
+        }
 
         self.objects
             .retain(|obj| obj.byte_offset < range.start || obj.byte_offset >= range.end);
@@ -88,32 +127,45 @@ impl InlineContent {
             }
         }
 
-        let mut new_spans = Vec::with_capacity(self.spans.len());
-        for span in self.spans.drain(..) {
+        // Update and coalesce spans in place without allocating a new Vec.
+        let mut write = 0usize;
+        let len = self.spans.len();
+        for read in 0..len {
+            let mut span = std::mem::replace(
+                &mut self.spans[read],
+                StyleSpan {
+                    range: 0..0,
+                    style: InlineStyle::default(),
+                },
+            );
             if span.range.end <= range.start {
-                new_spans.push(span);
+                // Unchanged prefix span.
             } else if span.range.start >= range.end {
-                new_spans.push(StyleSpan {
-                    range: (span.range.start - delta)..(span.range.end - delta),
-                    style: span.style,
-                });
+                span.range.start -= delta;
+                span.range.end -= delta;
             } else {
-                if span.range.start < range.start {
-                    new_spans.push(StyleSpan {
-                        range: span.range.start..range.start,
-                        style: span.style.clone(),
-                    });
-                }
-                if span.range.end > range.end {
-                    new_spans.push(StyleSpan {
-                        range: range.start..(span.range.end - delta),
-                        style: span.style,
-                    });
-                }
+                let new_start = span.range.start.min(range.start);
+                let new_end = if span.range.end > range.end {
+                    span.range.end - delta
+                } else {
+                    range.start
+                };
+                span.range = new_start..new_end;
+            }
+            if span.range.is_empty() {
+                continue;
+            }
+            if write > 0
+                && self.spans[write - 1].range.end == span.range.start
+                && self.spans[write - 1].style == span.style
+            {
+                self.spans[write - 1].range.end = span.range.end;
+            } else {
+                self.spans[write] = span;
+                write += 1;
             }
         }
-        self.spans = new_spans;
-        self.normalize();
+        self.spans.truncate(write);
         removed
     }
 
@@ -344,21 +396,33 @@ impl InlineContent {
         } else {
             self.text.encode_utf16().count()
         };
+        self.merge_adjacent_spans();
+    }
 
-        let mut merged: Vec<StyleSpan> = Vec::with_capacity(self.spans.len());
-        for span in self.spans.drain(..) {
+    fn merge_adjacent_spans(&mut self) {
+        let mut write = 0usize;
+        let len = self.spans.len();
+        for read in 0..len {
+            let span = std::mem::replace(
+                &mut self.spans[read],
+                StyleSpan {
+                    range: 0..0,
+                    style: InlineStyle::default(),
+                },
+            );
             if span.range.is_empty() {
                 continue;
             }
-            if let Some(last) = merged.last_mut()
-                && last.range.end == span.range.start
-                && last.style == span.style
+            if write > 0
+                && self.spans[write - 1].range.end == span.range.start
+                && self.spans[write - 1].style == span.style
             {
-                last.range.end = span.range.end;
+                self.spans[write - 1].range.end = span.range.end;
             } else {
-                merged.push(span);
+                self.spans[write] = span;
+                write += 1;
             }
         }
-        self.spans = merged;
+        self.spans.truncate(write);
     }
 }

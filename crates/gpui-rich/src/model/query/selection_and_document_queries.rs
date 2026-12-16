@@ -250,6 +250,25 @@ pub(super) fn active_text_selection(
 }
 
 fn ordered_positions(document: &Document, first: &DocPos, second: &DocPos) -> (DocPos, DocPos) {
+    if first.leaf_block_id() == second.leaf_block_id() {
+        return if first.offset <= second.offset {
+            (first.clone(), second.clone())
+        } else {
+            (second.clone(), first.clone())
+        };
+    }
+    if let (Some(first_id), Some(second_id)) = (first.leaf_block_id(), second.leaf_block_id())
+        && let (Some(first_top), Some(second_top)) = (
+            document.top_level_index(first_id),
+            document.top_level_index(second_id),
+        )
+    {
+        return if (first_top, first.offset) <= (second_top, second.offset) {
+            (first.clone(), second.clone())
+        } else {
+            (second.clone(), first.clone())
+        };
+    }
     let leaves = document.collect_leaf_blocks();
     let first_index = first
         .leaf_block_id()
@@ -266,22 +285,79 @@ fn ordered_positions(document: &Document, first: &DocPos, second: &DocPos) -> (D
     }
 }
 
-pub(super) fn covered_leaf_ranges(
+pub(super) fn visit_covered_leaf_blocks(
     document: &Document,
     anchor: &DocPos,
     focus: &DocPos,
-) -> Vec<(BlockId, Range<usize>)> {
+    mut visitor: impl FnMut(&BlockNode, Range<usize>, Option<bool>) -> bool,
+) {
     let (Some(anchor_leaf_id), Some(focus_leaf_id)) =
         (anchor.leaf_block_id(), focus.leaf_block_id())
     else {
-        return Vec::new();
+        return;
     };
+    if anchor_leaf_id == focus_leaf_id {
+        if let Some(block) = document.find_block(anchor_leaf_id)
+            && let Some(inline) = block.kind.inline_content()
+        {
+            let start = anchor.offset.min(focus.offset).min(inline.len());
+            let end = anchor.offset.max(focus.offset).min(inline.len());
+            let _ = visitor(block, start..end, None);
+        }
+        return;
+    }
+
+    // Fast path when both endpoints are top-level blocks: walk only the slice between them.
+    if let (Some(anchor_top), Some(focus_top)) = (
+        document.top_level_index(anchor_leaf_id),
+        document.top_level_index(focus_leaf_id),
+    ) {
+        let ((start_top, start_offset), (end_top, end_offset)) =
+            if (anchor_top, anchor.offset) <= (focus_top, focus.offset) {
+                ((anchor_top, anchor.offset), (focus_top, focus.offset))
+            } else {
+                ((focus_top, focus.offset), (anchor_top, anchor.offset))
+            };
+        let mut leaves = Vec::new();
+        for top_index in start_top..=end_top {
+            let Some(top_block) = document.blocks.get(top_index) else {
+                continue;
+            };
+            if let Some(inline) = top_block.kind.inline_content() {
+                let inline_len = inline.len();
+                let range_start = if top_index == start_top {
+                    start_offset.min(inline_len)
+                } else {
+                    0
+                };
+                let range_end = if top_index == end_top {
+                    end_offset.min(inline_len)
+                } else {
+                    inline_len
+                };
+                if !visitor(top_block, range_start..range_end, Some(false)) {
+                    return;
+                }
+            } else {
+                leaves.clear();
+                collect_block_leaves(top_block, false, &mut leaves);
+                for &(leaf, in_quote) in &leaves {
+                    let inline_len = leaf.kind.inline_content().map_or(0, |c| c.len());
+                    if !visitor(leaf, 0..inline_len, Some(in_quote)) {
+                        return;
+                    }
+                }
+            }
+        }
+        return;
+    }
+
     let leaves = document.collect_leaf_blocks();
     let (Some(anchor_index), Some(focus_index)) = (
         leaves.iter().position(|block| block.id == anchor_leaf_id),
         leaves.iter().position(|block| block.id == focus_leaf_id),
     ) else {
-        return Vec::new();
+        return;
     };
     let ((start_index, start_offset), (end_index, end_offset)) =
         if (anchor_index, anchor.offset) <= (focus_index, focus.offset) {
@@ -290,7 +366,6 @@ pub(super) fn covered_leaf_ranges(
             ((focus_index, focus.offset), (anchor_index, anchor.offset))
         };
 
-    let mut covered = Vec::new();
     for index in start_index..=end_index {
         let Some(block) = leaves.get(index) else {
             continue;
@@ -308,11 +383,36 @@ pub(super) fn covered_leaf_ranges(
         } else {
             inline.len()
         };
-        if range_start <= range_end {
-            covered.push((block.id, range_start..range_end));
+        if range_start <= range_end && !visitor(block, range_start..range_end, None) {
+            return;
         }
     }
-    covered
+}
+
+fn collect_block_leaves<'doc>(
+    block: &'doc BlockNode,
+    in_blockquote: bool,
+    out: &mut Vec<(&'doc BlockNode, bool)>,
+) {
+    match &block.kind {
+        BlockKind::Text { .. } => out.push((block, in_blockquote)),
+        BlockKind::Container { kind, children, .. } => {
+            let next_in_quote = in_blockquote || kind.as_ref() == block_kinds::BLOCKQUOTE;
+            for child in children {
+                collect_block_leaves(child, next_in_quote, out);
+            }
+        }
+        BlockKind::Grid { table, .. } => {
+            for row in &table.rows {
+                for cell in &row.cells {
+                    for child in &cell.blocks {
+                        collect_block_leaves(child, in_blockquote, out);
+                    }
+                }
+            }
+        }
+        BlockKind::Leaf { .. } => {}
+    }
 }
 
 pub(super) fn resolve_active_inline_style(
@@ -341,69 +441,4 @@ pub(super) fn resolve_active_inline_style(
         inline.style_at(pos.offset)
     };
     Some(local_style.resolve(&base_style))
-}
-
-pub(super) fn collect_resolved_styles(
-    document: &Document,
-    anchor: &DocPos,
-    focus: &DocPos,
-    active_inline_style: Option<&ResolvedTextStyle>,
-) -> Option<Vec<ResolvedTextStyle>> {
-    if anchor == focus {
-        return active_inline_style.cloned().map(|style| vec![style]);
-    }
-    let covered = covered_leaf_ranges(document, anchor, focus);
-    let mut styles = Vec::new();
-    for (block_id, range) in covered {
-        if range.is_empty() {
-            continue;
-        }
-        let Some(block) = document.find_block(block_id) else {
-            continue;
-        };
-        let Some(inline) = block.kind.inline_content() else {
-            continue;
-        };
-        let base_style = block
-            .style
-            .resolved_base_text(&document.stylesheet, &document.config.default_style);
-        for span in &inline.spans {
-            if span.range.end <= range.start || span.range.start >= range.end {
-                continue;
-            }
-            styles.push(span.style.resolve(&base_style));
-        }
-    }
-    if styles.is_empty() {
-        active_inline_style.cloned().map(|style| vec![style])
-    } else {
-        Some(styles)
-    }
-}
-
-pub(super) fn uniform_or_mixed<T: PartialEq>(
-    mut values: impl Iterator<Item = T>,
-) -> Option<SelectionValue<T>> {
-    let first = values.next()?;
-    if values.all(|value| value == first) {
-        Some(SelectionValue::Uniform(first))
-    } else {
-        Some(SelectionValue::Mixed)
-    }
-}
-
-pub(super) fn mark_state_from_styles(
-    styles: Option<&[ResolvedTextStyle]>,
-    mark: MarkKind,
-) -> Option<SelectionValue<bool>> {
-    let styles = styles?;
-    let first = styles.first()?.is_mark_active(mark);
-    if styles
-        .iter()
-        .all(|style| style.is_mark_active(mark) == first)
-    {
-        Some(SelectionValue::Uniform(first))
-    } else {
-        Some(SelectionValue::Mixed)
-    }
 }

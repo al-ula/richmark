@@ -8,10 +8,13 @@ use crate::model::inline::{ImageAssetId, ImageAssetSource, InlineContent, Inline
 use std::collections::{HashMap, HashSet, VecDeque};
 
 const MAX_CONCURRENT_IMAGE_PROBES: usize = 4;
+pub(crate) const MAX_ASSET_CACHE_ENTRIES: usize = 512;
+const MAX_ASSET_CACHE_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Default)]
 pub(crate) struct PremeasurementState {
     pub(crate) image_dimensions: HashMap<ImageAssetId, ImageDimensions>,
+    image_blocks: HashMap<ImageAssetId, smallvec::SmallVec<[BlockId; 2]>>,
     probed_or_queued: HashSet<ImageAssetId>,
     image_queue: VecDeque<ImageAssetId>,
     active_image_workers: usize,
@@ -33,6 +36,7 @@ impl PremeasurementState {
 
     pub(crate) fn clear_image_probes(&mut self) {
         self.image_dimensions.clear();
+        self.image_blocks.clear();
         self.probed_or_queued.clear();
         self.image_queue.clear();
         self.active_image_workers = 0;
@@ -131,8 +135,15 @@ impl RichDocumentView {
 
         let mut unsized_images = Vec::new();
         let mut seen_in_doc = HashSet::new();
+        self.premeasurement.image_blocks.clear();
         for block in &self.document.blocks {
-            collect_unsized_images_in_block(block, &mut seen_in_doc, &mut unsized_images);
+            collect_unsized_images_in_block(
+                block,
+                block.id,
+                &mut seen_in_doc,
+                &mut unsized_images,
+                &mut self.premeasurement.image_blocks,
+            );
         }
 
         let has_provider = self.asset_provider.is_some();
@@ -256,8 +267,8 @@ impl RichDocumentView {
                 .set_image_dimensions(asset_id.clone(), Size::new(dims.width, dims.height));
             recorded || flow_updated
         });
-        self.asset_cache
-            .insert(asset_id.clone(), LoadedAsset::Ready(image));
+        let estimated_bytes = estimate_render_image_bytes(&image);
+        self.insert_ready_asset_with_budget(asset_id.clone(), image, estimated_bytes);
         if dims_changed {
             let affected = self.blocks_referencing_unsized_image(&asset_id);
             if !affected.is_empty() {
@@ -266,7 +277,95 @@ impl RichDocumentView {
         }
     }
 
+    pub(crate) fn clear_loaded_asset_entries(&mut self) {
+        self.asset_cache.clear();
+        self.asset_lru.clear();
+        self.asset_cache_bytes = 0;
+        self.asset_tasks.clear();
+    }
+
+    pub(crate) fn remove_cached_asset_budget(&mut self, asset_id: &ImageAssetId) {
+        if let Some(bytes) = self.asset_lru.remove(asset_id) {
+            self.asset_cache_bytes = self.asset_cache_bytes.saturating_sub(bytes);
+        }
+    }
+
+    pub(crate) fn remove_cached_asset(&mut self, asset_id: &ImageAssetId) {
+        self.asset_cache.remove(asset_id);
+        self.remove_cached_asset_budget(asset_id);
+        self.asset_tasks.remove(asset_id);
+    }
+
+    fn insert_ready_asset_with_budget(
+        &mut self,
+        asset_id: ImageAssetId,
+        image: Arc<gpui_kit::RenderImage>,
+        estimated_bytes: usize,
+    ) {
+        self.remove_cached_asset_budget(&asset_id);
+        while self.asset_cache_bytes.saturating_add(estimated_bytes) > MAX_ASSET_CACHE_BYTES {
+            let Some((evicted_id, evicted_bytes)) = self.asset_lru.pop_lru() else {
+                break;
+            };
+            self.asset_cache_bytes = self.asset_cache_bytes.saturating_sub(evicted_bytes);
+            self.asset_cache.remove(&evicted_id);
+        }
+        if let Some((evicted_id, evicted_bytes)) =
+            self.asset_lru.insert(asset_id.clone(), estimated_bytes)
+        {
+            self.asset_cache_bytes = self.asset_cache_bytes.saturating_sub(evicted_bytes);
+            self.asset_cache.remove(&evicted_id);
+        }
+        self.asset_cache_bytes = self.asset_cache_bytes.saturating_add(estimated_bytes);
+        self.asset_cache.insert(asset_id, LoadedAsset::Ready(image));
+    }
+
+    pub(crate) fn prune_unused_assets(&mut self) {
+        if self.asset_cache.is_empty() && self.premeasurement.image_dimensions.is_empty() {
+            return;
+        }
+        let mut live_assets = HashSet::new();
+        for block in &self.document.blocks {
+            collect_all_images_in_block(block, &mut live_assets);
+        }
+        self.asset_cache
+            .retain(|asset_id, _| live_assets.contains(asset_id));
+        self.asset_tasks
+            .retain(|asset_id, _| live_assets.contains(asset_id));
+        let mut retained_bytes = 0usize;
+        self.asset_lru.retain(|asset_id, &bytes| {
+            let keep = live_assets.contains(asset_id);
+            if keep {
+                retained_bytes = retained_bytes.saturating_add(bytes);
+            }
+            keep
+        });
+        self.asset_cache_bytes = retained_bytes;
+        self.premeasurement
+            .image_dimensions
+            .retain(|asset_id, _| live_assets.contains(asset_id));
+        self.premeasurement
+            .probed_or_queued
+            .retain(|asset_id| live_assets.contains(asset_id));
+        self.premeasurement
+            .image_queue
+            .retain(|asset_id| live_assets.contains(asset_id));
+    }
+
+    pub(crate) fn blocks_referencing_image(&self, target: &ImageAssetId) -> Vec<BlockId> {
+        let mut affected = Vec::new();
+        for block in &self.document.blocks {
+            if block_references_any_image(block, target) {
+                affected.push(block.id);
+            }
+        }
+        affected
+    }
+
     pub(crate) fn blocks_referencing_unsized_image(&self, target: &ImageAssetId) -> Vec<BlockId> {
+        if let Some(cached) = self.premeasurement.image_blocks.get(target) {
+            return cached.iter().copied().collect();
+        }
         let mut affected = Vec::new();
         for block in &self.document.blocks {
             if block_references_unsized_image(block, target) {
@@ -279,23 +378,31 @@ impl RichDocumentView {
 
 fn collect_unsized_images_in_block(
     block: &BlockNode,
+    top_block_id: BlockId,
     seen: &mut HashSet<ImageAssetId>,
     output: &mut Vec<ImageAssetId>,
+    image_blocks: &mut HashMap<ImageAssetId, smallvec::SmallVec<[BlockId; 2]>>,
 ) {
     match &block.kind {
         BlockKind::Text { content, .. } => {
-            collect_unsized_images_in_inline(content, seen, output);
+            collect_unsized_images_in_inline(content, top_block_id, seen, output, image_blocks);
         }
         BlockKind::Container { children, .. } => {
             for child in children {
-                collect_unsized_images_in_block(child, seen, output);
+                collect_unsized_images_in_block(child, top_block_id, seen, output, image_blocks);
             }
         }
         BlockKind::Grid { table, .. } => {
             for row in &table.rows {
                 for cell in &row.cells {
                     for child in &cell.blocks {
-                        collect_unsized_images_in_block(child, seen, output);
+                        collect_unsized_images_in_block(
+                            child,
+                            top_block_id,
+                            seen,
+                            output,
+                            image_blocks,
+                        );
                     }
                 }
             }
@@ -306,8 +413,10 @@ fn collect_unsized_images_in_block(
 
 fn collect_unsized_images_in_inline(
     content: &InlineContent,
+    top_block_id: BlockId,
     seen: &mut HashSet<ImageAssetId>,
     output: &mut Vec<ImageAssetId>,
+    image_blocks: &mut HashMap<ImageAssetId, smallvec::SmallVec<[BlockId; 2]>>,
 ) {
     for entry in &content.objects {
         if let InlineObject::Image {
@@ -317,10 +426,72 @@ fn collect_unsized_images_in_inline(
             ..
         } = &entry.object
             && (*width_pt <= 0.0 || *height_pt <= 0.0)
-            && seen.insert(asset_id.clone())
         {
-            output.push(asset_id.clone());
+            let blocks = image_blocks.entry(asset_id.clone()).or_default();
+            if !blocks.contains(&top_block_id) {
+                blocks.push(top_block_id);
+            }
+            if seen.insert(asset_id.clone()) {
+                output.push(asset_id.clone());
+            }
         }
+    }
+}
+
+fn estimate_render_image_bytes(image: &gpui_kit::RenderImage) -> usize {
+    let size = image.size(0);
+    let width = usize::try_from(size.width.0.max(1)).unwrap_or(1);
+    let height = usize::try_from(size.height.0.max(1)).unwrap_or(1);
+    let frames = image.frame_count().max(1);
+    width
+        .saturating_mul(height)
+        .saturating_mul(4)
+        .saturating_mul(frames)
+}
+
+fn collect_all_images_in_block(block: &BlockNode, output: &mut HashSet<ImageAssetId>) {
+    match &block.kind {
+        BlockKind::Text { content, .. } => {
+            for entry in &content.objects {
+                if let InlineObject::Image { asset_id, .. } = &entry.object {
+                    output.insert(asset_id.clone());
+                }
+            }
+        }
+        BlockKind::Container { children, .. } => {
+            for child in children {
+                collect_all_images_in_block(child, output);
+            }
+        }
+        BlockKind::Grid { table, .. } => {
+            for row in &table.rows {
+                for cell in &row.cells {
+                    for child in &cell.blocks {
+                        collect_all_images_in_block(child, output);
+                    }
+                }
+            }
+        }
+        BlockKind::Leaf { .. } => {}
+    }
+}
+
+fn block_references_any_image(block: &BlockNode, target: &ImageAssetId) -> bool {
+    match &block.kind {
+        BlockKind::Text { content, .. } => content.objects.iter().any(|entry| {
+            matches!(&entry.object, InlineObject::Image { asset_id, .. } if asset_id == target)
+        }),
+        BlockKind::Container { children, .. } => children
+            .iter()
+            .any(|child| block_references_any_image(child, target)),
+        BlockKind::Grid { table, .. } => table.rows.iter().any(|row| {
+            row.cells.iter().any(|cell| {
+                cell.blocks
+                    .iter()
+                    .any(|child| block_references_any_image(child, target))
+            })
+        }),
+        BlockKind::Leaf { .. } => false,
     }
 }
 

@@ -64,10 +64,12 @@ impl crate::model::block::Document {
         if self.anchors.footnotes().next().is_none() {
             return self.blocks.len();
         }
-        self.blocks
-            .iter()
-            .position(is_footnote_body)
-            .unwrap_or(self.blocks.len())
+        // Footnote bodies always reside at the tail of `self.blocks`; reverse scan is O(F).
+        let mut end = self.blocks.len();
+        while end > 0 && is_footnote_body(&self.blocks[end - 1]) {
+            end -= 1;
+        }
+        end
     }
 }
 

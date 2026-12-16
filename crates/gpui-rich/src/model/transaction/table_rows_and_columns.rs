@@ -372,17 +372,21 @@ impl Document {
             }
         }
 
+        let mut insert_cell_indices = vec![0usize; row_count];
+        for placement in &placements {
+            if placement.visual_col < insert_at
+                && let Some(count) = insert_cell_indices.get_mut(placement.row_index)
+            {
+                *count += 1;
+            }
+        }
+
         let mut focus_target: Option<(usize, usize, BlockId)> = None;
         for (row_idx, &is_spanned) in row_spanning_insert.iter().enumerate().take(row_count) {
             if is_spanned {
                 continue;
             }
-            let insert_cell_index = placements
-                .iter()
-                .filter(|placement| {
-                    placement.row_index == row_idx && placement.visual_col < insert_at
-                })
-                .count();
+            let insert_cell_index = insert_cell_indices[row_idx];
             let cell_id = self.alloc_block_id();
             let para_id = self.alloc_block_id();
             if focus_target.is_none() {

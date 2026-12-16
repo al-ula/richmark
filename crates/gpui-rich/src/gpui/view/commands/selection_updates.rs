@@ -45,6 +45,25 @@ impl RichDocumentView {
     }
 
     pub(super) fn ordered_positions(&self, first: &DocPos, second: &DocPos) -> (DocPos, DocPos) {
+        if first.leaf_block_id() == second.leaf_block_id() {
+            return if first.offset <= second.offset {
+                (first.clone(), second.clone())
+            } else {
+                (second.clone(), first.clone())
+            };
+        }
+        if let (Some(first_id), Some(second_id)) = (first.leaf_block_id(), second.leaf_block_id())
+            && let (Some(first_top), Some(second_top)) = (
+                self.document.top_level_index(first_id),
+                self.document.top_level_index(second_id),
+            )
+        {
+            return if (first_top, first.offset) <= (second_top, second.offset) {
+                (first.clone(), second.clone())
+            } else {
+                (second.clone(), first.clone())
+            };
+        }
         let leaves = self.document.collect_leaf_blocks();
         let first_index = first
             .leaf_block_id()

@@ -381,8 +381,8 @@ pub(crate) use composition::{layout_paragraph_for_block, layout_source_paragraph
 
 mod shaped_items;
 use shaped_items::{
-    append_positioned_fragments, itemize_and_shape, reorder_visual_line_fragments,
-    slice_items_range,
+    append_positioned_fragments, itemize_and_shape, measure_items_range_width,
+    reorder_visual_line_fragments, slice_items_range,
 };
 
 mod justification;

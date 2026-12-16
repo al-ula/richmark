@@ -14,10 +14,10 @@ use crate::model::command::{ExtensionCommand, ReadOnly};
 use crate::model::decoration::{
     BlockByteRange, DecorationContext, DecorationProvider, DecorationWriter, InlineDecorationStyle,
 };
+use crate::model::lru::LruCache;
 use crate::model::query::ExtensionQuery;
 use crate::model::source::SourceBuffer;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -134,10 +134,9 @@ struct CachedBlockHighlights {
     spans: Vec<SyntaxHighlightSpan>,
 }
 
-/// Version-keyed cache of parsed [`SyntaxHighlightSpan`]s per code block.
+/// Version-keyed LRU cache of parsed [`SyntaxHighlightSpan`]s per code block.
 pub struct SyntaxHighlightCache {
-    entries: HashMap<BlockId, CachedBlockHighlights>,
-    capacity: usize,
+    entries: LruCache<BlockId, CachedBlockHighlights>,
 }
 
 impl Default for SyntaxHighlightCache {
@@ -150,8 +149,7 @@ impl SyntaxHighlightCache {
     /// Creates a cache storing parsed spans for up to `capacity` code blocks.
     pub fn new(capacity: usize) -> Self {
         Self {
-            entries: HashMap::new(),
-            capacity: capacity.max(1),
+            entries: LruCache::new(capacity.max(1)),
         }
     }
 
@@ -169,7 +167,7 @@ impl SyntaxHighlightCache {
         language: &str,
         text_len: usize,
     ) -> Option<&[SyntaxHighlightSpan]> {
-        let entry = self.entries.get(&block_id)?;
+        let entry = self.entries.peek(&block_id)?;
         if entry.version == version && entry.text_len == text_len && entry.language == language {
             Some(entry.spans.as_slice())
         } else {
@@ -186,9 +184,6 @@ impl SyntaxHighlightCache {
         text_len: usize,
         spans: Vec<SyntaxHighlightSpan>,
     ) {
-        if self.entries.len() >= self.capacity && !self.entries.contains_key(&block_id) {
-            self.entries.clear();
-        }
         self.entries.insert(
             block_id,
             CachedBlockHighlights {

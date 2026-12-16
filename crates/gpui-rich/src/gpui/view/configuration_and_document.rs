@@ -3,6 +3,7 @@ use super::*;
 impl RichDocumentView {
     /// Creates a view with host configuration applied before it is first rendered.
     pub fn new_with_config(document: Document, config: ViewConfig, cx: &mut Context<Self>) -> Self {
+        crate::gpui::color_glyphs::warm_colrv1_async();
         let mut view = Self {
             document,
             source: None,
@@ -70,6 +71,8 @@ impl RichDocumentView {
             table_controls: table::TableControlsState::default(),
             asset_provider: None,
             asset_cache: HashMap::new(),
+            asset_lru: crate::model::lru::LruCache::new(premeasurement::MAX_ASSET_CACHE_ENTRIES),
+            asset_cache_bytes: 0,
             asset_tasks: HashMap::new(),
             premeasurement: premeasurement::PremeasurementState::new(),
             _copy_feedback_task: Task::ready(()),
@@ -228,8 +231,7 @@ impl RichDocumentView {
         cx: &mut Context<Self>,
     ) {
         self.asset_provider = provider;
-        self.asset_cache.clear();
-        self.asset_tasks.clear();
+        self.clear_loaded_asset_entries();
         self.premeasurement.clear_image_probes();
         self.flow.clear_image_dimensions();
         self.flow.invalidate_all();
@@ -239,11 +241,15 @@ impl RichDocumentView {
 
     /// Evicts `asset_id` from the image cache so the next paint reloads it.
     pub fn invalidate_asset(&mut self, asset_id: &ImageAssetId, cx: &mut Context<Self>) {
-        self.asset_cache.remove(asset_id);
-        self.asset_tasks.remove(asset_id);
+        self.remove_cached_asset(asset_id);
         self.premeasurement.invalidate_image(asset_id);
         self.flow.remove_image_dimensions(asset_id);
-        self.flow.invalidate_all();
+        let affected = self.blocks_referencing_image(asset_id);
+        if affected.is_empty() {
+            self.flow.invalidate_all();
+        } else {
+            self.refresh_estimated_block_heights(&affected, cx);
+        }
         self.schedule_background_premeasurement(cx);
         cx.notify();
     }
@@ -264,8 +270,7 @@ impl RichDocumentView {
 
     /// Clears all cached decoded images.
     pub fn clear_asset_cache(&mut self, cx: &mut Context<Self>) {
-        self.asset_cache.clear();
-        self.asset_tasks.clear();
+        self.clear_loaded_asset_entries();
         self.premeasurement.clear_image_probes();
         self.flow.clear_image_dimensions();
         self.flow.invalidate_all();
@@ -280,8 +285,9 @@ impl RichDocumentView {
         asset_id: &ImageAssetId,
         cx: &mut Context<Self>,
     ) -> Option<LoadedAsset> {
-        if let Some(existing) = self.asset_cache.get(asset_id) {
-            return Some(existing.clone());
+        if let Some(existing) = self.asset_cache.get(asset_id).cloned() {
+            self.asset_lru.touch(asset_id);
+            return Some(existing);
         }
         let provider = match asset_id.source() {
             ImageAssetSource::Linked(_) => Some(self.asset_provider.as_ref()?.clone()),
@@ -310,6 +316,7 @@ impl RichDocumentView {
                         view.apply_decoded_image(key_for_task, image, cx);
                     }
                     Err(error) => {
+                        view.remove_cached_asset_budget(&key_for_task);
                         view.asset_cache
                             .insert(key_for_task.clone(), LoadedAsset::Failed(error));
                         if view.selected_image.is_some_and(|selected| {
@@ -328,7 +335,10 @@ impl RichDocumentView {
                             view.selected_image = None;
                             view.image_resize_drag = None;
                         }
-                        view.flow.invalidate_all();
+                        let affected = view.blocks_referencing_image(&key_for_task);
+                        for block_id in affected {
+                            view.flow.invalidate_block(&view.document, block_id);
+                        }
                     }
                 }
                 cx.notify();
@@ -566,6 +576,7 @@ impl RichDocumentView {
         self._paste_task = Task::ready(());
         self.history = History::default();
         self.flow.cache.clear();
+        self.prune_unused_assets();
         self.flow.clear_heading_collapsed_overrides();
         self.flow.set_source_hidden_blocks(Vec::new());
         self.extensions.clear_resolved_caches();

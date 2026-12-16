@@ -44,10 +44,13 @@ const PREFERRED_SANS_FAMILIES: &[&str] = &[
 ];
 
 type CachedFontFace = Arc<(Vec<u8>, u32)>;
+type ResolvedFaceKey = (Option<String>, u16, u8);
 
 struct SystemFontMeasurer {
     database: Database,
     face_cache: RwLock<HashMap<ID, CachedFontFace>>,
+    latin_glyphs_cache: RwLock<HashMap<ID, bool>>,
+    resolved_face_cache: RwLock<HashMap<ResolvedFaceKey, Option<ID>>>,
     preferred_sans_family: Option<String>,
 }
 
@@ -59,6 +62,8 @@ impl SystemFontMeasurer {
         let mut measurer = Self {
             database,
             face_cache: RwLock::new(HashMap::new()),
+            latin_glyphs_cache: RwLock::new(HashMap::new()),
+            resolved_face_cache: RwLock::new(HashMap::new()),
             preferred_sans_family: None,
         };
         measurer.preferred_sans_family = measurer.find_preferred_latin_sans_family();
@@ -66,15 +71,26 @@ impl SystemFontMeasurer {
     }
 
     fn face_has_latin_glyphs(&self, id: ID) -> bool {
-        let Some(face_data) = self.load_face_data(id) else {
-            return false;
-        };
-        let Ok(face) = Face::parse(&face_data.0, face_data.1) else {
-            return false;
-        };
-        face.glyph_index('A').is_some()
-            && face.glyph_index('a').is_some()
-            && face.glyph_index('e').is_some()
+        if let Ok(cache) = self.latin_glyphs_cache.read()
+            && let Some(&cached) = cache.get(&id)
+        {
+            return cached;
+        }
+        let has_latin = self
+            .load_face_data(id)
+            .and_then(|face_data| {
+                let face = Face::parse(&face_data.0, face_data.1).ok()?;
+                Some(
+                    face.glyph_index('A').is_some()
+                        && face.glyph_index('a').is_some()
+                        && face.glyph_index('e').is_some(),
+                )
+            })
+            .unwrap_or(false);
+        if let Ok(mut cache) = self.latin_glyphs_cache.write() {
+            cache.insert(id, has_latin);
+        }
+        has_latin
     }
 
     fn find_preferred_latin_sans_family(&self) -> Option<String> {
@@ -128,6 +144,32 @@ impl SystemFontMeasurer {
     }
 
     fn resolve_face_id(
+        &self,
+        font_family: Option<&str>,
+        weight: Weight,
+        font_style: Style,
+    ) -> Option<ID> {
+        let style_tag = match font_style {
+            Style::Normal => 0u8,
+            Style::Italic => 1u8,
+            Style::Oblique => 2u8,
+        };
+        let key = (font_family.map(str::to_owned), weight.0, style_tag);
+        if let Ok(cache) = self.resolved_face_cache.read()
+            && let Some(&cached) = cache.get(&key)
+        {
+            return cached;
+        }
+        let resolved = self.resolve_face_id_uncached(font_family, weight, font_style);
+        if let Ok(mut cache) = self.resolved_face_cache.write()
+            && cache.len() < 256
+        {
+            cache.insert(key, resolved);
+        }
+        resolved
+    }
+
+    fn resolve_face_id_uncached(
         &self,
         font_family: Option<&str>,
         weight: Weight,

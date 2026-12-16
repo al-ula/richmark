@@ -113,8 +113,12 @@ impl EntityInputHandler for RichDocumentView {
             return;
         }
         let has_explicit_range = range_utf16.is_some();
-        let active_info = self.ime_active_block_text();
         let existing_preedit = self.ime_preedit.take();
+        if !has_explicit_range && existing_preedit.is_none() {
+            self.dispatch_command(RichCommand::InsertText(new_text.to_owned()), cx);
+            return;
+        }
+        let active_info = self.ime_active_block_text();
 
         let target = active_info.and_then(|(block_id, committed, effective_text)| {
             let range = if let Some(u16_range) = range_utf16 {
@@ -136,8 +140,6 @@ impl EntityInputHandler for RichDocumentView {
 
         if let Some((block_id, range)) = target {
             self.commit_input_range(block_id, range, new_text.to_owned(), cx);
-        } else if !has_explicit_range && existing_preedit.is_none() {
-            self.dispatch_command(RichCommand::InsertText(new_text.to_owned()), cx);
         }
         if existing_preedit.is_some() {
             cx.notify();

@@ -228,8 +228,12 @@ fn parse_bare_email(input: &str) -> Option<(&str, LinkTarget, usize)> {
     if !(first.is_ascii_alphanumeric() || matches!(first, b'_' | b'-' | b'+')) {
         return None;
     }
+    // RFC 5321 caps email local-parts at 64 octets; bounding avoids O(N^2) on long `_` identifiers.
     let mut local_end = 0usize;
     for (idx, ch) in input.char_indices() {
+        if idx > 64 {
+            return None;
+        }
         if ch == '@' {
             local_end = idx;
             break;

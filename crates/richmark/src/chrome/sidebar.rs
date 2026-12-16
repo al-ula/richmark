@@ -12,14 +12,16 @@ use crate::app::commands::{
 use gpui_kit::component::ActiveTheme as _;
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::scroll::Scrollbar;
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    StatefulInteractiveElement as _, Styled as _, div, px, uniform_list,
 };
+use std::ops::Range;
+use std::rc::Rc;
 
 /// Renders the collapsible sidebar when open, remembering the last active panel.
 pub fn render_sidebar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> Option<AnyElement> {
@@ -109,81 +111,113 @@ pub fn render_sidebar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
 fn render_outline_panel(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> AnyElement {
     let theme = context.theme();
     let headings = app.query(ActiveOutlineHeadings, context);
+    if headings.is_empty() {
+        return div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .px_2()
+            .pt_2()
+            .pb_2()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(theme.sidebar_foreground.opacity(0.7))
+                    .child("No headings yet"),
+            )
+            .into_any_element();
+    }
+
     let cursor_offset = app.active_cursor_byte_offset(context);
     let active_heading_index = headings
         .iter()
         .rposition(|heading| heading.line_offset <= cursor_offset);
-
-    let items: Vec<AnyElement> = if headings.is_empty() {
-        vec![
-            div()
-                .flex_shrink_0()
-                .px_2()
-                .py_1()
-                .text_xs()
-                .text_color(theme.sidebar_foreground.opacity(0.7))
-                .child("No headings yet")
-                .into_any_element(),
-        ]
-    } else {
-        headings
-            .into_iter()
-            .enumerate()
-            .map(|(index, heading)| {
-                let is_active = active_heading_index == Some(index);
-                let indent = px(8.0 + f32::from(heading.level.saturating_sub(1)) * 12.0);
-                let target_offset = heading.content_offset;
-
-                div()
-                    .id(("outline-heading", index))
-                    .flex_shrink_0()
-                    .w_full()
-                    .pl(indent)
-                    .pr_2()
-                    .py_1()
-                    .rounded(theme.radius)
-                    .text_xs()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .cursor_pointer()
-                    .when(is_active, |row| {
-                        row.bg(theme.sidebar_accent)
-                            .text_color(theme.sidebar_accent_foreground)
-                            .font_weight(FontWeight::MEDIUM)
-                    })
-                    .when(!is_active, |row| {
-                        row.text_color(theme.sidebar_foreground).hover(|style| {
-                            style
-                                .bg(theme.sidebar_accent)
-                                .text_color(theme.sidebar_accent_foreground)
-                        })
-                    })
-                    .on_click(context.listener(move |this, _event, window, context| {
-                        this.dispatch_command_in_window(
-                            AppCommand::JumpToOffset(target_offset),
-                            window,
-                            context,
-                        );
-                    }))
-                    .child(heading.text)
-                    .into_any_element()
-            })
-            .collect()
-    };
+    let heading_count = headings.len();
+    let headings = Rc::new(headings);
+    let scroll_handle = app.outline_scroll_handle.clone();
 
     div()
+        .relative()
         .flex_1()
         .min_h_0()
         .w_full()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .px_2()
-        .pt_2()
-        .pb_2()
-        .overflow_y_scrollbar()
-        .id("outline-list")
-        .children(items)
+        .child(
+            uniform_list(
+                "outline-list",
+                heading_count,
+                context.processor(move |_this, range: Range<usize>, _window, context| {
+                    let theme = context.theme();
+                    let radius = theme.radius;
+                    let sidebar_foreground = theme.sidebar_foreground;
+                    let sidebar_accent = theme.sidebar_accent;
+                    let sidebar_accent_foreground = theme.sidebar_accent_foreground;
+                    let mut rendered = Vec::with_capacity(range.len());
+                    for index in range {
+                        let Some(heading) = headings.get(index) else {
+                            continue;
+                        };
+                        let is_active = active_heading_index == Some(index);
+                        let indent = px(8.0 + f32::from(heading.level.saturating_sub(1)) * 12.0);
+                        let target_offset = heading.content_offset;
+
+                        rendered.push(
+                            div()
+                                .w_full()
+                                .pb_0p5()
+                                .child(
+                                    div()
+                                        .id(("outline-heading", index))
+                                        .flex()
+                                        .items_center()
+                                        .w_full()
+                                        .h(px(24.0))
+                                        .pl(indent)
+                                        .pr_2()
+                                        .rounded(radius)
+                                        .text_xs()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .cursor_pointer()
+                                        .when(is_active, |row| {
+                                            row.bg(sidebar_accent)
+                                                .text_color(sidebar_accent_foreground)
+                                                .font_weight(FontWeight::MEDIUM)
+                                        })
+                                        .when(!is_active, |row| {
+                                            row.text_color(sidebar_foreground).hover(move |style| {
+                                                style
+                                                    .bg(sidebar_accent)
+                                                    .text_color(sidebar_accent_foreground)
+                                            })
+                                        })
+                                        .on_click(context.listener(
+                                            move |this, _event, window, context| {
+                                                this.dispatch_command_in_window(
+                                                    AppCommand::JumpToOffset(target_offset),
+                                                    window,
+                                                    context,
+                                                );
+                                            },
+                                        ))
+                                        .child(heading.text.clone()),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                    rendered
+                }),
+            )
+            .track_scroll(&scroll_handle)
+            .size_full()
+            .px_2()
+            .py_2(),
+        )
+        .child(Scrollbar::vertical(&scroll_handle).viewport_from_layout())
         .into_any_element()
 }

@@ -125,6 +125,26 @@ impl Document {
 
         let anchor_leaf_id = anchor.leaf_block_id()?;
         let focus_leaf_id = focus.leaf_block_id()?;
+        if anchor_leaf_id == focus_leaf_id {
+            let inline = self.find_block(anchor_leaf_id)?.kind.inline_content()?;
+            let start_offset = anchor.offset.min(focus.offset).min(inline.len());
+            let end_offset = anchor.offset.max(focus.offset).min(inline.len());
+            let mut steps = Vec::new();
+            if start_offset < end_offset {
+                steps.push(Step::DeleteRange {
+                    block_id: anchor_leaf_id,
+                    range: start_offset..end_offset,
+                });
+            }
+            let mut caret = if anchor.offset <= focus.offset {
+                anchor.clone()
+            } else {
+                focus.clone()
+            };
+            caret.offset = start_offset;
+            return Some((steps, caret));
+        }
+
         let leaves = self.collect_leaf_blocks();
         let anchor_order = leaves.iter().position(|block| block.id == anchor_leaf_id)?;
         let focus_order = leaves.iter().position(|block| block.id == focus_leaf_id)?;

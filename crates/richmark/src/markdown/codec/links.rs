@@ -76,6 +76,7 @@ pub(super) fn parse_bracketed_label(input: &str, open_len: usize) -> Option<(&st
     let bytes = after_open.as_bytes();
     let mut cursor = 0usize;
     let mut depth = 1usize;
+    let mut unmatched_ticks = 0u64;
 
     while cursor < bytes.len() {
         match bytes[cursor] {
@@ -87,6 +88,11 @@ pub(super) fn parse_bracketed_label(input: &str, open_len: usize) -> Option<(&st
                     .iter()
                     .take_while(|&&byte| byte == b'`')
                     .count();
+                let tick_bit = (tick_len < 64).then_some(1u64 << tick_len);
+                if tick_bit.is_some_and(|bit| unmatched_ticks & bit != 0) {
+                    cursor += tick_len;
+                    continue;
+                }
                 let mut search = cursor + tick_len;
                 let mut closed = None;
                 while search < bytes.len() {
@@ -107,6 +113,9 @@ pub(super) fn parse_bracketed_label(input: &str, open_len: usize) -> Option<(&st
                 if let Some(after_code) = closed {
                     cursor = after_code;
                 } else {
+                    if let Some(bit) = tick_bit {
+                        unmatched_ticks |= bit;
+                    }
                     cursor += tick_len;
                 }
             }

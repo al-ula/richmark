@@ -374,7 +374,14 @@ impl RichmarkApp {
             if let Some(watcher) = self.directory_watcher.as_mut() {
                 watcher.sync_directories(&watched);
             }
-            self.refresh_book_index(context);
+            let touches_markdown_or_dir = changed_paths.iter().any(|path| {
+                path.extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_none_or(crate::document_tab::is_markdown_extension)
+            });
+            if touches_markdown_or_dir {
+                self.refresh_book_index(context);
+            }
             context.notify();
         }
     }

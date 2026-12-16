@@ -27,7 +27,7 @@ use self::files::spawn_file_watch_task;
 use self::theme_settings::{ThemeDirectoryWatcher, spawn_theme_watch_task};
 use crate::book::{BookIndexHandle, NavigationHistory};
 #[cfg(not(target_family = "wasm"))]
-use crate::directory_tree::{DirectoryWatcher, OpenDirectory, normalize_path};
+use crate::directory_tree::{DirectoryWatcher, OpenDirectory};
 use crate::document_tab::{
     DocumentStats, DocumentTab, OutlineHeading, StatusMetric, next_active_index_after_close,
 };
@@ -39,7 +39,8 @@ use crate::ipc::IpcServerGuard;
 use gpui_kit::Task;
 use gpui_kit::base::Theme as BaseTheme;
 use gpui_kit::{
-    AnyWindowHandle, App, Context, FocusHandle, ScrollHandle, SharedString, Subscription, Window,
+    AnyWindowHandle, App, Context, FocusHandle, ScrollHandle, SharedString, Subscription,
+    UniformListScrollHandle, Window,
 };
 use gpui_rich::gpui::view::RichDocumentView;
 use gpui_rich::model::command::CommandOutcome;
@@ -55,6 +56,9 @@ pub struct RichmarkApp {
     next_tab_id: u64,
     next_untitled_number: usize,
     tab_scroll_handle: ScrollHandle,
+    pub(crate) outline_scroll_handle: UniformListScrollHandle,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) files_scroll_handle: UniformListScrollHandle,
     sidebar_open: bool,
     sidebar_panel: SidebarPanel,
     #[cfg(not(target_family = "wasm"))]
@@ -247,6 +251,9 @@ impl RichmarkApp {
             next_tab_id: 2,
             next_untitled_number: 2,
             tab_scroll_handle: ScrollHandle::new(),
+            outline_scroll_handle: UniformListScrollHandle::new(),
+            #[cfg(not(target_family = "wasm"))]
+            files_scroll_handle: UniformListScrollHandle::new(),
             sidebar_open: false,
             sidebar_panel: SidebarPanel::default(),
             #[cfg(not(target_family = "wasm"))]
@@ -385,7 +392,7 @@ impl RichmarkApp {
                 self.persist_settings_now(context);
             }
             if persist_keymap && self.persistence_enabled {
-                persistence::save_keymap(&keymap::current_config(context));
+                persistence::save_keymap_async(keymap::current_config(context));
             }
             if persist_state {
                 self.persist_state_now(context);
@@ -1035,8 +1042,8 @@ impl RichmarkApp {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn active_tab_canonical_path(&self) -> Option<PathBuf> {
         self.active_tab()
-            .and_then(DocumentTab::path)
-            .map(normalize_path)
+            .and_then(DocumentTab::canonical_path)
+            .map(std::path::Path::to_path_buf)
     }
 
     pub(crate) fn footer_visible(&self) -> bool {

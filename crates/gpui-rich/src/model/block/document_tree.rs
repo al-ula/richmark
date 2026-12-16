@@ -98,6 +98,35 @@ pub struct Document {
     #[serde(default)]
     pub(crate) ordered_lists: crate::model::edit::structure::OrderedListState,
     pub(super) next_block_id: u64,
+    #[serde(skip)]
+    pub(crate) block_index: BlockIndexCache,
+    #[serde(skip)]
+    pub(crate) sync_generation: SyncGeneration,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SyncGeneration(u64);
+
+impl Default for SyncGeneration {
+    fn default() -> Self {
+        Self(1)
+    }
+}
+
+impl PartialEq for SyncGeneration {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl SyncGeneration {
+    pub(crate) fn value(self) -> u64 {
+        self.0
+    }
+
+    pub(crate) fn bump(&mut self) {
+        self.0 = self.0.wrapping_add(1).max(1);
+    }
 }
 
 impl Default for Document {
@@ -116,6 +145,8 @@ impl Document {
             components: crate::model::components::ComponentStore::default(),
             ordered_lists: crate::model::edit::structure::OrderedListState::default(),
             next_block_id: 1,
+            block_index: BlockIndexCache::default(),
+            sync_generation: SyncGeneration::default(),
         }
     }
 
@@ -140,13 +171,40 @@ impl Document {
         self.next_block_id = self.next_block_id.max(max_id.saturating_add(1));
     }
 
+    pub(crate) fn invalidate_block_index(&mut self) {
+        self.block_index.invalidate();
+        self.sync_generation.bump();
+    }
+
+    pub(crate) fn bump_sync_generation(&mut self) {
+        self.sync_generation.bump();
+    }
+
     pub fn push_block(&mut self, block: BlockNode) -> BlockId {
         let id = block.id;
+        self.sync_generation.bump();
         self.advance_next_block_id_for_node(&block);
         if crate::model::anchors::is_footnote_body(&block) {
+            let root_index = self.blocks.len();
             self.blocks.push(block);
+            let new_len = self.blocks.len();
+            if let Some(pushed) = self.blocks.get(root_index) {
+                self.block_index
+                    .insert_root_subtree(pushed, root_index, new_len);
+            }
         } else {
-            self.blocks.insert(self.content_end_index(), block);
+            let insert_index = self.content_end_index();
+            let appended_at_end = insert_index == self.blocks.len();
+            self.blocks.insert(insert_index, block);
+            if appended_at_end {
+                let new_len = self.blocks.len();
+                if let Some(pushed) = self.blocks.get(insert_index) {
+                    self.block_index
+                        .insert_root_subtree(pushed, insert_index, new_len);
+                }
+            } else {
+                self.block_index.invalidate();
+            }
         }
         id
     }
@@ -317,14 +375,58 @@ impl Document {
     }
 
     pub fn top_level_index(&self, id: BlockId) -> Option<usize> {
+        let index = self.block_index.get_or_build(&self.blocks);
+        if index.root_len == self.blocks.len() {
+            let entry = index.entries.get(&id)?;
+            if entry.parent == ContainerTarget::Root
+                && self
+                    .blocks
+                    .get(entry.index_in_parent)
+                    .is_some_and(|block| block.id == id)
+            {
+                return Some(entry.index_in_parent);
+            }
+            if entry.parent != ContainerTarget::Root && index.find(&self.blocks, id).is_some() {
+                return None;
+            }
+        }
         self.blocks.iter().position(|b| b.id == id)
     }
 
     pub fn find_block(&self, id: BlockId) -> Option<&BlockNode> {
+        let index = self.block_index.get_or_build(&self.blocks);
+        if index.root_len == self.blocks.len() {
+            if let Some(found) = index.find(&self.blocks, id) {
+                return Some(found);
+            }
+            if !index.entries.contains_key(&id) {
+                return None;
+            }
+        }
         find_in_slice(&self.blocks, id)
     }
 
     pub fn find_block_mut(&mut self, id: BlockId) -> Option<&mut BlockNode> {
+        let valid_steps = {
+            let index = self.block_index.get_or_build_mut(&self.blocks);
+            if index.find(&self.blocks, id).is_some() {
+                index.steps_to(id)
+            } else {
+                None
+            }
+        };
+        if let Some(steps) = valid_steps {
+            return BlockIndex::follow_steps_mut(&mut self.blocks, &steps, id);
+        }
+        let had_entry = self
+            .block_index
+            .get_or_build(&self.blocks)
+            .entries
+            .contains_key(&id);
+        if !had_entry {
+            return None;
+        }
+        self.block_index.invalidate();
         find_in_slice_mut(&mut self.blocks, id)
     }
 
@@ -385,11 +487,29 @@ impl Document {
 
     /// Finds the enclosing [`ContainerTarget`] and child index of `block_id`.
     pub fn locate_block(&self, block_id: BlockId) -> Option<(ContainerTarget, usize)> {
+        let index = self.block_index.get_or_build(&self.blocks);
+        if index.root_len == self.blocks.len() {
+            let entry = index.entries.get(&block_id)?;
+            if index.find(&self.blocks, block_id).is_some() {
+                return Some((entry.parent, entry.index_in_parent));
+            }
+        }
         locate_in_slice(&self.blocks, ContainerTarget::Root, block_id)
     }
 
     /// Resolves the full [`PathSegment`] chain leading to `block_id`.
     pub fn path_for_block(&self, block_id: BlockId) -> Option<SmallVec<[PathSegment; 4]>> {
+        let index = self.block_index.get_or_build(&self.blocks);
+        if index.root_len == self.blocks.len() {
+            if let Some(path) = index.path_for(block_id)
+                && index.find(&self.blocks, block_id).is_some()
+            {
+                return Some(path);
+            }
+            if !index.entries.contains_key(&block_id) {
+                return None;
+            }
+        }
         let mut path = SmallVec::new();
         if build_path_in_slice(&self.blocks, block_id, &mut path) {
             Some(path)
@@ -441,13 +561,40 @@ impl Document {
     /// Returns a mutable reference to the block list inside `target`.
     pub fn container_blocks_mut(&mut self, target: ContainerTarget) -> Option<&mut Vec<BlockNode>> {
         match target {
-            ContainerTarget::Root => Some(&mut self.blocks),
+            ContainerTarget::Root => {
+                self.block_index.invalidate();
+                Some(&mut self.blocks)
+            }
             ContainerTarget::Container(container_id) => {
-                let block = self.find_block_mut(container_id)?;
+                let valid_steps = {
+                    let index = self.block_index.get_or_build_mut(&self.blocks);
+                    index
+                        .find(&self.blocks, container_id)
+                        .and_then(|_| index.steps_to(container_id))
+                };
+                self.block_index.invalidate();
+                let block = match valid_steps {
+                    Some(steps) => {
+                        BlockIndex::follow_steps_mut(&mut self.blocks, &steps, container_id)?
+                    }
+                    None => find_in_slice_mut(&mut self.blocks, container_id)?,
+                };
                 block.kind.children_mut()
             }
             ContainerTarget::TableCell { table_id, row, col } => {
-                let block = self.find_block_mut(table_id)?;
+                let valid_steps = {
+                    let index = self.block_index.get_or_build_mut(&self.blocks);
+                    index
+                        .find(&self.blocks, table_id)
+                        .and_then(|_| index.steps_to(table_id))
+                };
+                self.block_index.invalidate();
+                let block = match valid_steps {
+                    Some(steps) => {
+                        BlockIndex::follow_steps_mut(&mut self.blocks, &steps, table_id)?
+                    }
+                    None => find_in_slice_mut(&mut self.blocks, table_id)?,
+                };
                 let table = block.kind.table_block_mut()?;
                 table
                     .rows
@@ -465,6 +612,7 @@ impl Document {
         let state = heading.collapsed;
         *block.kind.data_mut() = CustomPayload::typed(heading);
         block.bump_version();
+        self.sync_generation.bump();
         Some(state)
     }
 
@@ -477,6 +625,7 @@ impl Document {
         let state = *is_checked;
         *block.kind.data_mut() = CustomPayload::typed(item);
         block.bump_version();
+        self.sync_generation.bump();
         Some(state)
     }
 
@@ -485,6 +634,65 @@ impl Document {
     }
 
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(json)
+        let mut document: Self = serde_json::from_str(json)?;
+        for block in &mut document.blocks {
+            promote_builtin_block_payloads(block);
+        }
+        Ok(document)
+    }
+}
+
+fn promote_builtin_block_payloads(block: &mut BlockNode) {
+    match &mut block.kind {
+        BlockKind::Text { kind, data, .. } => {
+            if let Some(interned) = kinds::intern_builtin_kind(kind.as_ref()) {
+                *kind = interned;
+            }
+            if !data.is_typed() {
+                match kind.as_ref() {
+                    block_kinds::HEADING => {
+                        if let Some(parsed) = data.as_typed::<HeadingData>() {
+                            *data = CustomPayload::typed(parsed.into_owned());
+                        }
+                    }
+                    block_kinds::LIST_ITEM => {
+                        if let Some(parsed) = data.as_typed::<ListItemData>() {
+                            *data = CustomPayload::typed(parsed.into_owned());
+                        }
+                    }
+                    block_kinds::CODE_BLOCK => {
+                        if let Some(parsed) = data.as_typed::<CodeBlockData>() {
+                            *data = CustomPayload::typed(parsed.into_owned());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        BlockKind::Container { kind, children, .. } => {
+            if let Some(interned) = kinds::intern_builtin_kind(kind.as_ref()) {
+                *kind = interned;
+            }
+            for child in children {
+                promote_builtin_block_payloads(child);
+            }
+        }
+        BlockKind::Grid { kind, table, .. } => {
+            if let Some(interned) = kinds::intern_builtin_kind(kind.as_ref()) {
+                *kind = interned;
+            }
+            for row in &mut table.rows {
+                for cell in &mut row.cells {
+                    for child in &mut cell.blocks {
+                        promote_builtin_block_payloads(child);
+                    }
+                }
+            }
+        }
+        BlockKind::Leaf { kind, .. } => {
+            if let Some(interned) = kinds::intern_builtin_kind(kind.as_ref()) {
+                *kind = interned;
+            }
+        }
     }
 }

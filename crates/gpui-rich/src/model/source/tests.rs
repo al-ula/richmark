@@ -57,3 +57,77 @@ fn source_preserving_transactions_round_trip_exact_bytes() {
     ));
     assert_eq!(source.text().as_bytes(), original.as_bytes());
 }
+
+#[test]
+fn incremental_line_index_matches_full_scan_across_edits() {
+    let mut source = SourceBuffer::new("first\r\nsecond\nthird\rfourth".into());
+    let assert_matches_fresh = |buf: &SourceBuffer| {
+        let fresh = SourceBuffer::new(buf.text().to_owned());
+        assert_eq!(buf.lines(), fresh.lines());
+        for line_index in 0..fresh.lines().len() {
+            assert_eq!(
+                buf.line_break_at(line_index),
+                fresh.line_break_at(line_index)
+            );
+        }
+        for offset in 0..=buf.text().len() {
+            if buf.text().is_char_boundary(offset) {
+                assert_eq!(buf.line_position(offset), fresh.line_position(offset));
+            }
+        }
+    };
+
+    // Single-line edit without newlines.
+    let rev = source.revision();
+    source
+        .apply(
+            rev,
+            vec![SourceEdit {
+                range: 0..5,
+                text: "FIRST-EDITED".into(),
+            }],
+        )
+        .unwrap();
+    assert_matches_fresh(&source);
+
+    // Split a CRLF by inserting text between `\r` and `\n`.
+    let crlf_pos = source.text().find("\r\n").unwrap();
+    let rev = source.revision();
+    source
+        .apply(
+            rev,
+            vec![SourceEdit {
+                range: crlf_pos + 1..crlf_pos + 1,
+                text: "mid".into(),
+            }],
+        )
+        .unwrap();
+    assert_matches_fresh(&source);
+
+    // Re-join a `\r` and `\n` by deleting `"mid"`.
+    let mid_pos = source.text().find("mid").unwrap();
+    let rev = source.revision();
+    source
+        .apply(
+            rev,
+            vec![SourceEdit {
+                range: mid_pos..mid_pos + 3,
+                text: String::new(),
+            }],
+        )
+        .unwrap();
+    assert_matches_fresh(&source);
+
+    // Multi-line insertion and deletion across mixed line endings.
+    let rev = source.revision();
+    source
+        .apply(
+            rev,
+            vec![SourceEdit {
+                range: 2..source.text().len() - 3,
+                text: "a\nb\r\nc\rd".into(),
+            }],
+        )
+        .unwrap();
+    assert_matches_fresh(&source);
+}

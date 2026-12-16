@@ -1,7 +1,7 @@
 mod delimiters;
 mod entities;
 
-use self::delimiters::{parse_code_span, parse_delimited};
+use self::delimiters::parse_code_span;
 pub(super) use self::entities::{decode_entities_in_string, parse_html_entity};
 use super::MarkdownCodecConfig;
 use super::links::{
@@ -264,6 +264,37 @@ pub(super) fn project_source_inline(
     inline.content
 }
 
+#[derive(Default)]
+struct FailedInlineScans {
+    unmatched_ticks: u64,
+    no_math_close: bool,
+    no_rbracket: bool,
+    no_rangle: bool,
+    no_html_u: bool,
+    no_html_sup: bool,
+    no_html_sub: bool,
+    unmatched_delims: u16,
+}
+
+impl FailedInlineScans {
+    fn from_input(input: &str) -> Self {
+        let mut last_rbracket = false;
+        let mut last_rangle = false;
+        for &byte in input.as_bytes() {
+            if byte == b']' {
+                last_rbracket = true;
+            } else if byte == b'>' {
+                last_rangle = true;
+            }
+        }
+        Self {
+            no_rbracket: !last_rbracket,
+            no_rangle: !last_rangle,
+            ..Self::default()
+        }
+    }
+}
+
 pub(super) fn parse_markdown_inline_into(
     input: &str,
     base: usize,
@@ -272,6 +303,7 @@ pub(super) fn parse_markdown_inline_into(
     links: &MarkdownLinkContext,
     output: &mut impl MarkdownInlineOutput,
 ) {
+    let mut failed = FailedInlineScans::from_input(input);
     let mut cursor = 0;
     let mut literal_start = 0;
     while let Some(rest) = input.get(cursor..).filter(|rest| !rest.is_empty()) {
@@ -287,7 +319,8 @@ pub(super) fn parse_markdown_inline_into(
         let prev_char = input
             .get(..cursor)
             .and_then(|before| before.chars().next_back());
-        let consumed = if rest.starts_with('\\')
+        let first_byte = rest.as_bytes()[0];
+        let consumed = if first_byte == b'\\'
             && let Some(ch) = rest.chars().nth(1)
             && ch.is_ascii_punctuation()
         {
@@ -296,13 +329,19 @@ pub(super) fn parse_markdown_inline_into(
             let end = 1 + ch.len_utf8();
             output.text(&rest[1..end], offset + 1..offset + end, active_style);
             end
-        } else if rest.starts_with('&')
+        } else if first_byte == b'&'
             && let Some((decoded, consumed)) = parse_html_entity(rest)
         {
             flush_literal(output, literal_start, cursor);
             output.substituted(&decoded, offset..offset + consumed, active_style);
             consumed
-        } else if rest.starts_with('`') {
+        } else if first_byte == b'`' {
+            let tick_len = rest.bytes().take_while(|&byte| byte == b'`').count();
+            let tick_bit = (tick_len < 64).then_some(1u64 << tick_len);
+            if tick_bit.is_some_and(|bit| failed.unmatched_ticks & bit != 0) {
+                cursor += tick_len;
+                continue;
+            }
             if let Some((inner, consumed)) = parse_code_span(rest) {
                 flush_literal(output, literal_start, cursor);
                 let start = offset + (inner.as_ptr() as usize - rest.as_ptr() as usize);
@@ -313,23 +352,32 @@ pub(super) fn parse_markdown_inline_into(
                 output.syntax(end..offset + consumed);
                 consumed
             } else {
-                // Skip the entire unmatched backtick run as literal text.
-                cursor += rest.bytes().take_while(|&byte| byte == b'`').count();
+                if let Some(bit) = tick_bit {
+                    failed.unmatched_ticks |= bit;
+                }
+                cursor += tick_len;
                 continue;
             }
-        } else if config.math_expressions
-            && let Some((math_source, consumed)) = parse_markdown_inline_math(rest)
-        {
-            flush_literal(output, literal_start, cursor);
-            output.object(offset..offset + consumed, active_style, || {
-                InlineObject::custom::<InlineEquationSpec>(InlineEquationData::new(math_source))
-            });
-            consumed
+        } else if config.math_expressions && first_byte == b'$' && !failed.no_math_close {
+            if let Some((math_source, consumed)) = parse_markdown_inline_math(rest) {
+                flush_literal(output, literal_start, cursor);
+                output.object(offset..offset + consumed, active_style, || {
+                    InlineObject::custom::<InlineEquationSpec>(InlineEquationData::new(math_source))
+                });
+                consumed
+            } else {
+                if !rest[1..].contains('$') {
+                    failed.no_math_close = true;
+                }
+                cursor += 1;
+                continue;
+            }
         } else if config.wikilinks && rest.starts_with("![[") {
             // Keep `![[` out of scope as literal text so its inner `[[` is not parsed as a wikilink.
             cursor += 3;
             continue;
-        } else if rest.starts_with("![")
+        } else if !failed.no_rbracket
+            && rest.starts_with("![")
             && let Some((alt, target, consumed)) = parse_link_or_image(rest, 2, links)
             && let Ok(asset_id) = ImageAssetId::new(&target.href)
         {
@@ -345,6 +393,7 @@ pub(super) fn parse_markdown_inline_into(
             });
             consumed
         } else if config.wikilinks
+            && !failed.no_rbracket
             && active_style.link.is_none()
             && rest.starts_with("[[")
             && let Some(parsed) = parse_wikilink(rest)
@@ -357,7 +406,8 @@ pub(super) fn parse_markdown_inline_into(
             output.text(parsed.display, display_start..display_end, &style);
             output.syntax(display_end..offset + parsed.consumed);
             parsed.consumed
-        } else if rest.starts_with("[^")
+        } else if !failed.no_rbracket
+            && rest.starts_with("[^")
             && let Some((label, consumed)) = parse_footnote_reference(rest)
             && let Some((footnote_object, footnote_style)) =
                 resolve_footnote_object(label, active_style, links)
@@ -367,8 +417,9 @@ pub(super) fn parse_markdown_inline_into(
                 footnote_object
             });
             consumed
-        } else if active_style.link.is_none()
-            && rest.starts_with('<')
+        } else if !failed.no_rangle
+            && active_style.link.is_none()
+            && first_byte == b'<'
             && let Some((display, target, consumed)) = parse_angle_autolink(rest)
         {
             flush_literal(output, literal_start, cursor);
@@ -379,8 +430,14 @@ pub(super) fn parse_markdown_inline_into(
             output.text(display, start..end, &style);
             output.syntax(end..offset + consumed);
             consumed
-        } else if let Some((inner, consumed, overlay, literal)) =
-            markdown_style_span(rest, prev_char, active_style.link.is_none(), links)
+        } else if matches!(first_byte, b'[' | b'<' | b'*' | b'_' | b'~')
+            && let Some((inner, consumed, overlay, literal)) = markdown_style_span(
+                rest,
+                prev_char,
+                active_style.link.is_none(),
+                links,
+                &mut failed,
+            )
         {
             flush_literal(output, literal_start, cursor);
             let start = offset + (inner.as_ptr() as usize - rest.as_ptr() as usize);
@@ -457,64 +514,123 @@ fn markdown_style_span<'a>(
     prev_char: Option<char>,
     allow_links: bool,
     links: &MarkdownLinkContext,
+    failed: &mut FailedInlineScans,
 ) -> Option<(&'a str, usize, InlineStyle, bool)> {
-    if allow_links
-        && rest.starts_with('[')
-        && let Some((label, target, consumed)) = parse_link_or_image(rest, 1, links)
-    {
-        return Some((label, consumed, style_with_link(target), false));
+    let first = *rest.as_bytes().first()?;
+    match first {
+        b'[' => {
+            if allow_links
+                && !failed.no_rbracket
+                && let Some((label, target, consumed)) = parse_link_or_image(rest, 1, links)
+            {
+                return Some((label, consumed, style_with_link(target), false));
+            }
+            None
+        }
+        b'<' => {
+            if !failed.no_rangle
+                && let Some((inner, consumed, overlay)) = parse_inline_html_tag(rest, failed)
+            {
+                return Some((inner, consumed, overlay, false));
+            }
+            None
+        }
+        b'*' => try_delim_variants(
+            rest,
+            prev_char,
+            failed,
+            &[
+                (0, "***", InlineStyle::bold().merge(&InlineStyle::italic())),
+                (1, "**", InlineStyle::bold()),
+                (2, "*", InlineStyle::italic()),
+            ],
+        ),
+        b'_' => try_delim_variants(
+            rest,
+            prev_char,
+            failed,
+            &[
+                (3, "___", InlineStyle::bold().merge(&InlineStyle::italic())),
+                (4, "__", InlineStyle::bold()),
+                (5, "_", InlineStyle::italic()),
+            ],
+        ),
+        b'~' => try_delim_variants(
+            rest,
+            prev_char,
+            failed,
+            &[
+                (6, "~~", InlineStyle::default().with_strikethrough(true)),
+                (7, "~", InlineStyle::default().with_strikethrough(true)),
+            ],
+        ),
+        _ => None,
     }
-    if rest.starts_with('<')
-        && let Some((inner, consumed, overlay)) = parse_inline_html_tag(rest)
-    {
-        return Some((inner, consumed, overlay, false));
-    }
-    for (marker, overlay) in [
-        ("***", InlineStyle::bold().merge(&InlineStyle::italic())),
-        ("___", InlineStyle::bold().merge(&InlineStyle::italic())),
-        ("**", InlineStyle::bold()),
-        ("__", InlineStyle::bold()),
-        ("~~", InlineStyle::default().with_strikethrough(true)),
-        ("*", InlineStyle::italic()),
-        ("_", InlineStyle::italic()),
-        ("~", InlineStyle::default().with_strikethrough(true)),
-    ] {
-        if rest.starts_with(marker)
-            && let Some((inner, consumed)) = parse_delimited(rest, marker, prev_char)
-        {
-            return Some((inner, consumed, overlay, false));
+}
+
+fn try_delim_variants<'a>(
+    rest: &'a str,
+    prev_char: Option<char>,
+    failed: &mut FailedInlineScans,
+    variants: &[(u8, &str, InlineStyle)],
+) -> Option<(&'a str, usize, InlineStyle, bool)> {
+    for (bit_index, marker, overlay) in variants {
+        let bit = 1u16 << bit_index;
+        if failed.unmatched_delims & bit != 0 || !rest.starts_with(marker) {
+            continue;
+        }
+        match delimiters::parse_delimited(rest, marker, prev_char) {
+            delimiters::DelimitedScan::Matched(inner, consumed) => {
+                return Some((inner, consumed, overlay.clone(), false));
+            }
+            delimiters::DelimitedScan::NoCloserToEof => {
+                failed.unmatched_delims |= bit;
+            }
+            delimiters::DelimitedScan::NotOpener => {}
         }
     }
     None
 }
 
-fn parse_inline_html_tag(input: &str) -> Option<(&str, usize, InlineStyle)> {
-    for (open, close, overlay) in [
-        (
-            "<u>",
-            "</u>",
-            InlineStyle::default().with_underline(UnderlineKind::Solid),
-        ),
-        (
-            "<sup>",
-            "</sup>",
-            InlineStyle::default().with_baseline_shift(BaselineShift::Superscript),
-        ),
-        (
-            "<sub>",
-            "</sub>",
-            InlineStyle::default().with_baseline_shift(BaselineShift::Subscript),
-        ),
-    ] {
-        if let Some(after_open) = input.strip_prefix(open)
-            && let Some(close_pos) = after_open.find(close)
-        {
+fn parse_inline_html_tag<'a>(
+    input: &'a str,
+    failed: &mut FailedInlineScans,
+) -> Option<(&'a str, usize, InlineStyle)> {
+    if !failed.no_html_u
+        && let Some(after_open) = input.strip_prefix("<u>")
+    {
+        if let Some(close_pos) = after_open.find("</u>") {
             return Some((
                 &after_open[..close_pos],
-                open.len() + close_pos + close.len(),
-                overlay,
+                "<u>".len() + close_pos + "</u>".len(),
+                InlineStyle::default().with_underline(UnderlineKind::Solid),
             ));
         }
+        failed.no_html_u = true;
+    }
+    if !failed.no_html_sup
+        && let Some(after_open) = input.strip_prefix("<sup>")
+    {
+        if let Some(close_pos) = after_open.find("</sup>") {
+            return Some((
+                &after_open[..close_pos],
+                "<sup>".len() + close_pos + "</sup>".len(),
+                InlineStyle::default().with_baseline_shift(BaselineShift::Superscript),
+            ));
+        }
+        failed.no_html_sup = true;
+    }
+    if !failed.no_html_sub
+        && let Some(after_open) = input.strip_prefix("<sub>")
+    {
+        if let Some(close_pos) = after_open.find("</sub>") {
+            return Some((
+                &after_open[..close_pos],
+                "<sub>".len() + close_pos + "</sub>".len(),
+                InlineStyle::default().with_baseline_shift(BaselineShift::Subscript),
+            ));
+        }
+        failed.no_html_sub = true;
     }
     None
 }

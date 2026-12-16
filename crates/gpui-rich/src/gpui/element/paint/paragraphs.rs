@@ -76,6 +76,25 @@ pub(in super::super) fn paint_block_inline_backgrounds(
     }
 }
 
+fn visible_line_slice<'a>(
+    lines: &'a [crate::layout::line::VisualLine<GpuiGlyphBackend>],
+    origin_x: f32,
+    origin_y: f32,
+    to_window: &impl Fn(f32, f32) -> Point<Pixels>,
+    window: &Window,
+) -> &'a [crate::layout::line::VisualLine<GpuiGlyphBackend>] {
+    if lines.len() <= 8 {
+        return lines;
+    }
+    let mask_bounds = window.content_mask().bounds;
+    let para_origin = to_window(origin_x, origin_y);
+    let min_y = f32::from(mask_bounds.origin.y - para_origin.y) - 4.0;
+    let max_y = min_y + f32::from(mask_bounds.size.height) + 8.0;
+    let start = lines.partition_point(|line| line.rect.bottom() < min_y);
+    let end = start + lines[start..].partition_point(|line| line.rect.y <= max_y);
+    &lines[start..end]
+}
+
 fn paint_paragraph_backgrounds(
     paragraph: &ParagraphLayout<GpuiGlyphBackend>,
     origin_x: f32,
@@ -85,7 +104,7 @@ fn paint_paragraph_backgrounds(
     to_window: &impl Fn(f32, f32) -> Point<Pixels>,
     window: &mut Window,
 ) {
-    for line in &paragraph.lines {
+    for line in visible_line_slice(&paragraph.lines, origin_x, origin_y, to_window, window) {
         for fragment in &line.fragments {
             if let LineFragment::Text(text_fragment) = fragment {
                 let fragment_baseline = line.baseline_y - text_fragment.baseline_shift_px;
@@ -350,7 +369,21 @@ fn paint_paragraph_foreground(
     window: &mut Window,
     cx: &mut App,
 ) {
-    for line in &paragraph.lines {
+    let visible_lines = visible_line_slice(&paragraph.lines, origin_x, origin_y, to_window, window);
+    let mut deco_start = 0usize;
+    for line in visible_lines {
+        let line_decos = if extra_decorations.is_empty() {
+            &[][..]
+        } else {
+            let deco_end = extra_decorations
+                .partition_point(|decoration| decoration.range().start < line.doc_range.end);
+            while deco_start < deco_end
+                && extra_decorations[deco_start].range().end <= line.doc_range.start
+            {
+                deco_start += 1;
+            }
+            &extra_decorations[deco_start..deco_end]
+        };
         if debug_overlay {
             let line_origin = to_window(origin_x + line.rect.x, origin_y + line.rect.y);
             window.paint_quad(outline(
@@ -373,7 +406,7 @@ fn paint_paragraph_foreground(
                         origin_x,
                         origin_y + line.baseline_y,
                         theme,
-                        extra_decorations,
+                        line_decos,
                         to_window,
                         window,
                     );

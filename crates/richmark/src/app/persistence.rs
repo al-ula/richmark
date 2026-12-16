@@ -9,6 +9,8 @@ mod native;
 mod session;
 #[cfg(target_family = "wasm")]
 mod web;
+#[cfg(not(target_family = "wasm"))]
+mod worker;
 
 use super::commands::{LaunchBehavior, SidebarPanel, ThemeSelection};
 use super::presentation::PresentationSettings;
@@ -322,6 +324,30 @@ pub fn load_keymap() -> KeymapConfig {
     #[cfg(target_family = "wasm")]
     {
         web::load_keymap()
+    }
+}
+
+/// Persists user settings asynchronously on native targets or to `localStorage` on web.
+pub fn save_settings_async(settings: AppSettings) {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        worker::enqueue_settings(settings);
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        web::save_settings(&settings);
+    }
+}
+
+/// Persists user keymap overrides asynchronously on native targets or to `localStorage` on web.
+pub fn save_keymap_async(keymap: KeymapConfig) {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        worker::enqueue_keymap(keymap);
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        web::save_keymap(&keymap);
     }
 }
 

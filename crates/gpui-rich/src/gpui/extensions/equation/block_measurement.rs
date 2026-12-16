@@ -52,10 +52,11 @@ pub(super) fn measure_block_preview_height(
     let source_hash = hash_equation_source(&data.source);
     let metrics_key = MetricsKey::new(source_hash, EquationDisplayMode::Display, font_size_pt);
 
-    let formula_h = if let Some(&(width_pt, height_pt, _)) = runtime.metrics_cache.get(&metrics_key)
+    let formula_h = if let Some(&(width_pt, height_pt, _)) =
+        runtime.metrics_cache.peek(&metrics_key)
     {
         fit_display_equation(width_pt, height_pt, available_w, zoom).1
-    } else if let Some(last_valid) = runtime.last_valid_block.get(&block_id) {
+    } else if let Some(last_valid) = runtime.last_valid_block.peek(&block_id) {
         let base_h =
             fit_display_equation(last_valid.width_pt, last_valid.height_pt, available_w, zoom).1;
         if edit_mode {

@@ -127,6 +127,90 @@ fn document_json_serialization_roundtrip() {
     let json = doc.to_json_pretty().unwrap();
     let parsed = Document::from_json(&json).unwrap();
     assert_eq!(doc, parsed);
+    assert!(parsed.blocks()[0].kind().data().is_typed());
+}
+
+#[test]
+fn document_block_index_stays_consistent_across_edits_undo_and_json() {
+    let mut doc = Document::new();
+    let heading_id = doc.add_heading(1, InlineContent::plain("Title"));
+    let quote_para_id = doc.alloc_block_id();
+    let quote_id = doc.add_blockquote(vec![BlockNode::new(
+        quote_para_id,
+        BlockKind::paragraph(InlineContent::plain("Quoted")),
+        BlockStyle::default(),
+    )]);
+    let cell_para_id = doc.alloc_block_id();
+    let cell_id = doc.alloc_block_id();
+    let table_block_id = doc.alloc_block_id();
+    let table_id = doc.push_block(BlockNode::new(
+        table_block_id,
+        BlockKind::table(TableBlock {
+            columns: vec![ColumnSpec::Auto],
+            column_kinds: Default::default(),
+            rows: vec![TableRow {
+                is_header: false,
+                cells: vec![TableCell::simple(
+                    cell_id,
+                    vec![BlockNode::new(
+                        cell_para_id,
+                        BlockKind::paragraph(InlineContent::plain("Cell")),
+                        BlockStyle::default(),
+                    )],
+                )],
+            }],
+            border_style: TableBorderStyle::default(),
+        }),
+        BlockStyle::default(),
+    ));
+
+    // Populate the lazy BlockIndex before mutating.
+    assert_eq!(doc.top_level_index(heading_id), Some(0));
+    assert_eq!(doc.top_level_index(quote_id), Some(1));
+    assert_eq!(doc.top_level_index(table_id), Some(2));
+    assert!(doc.find_block(quote_para_id).is_some());
+    assert!(doc.find_block(cell_para_id).is_some());
+
+    let mut history = History::default();
+    let inserted_id = doc.alloc_block_id();
+    let applied = doc.apply(Transaction::new(vec![
+        Step::InsertBlock {
+            index: 1,
+            block: BlockNode::new(
+                inserted_id,
+                BlockKind::paragraph(InlineContent::plain("Inserted")),
+                BlockStyle::default(),
+            ),
+        },
+        Step::InsertText {
+            block_id: cell_para_id,
+            offset: 4,
+            text: "!".into(),
+            style: None,
+        },
+    ]));
+    history.push_inverse(applied.inverse);
+
+    assert_eq!(doc.top_level_index(inserted_id), Some(1));
+    assert_eq!(doc.top_level_index(quote_id), Some(2));
+    assert_eq!(doc.top_level_index(table_id), Some(3));
+    assert_eq!(
+        doc.find_block(cell_para_id)
+            .and_then(|b| b.kind().inline_content())
+            .map(|c| c.text.as_str()),
+        Some("Cell!")
+    );
+
+    history.undo(&mut doc).unwrap();
+    assert!(doc.find_block(inserted_id).is_none());
+    assert_eq!(doc.top_level_index(quote_id), Some(1));
+    assert_eq!(doc.top_level_index(table_id), Some(2));
+
+    let json = doc.to_json_pretty().unwrap();
+    let reparsed = Document::from_json(&json).unwrap();
+    assert!(reparsed.find_block(quote_para_id).is_some());
+    assert!(reparsed.find_block(cell_para_id).is_some());
+    assert_eq!(reparsed.top_level_index(table_id), Some(2));
 }
 
 #[test]

@@ -101,6 +101,7 @@ pub(super) struct SourceView {
     previews: Vec<SourcePreview>,
     preview_selection: Option<(BlockId, BlockId)>,
     previews_dirty: bool,
+    projection_stale: bool,
     reveal_all: bool,
     revealed_by_focus: Option<BlockId>,
     undo: Vec<HistoryEntry>,
@@ -109,6 +110,19 @@ pub(super) struct SourceView {
 
 impl SourceView {
     fn project(&mut self, change: Option<&SourceChangeSet>, document: &mut Document) {
+        if self.reveal_all {
+            self.presentation.clear();
+            self.inline_styles.clear();
+            self.hidden_lines.clear();
+            self.protected_hidden_lines.clear();
+            self.active_protected_hidden_lines.clear();
+            self.previews.clear();
+            self.preview_selection = None;
+            self.previews_dirty = false;
+            self.projection_stale = true;
+            return;
+        }
+        self.projection_stale = false;
         let SourceRichPresentation {
             lines,
             mut inline_styles,
@@ -297,7 +311,33 @@ impl SourceView {
 }
 
 fn retain_hidden_ranges(text: &str, ranges: &mut Vec<Range<usize>>) {
+    if ranges.is_empty() {
+        return;
+    }
     ranges.sort_by_key(|range| (range.start, range.end));
+    if text.is_ascii() {
+        let bytes = text.as_bytes();
+        let is_ascii_boundary = |offset: usize| -> bool {
+            offset <= bytes.len()
+                && !(offset > 0
+                    && offset < bytes.len()
+                    && bytes[offset - 1] == b'\r'
+                    && bytes[offset] == b'\n')
+        };
+        let mut end = 0;
+        ranges.retain(|range| {
+            if range.is_empty()
+                || end > range.start
+                || !is_ascii_boundary(range.start)
+                || !is_ascii_boundary(range.end)
+            {
+                return false;
+            }
+            end = range.end;
+            true
+        });
+        return;
+    }
     let mut boundaries = text
         .grapheme_indices(true)
         .map(|(offset, _)| offset)
@@ -420,6 +460,7 @@ impl RichDocumentView {
             previews: Vec::new(),
             preview_selection: None,
             previews_dirty: false,
+            projection_stale: false,
             undo: Vec::new(),
             redo: Vec::new(),
         });

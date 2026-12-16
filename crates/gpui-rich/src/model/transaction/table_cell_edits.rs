@@ -55,14 +55,23 @@ impl Document {
             })
             .collect();
 
+        let mut placement_cursor = 0usize;
         for row_idx in 0..next_table.rows.len() {
-            let row_placements: Vec<_> = placements
-                .iter()
-                .filter(|placement| placement.row_index == row_idx)
-                .collect();
+            while placement_cursor < placements.len()
+                && placements[placement_cursor].row_index < row_idx
+            {
+                placement_cursor += 1;
+            }
+            let row_start = placement_cursor;
+            while placement_cursor < placements.len()
+                && placements[placement_cursor].row_index == row_idx
+            {
+                placement_cursor += 1;
+            }
+            let row_placements = &placements[row_start..placement_cursor];
             let old_cells = std::mem::take(&mut next_table.rows[row_idx].cells);
             let mut new_cells = Vec::with_capacity(old_cells.len());
-            for (placement, mut cell) in row_placements.into_iter().zip(old_cells) {
+            for (placement, mut cell) in row_placements.iter().zip(old_cells) {
                 let cell_start = placement.visual_col;
                 let cell_end = placement.visual_col + placement.colspan;
                 let overlap_start = cell_start.max(start_col);

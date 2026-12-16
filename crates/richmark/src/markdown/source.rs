@@ -1,7 +1,7 @@
 //! Richmark's source-edit commands and Markdown presentation configuration.
 
 use crate::book::{BookIndexHandle, WikilinkResolution};
-use crate::document_tab::{heading_slug, resolve_heading_anchor_offset};
+use crate::document_tab::{extract_outline_headings, heading_slug};
 use crate::flowchart::fence_codec;
 use crate::markdown::codec::{
     MarkdownSourcePresentation as RichMarkdownPresentation, decode_wikilink_href,
@@ -18,12 +18,15 @@ use gpui_rich::model::{
     },
     style::RgbaColor,
 };
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::{
     cell::{Cell, RefCell},
     ops::Range,
     rc::Rc,
 };
+
+type CachedHeadingKeys = Rc<RefCell<Option<(u64, HashSet<String>)>>>;
 
 /// Configures Markdown projection and app-specific editing commands.
 #[derive(Clone, Debug)]
@@ -32,6 +35,7 @@ pub struct MarkdownSourcePresentation {
     hard_break_markers: Rc<Cell<bool>>,
     book_index: BookIndexHandle,
     document_path: Rc<RefCell<Option<PathBuf>>>,
+    cached_heading_keys: CachedHeadingKeys,
 }
 
 impl Default for MarkdownSourcePresentation {
@@ -43,6 +47,7 @@ impl Default for MarkdownSourcePresentation {
             hard_break_markers: Rc::default(),
             book_index: BookIndexHandle::new(),
             document_path: Rc::default(),
+            cached_heading_keys: Rc::default(),
         }
     }
 }
@@ -70,16 +75,23 @@ impl MarkdownSourcePresentation {
 
     fn decorate_unresolved_wikilinks(
         &self,
-        source_text: &str,
+        source: &SourceBuffer,
         inline: &gpui_rich::model::inline::InlineContent,
         writer: &mut DecorationWriter<'_>,
     ) {
+        let has_wikilinks = inline.spans.iter().any(|span| {
+            span.style
+                .link
+                .as_ref()
+                .is_some_and(|link| decode_wikilink_href(&link.href).is_some())
+        });
+        if !has_wikilinks {
+            return;
+        }
+
         let index = self.book_index.get();
-        let active_path = self
-            .document_path
-            .borrow()
-            .as_deref()
-            .map(crate::pickers::wikilink::normalize_book_path);
+        let active_path_guard = self.document_path.borrow();
+        let active_path = active_path_guard.as_deref();
 
         for span in &inline.spans {
             let Some(link) = span.style.link.as_ref() else {
@@ -90,9 +102,10 @@ impl MarkdownSourcePresentation {
             };
             if is_wikilink_resolved(
                 raw_target,
-                source_text,
+                source,
+                &self.cached_heading_keys,
                 index.as_deref(),
-                active_path.as_deref(),
+                active_path,
             ) {
                 continue;
             }
@@ -109,24 +122,51 @@ impl MarkdownSourcePresentation {
     }
 }
 
+fn has_local_heading(
+    source: &SourceBuffer,
+    cache: &RefCell<Option<(u64, HashSet<String>)>>,
+    heading: &str,
+) -> bool {
+    let target_slug = heading_slug(heading);
+    if target_slug.is_empty() {
+        return false;
+    }
+    let revision = source.revision();
+    let mut guard = cache.borrow_mut();
+    let needs_rebuild = guard
+        .as_ref()
+        .is_none_or(|(cached_rev, _)| *cached_rev != revision);
+    if needs_rebuild {
+        let slugs: HashSet<String> = extract_outline_headings(source.text())
+            .into_iter()
+            .map(|entry| heading_slug(&entry.text))
+            .filter(|slug| !slug.is_empty())
+            .collect();
+        *guard = Some((revision, slugs));
+    }
+    guard
+        .as_ref()
+        .is_some_and(|(_, slugs)| slugs.contains(&target_slug))
+}
+
 fn is_wikilink_resolved(
     raw_target: &str,
-    source_text: &str,
+    source: &SourceBuffer,
+    heading_cache: &RefCell<Option<(u64, HashSet<String>)>>,
     index: Option<&crate::book::BookIndex>,
     active_document_path: Option<&std::path::Path>,
 ) -> bool {
     let (note_part, heading_part) = split_wikilink_target(raw_target);
     if note_part.is_empty() {
-        return heading_part.is_some_and(|heading| {
-            resolve_heading_anchor_offset(source_text, &format!("#{heading}")).is_some()
-        });
+        return heading_part
+            .is_some_and(|heading| has_local_heading(source, heading_cache, heading));
     }
     let Some(index) = index else {
         return false;
     };
     match index.resolve_wikilink(raw_target, active_document_path) {
         WikilinkResolution::SameDocumentHeading { heading } => {
-            resolve_heading_anchor_offset(source_text, &format!("#{heading}")).is_some()
+            has_local_heading(source, heading_cache, &heading)
         }
         WikilinkResolution::ResolvedNote { path, heading, .. } => {
             let Some(expected_heading) = heading else {
@@ -174,7 +214,7 @@ impl SourcePresentation for MarkdownSourcePresentation {
             return;
         };
 
-        self.decorate_unresolved_wikilinks(source.text(), inline, writer);
+        self.decorate_unresolved_wikilinks(source, inline, writer);
 
         if !self.hard_break_markers.get() {
             return;

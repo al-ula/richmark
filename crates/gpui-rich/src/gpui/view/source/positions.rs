@@ -127,8 +127,17 @@ impl RichDocumentView {
             return;
         }
         let saved_selection = self.current_source_selection();
-        if let Some(source) = &mut self.source {
+        let needs_project = if let Some(source) = &mut self.source {
             source.reveal_all = reveal;
+            !reveal && source.projection_stale
+        } else {
+            false
+        };
+        if needs_project {
+            self.discard_source_previews();
+            if let Some(source) = &mut self.source {
+                source.project(None, &mut self.document);
+            }
         }
         let scroll = self.flow.capture_anchor(self.scroll_y);
         self.sync_source_lines();
@@ -546,6 +555,7 @@ impl RichDocumentView {
                 swap_preview(&mut self.document.blocks[preview.lines.start], preview);
             }
         }
+        self.document.invalidate_block_index();
         source.previews_dirty = true;
         self.flow.set_source_hidden_blocks(Vec::new());
     }

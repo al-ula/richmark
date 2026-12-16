@@ -1,5 +1,128 @@
 use super::*;
 
+#[derive(Clone, Debug)]
+struct ValueAccumulator<T> {
+    state: Option<SelectionValue<T>>,
+}
+
+impl<T> Default for ValueAccumulator<T> {
+    fn default() -> Self {
+        Self { state: None }
+    }
+}
+
+impl<T: PartialEq> ValueAccumulator<T> {
+    fn push(&mut self, value: T) {
+        match &self.state {
+            None => self.state = Some(SelectionValue::Uniform(value)),
+            Some(SelectionValue::Uniform(first)) if *first == value => {}
+            Some(SelectionValue::Uniform(_)) => self.state = Some(SelectionValue::Mixed),
+            Some(SelectionValue::Mixed) => {}
+        }
+    }
+
+    fn is_mixed(&self) -> bool {
+        matches!(self.state, Some(SelectionValue::Mixed))
+    }
+
+    fn finish(self) -> Option<SelectionValue<T>> {
+        self.state
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct FontSizeAccumulator {
+    state: Option<SelectionValue<f32>>,
+}
+
+impl FontSizeAccumulator {
+    fn push(&mut self, value: f32) {
+        match self.state {
+            None => self.state = Some(SelectionValue::Uniform(value)),
+            Some(SelectionValue::Uniform(first)) if (value - first).abs() < 0.05 => {}
+            Some(SelectionValue::Uniform(_)) => self.state = Some(SelectionValue::Mixed),
+            Some(SelectionValue::Mixed) => {}
+        }
+    }
+
+    fn is_mixed(&self) -> bool {
+        matches!(self.state, Some(SelectionValue::Mixed))
+    }
+
+    fn finish(self) -> Option<SelectionValue<f32>> {
+        self.state
+    }
+}
+
+#[derive(Default)]
+struct InlineAccumulators {
+    bold: ValueAccumulator<bool>,
+    italic: ValueAccumulator<bool>,
+    underline: ValueAccumulator<bool>,
+    strikethrough: ValueAccumulator<bool>,
+    inline_code: ValueAccumulator<bool>,
+    superscript: ValueAccumulator<bool>,
+    subscript: ValueAccumulator<bool>,
+    font_family: ValueAccumulator<SharedStr>,
+    font_size_pt: FontSizeAccumulator,
+    text_color: ValueAccumulator<RgbaColor>,
+    has_any: bool,
+}
+
+impl InlineAccumulators {
+    fn push(&mut self, style: &ResolvedTextStyle) {
+        self.has_any = true;
+        self.bold.push(style.is_mark_active(MarkKind::Bold));
+        self.italic.push(style.is_mark_active(MarkKind::Italic));
+        self.underline
+            .push(style.is_mark_active(MarkKind::Underline));
+        self.strikethrough
+            .push(style.is_mark_active(MarkKind::Strikethrough));
+        self.inline_code
+            .push(style.is_mark_active(MarkKind::InlineCode));
+        self.superscript
+            .push(style.is_mark_active(MarkKind::Superscript));
+        self.subscript
+            .push(style.is_mark_active(MarkKind::Subscript));
+        match &self.font_family.state {
+            None => {
+                self.font_family.state = Some(SelectionValue::Uniform(style.font_family.clone()));
+            }
+            Some(SelectionValue::Uniform(first)) if *first == style.font_family => {}
+            Some(SelectionValue::Uniform(_)) => {
+                self.font_family.state = Some(SelectionValue::Mixed);
+            }
+            Some(SelectionValue::Mixed) => {}
+        }
+        self.font_size_pt.push(style.font_size_pt);
+        self.text_color.push(style.color);
+    }
+
+    fn all_mixed(&self) -> bool {
+        self.bold.is_mixed()
+            && self.italic.is_mixed()
+            && self.underline.is_mixed()
+            && self.strikethrough.is_mixed()
+            && self.inline_code.is_mixed()
+            && self.superscript.is_mixed()
+            && self.subscript.is_mixed()
+            && self.font_family.is_mixed()
+            && self.font_size_pt.is_mixed()
+            && self.text_color.is_mixed()
+    }
+}
+
+fn block_in_blockquote(document: &Document, block_id: BlockId) -> bool {
+    document.path_for_block(block_id).is_some_and(|path| {
+        path.iter().rev().skip(1).any(|segment| match *segment {
+            PathSegment::Block(ancestor_id) => document
+                .find_block(ancestor_id)
+                .is_some_and(|block| block.kind.semantic_kind() == block_kinds::BLOCKQUOTE),
+            PathSegment::TableCell { .. } => false,
+        })
+    })
+}
+
 pub(crate) fn compute_formatting_snapshot(
     document: &Document,
     selection: Option<&DocumentSelection>,
@@ -31,54 +154,78 @@ pub(crate) fn compute_formatting_snapshot(
     let active_link = active_inline_style
         .as_ref()
         .and_then(|style| style.link.clone());
-    let styles = collect_resolved_styles(document, &anchor, &focus, active_inline_style.as_ref());
-    let styles_slice = styles.as_deref();
 
-    let font_family = styles_slice
-        .and_then(|list| uniform_or_mixed(list.iter().map(|style| style.font_family.clone())));
-    let font_size_pt = styles_slice.and_then(|list| {
-        let first = list.first()?.font_size_pt;
-        if list
-            .iter()
-            .all(|style| (style.font_size_pt - first).abs() < 0.05)
-        {
-            Some(SelectionValue::Uniform(first))
-        } else {
-            Some(SelectionValue::Mixed)
+    let mut inline_acc = InlineAccumulators::default();
+    let mut text_align = ValueAccumulator::<TextAlign>::default();
+    let mut heading_level = ValueAccumulator::<Option<u8>>::default();
+    let mut in_blockquote = ValueAccumulator::<bool>::default();
+
+    if anchor == focus {
+        if let Some(style) = active_inline_style.as_ref() {
+            inline_acc.push(style);
         }
-    });
-    let text_color =
-        styles_slice.and_then(|list| uniform_or_mixed(list.iter().map(|style| style.color)));
-
-    let selected_block_ids: Vec<BlockId> = if anchor == focus {
-        focus.leaf_block_id().into_iter().collect()
+        if let Some(block_id) = focus.leaf_block_id()
+            && let Some(block) = document.find_block(block_id)
+        {
+            text_align.push(block.style.resolved_align(&document.stylesheet));
+            heading_level.push(block.kind.heading_data().map(|heading| heading.level));
+            in_blockquote.push(block_in_blockquote(document, block_id));
+        }
     } else {
-        covered_leaf_ranges(document, &anchor, &focus)
-            .into_iter()
-            .map(|(block_id, _)| block_id)
-            .collect()
-    };
-
-    let text_align = uniform_or_mixed(selected_block_ids.iter().filter_map(|id| {
-        document
-            .find_block(*id)
-            .map(|block| block.style.resolved_align(&document.stylesheet))
-    }));
-    let heading_level = uniform_or_mixed(selected_block_ids.iter().filter_map(|id| {
-        document
-            .find_block(*id)
-            .map(|block| block.kind.heading_data().map(|heading| heading.level))
-    }));
-    let in_blockquote = uniform_or_mixed(selected_block_ids.iter().map(|id| {
-        document.path_for_block(*id).is_some_and(|path| {
-            path.iter().rev().skip(1).any(|segment| match *segment {
-                PathSegment::Block(ancestor_id) => document
-                    .find_block(ancestor_id)
-                    .is_some_and(|block| block.kind.semantic_kind() == block_kinds::BLOCKQUOTE),
-                PathSegment::TableCell { .. } => false,
-            })
-        })
-    }));
+        let default_inline = crate::model::style::InlineStyle::default();
+        let mut cached_named_style: Option<Option<crate::model::style::StyleId>> = None;
+        let mut cached_base_style = document.config.default_style.clone();
+        visit_covered_leaf_blocks(document, &anchor, &focus, |block, range, known_in_quote| {
+            if !text_align.is_mixed() {
+                text_align.push(block.style.resolved_align(&document.stylesheet));
+            }
+            if !heading_level.is_mixed() {
+                heading_level.push(block.kind.heading_data().map(|heading| heading.level));
+            }
+            if !in_blockquote.is_mixed() {
+                let inside =
+                    known_in_quote.unwrap_or_else(|| block_in_blockquote(document, block.id));
+                in_blockquote.push(inside);
+            }
+            if !inline_acc.all_mixed()
+                && !range.is_empty()
+                && let Some(inline) = block.kind.inline_content()
+            {
+                if cached_named_style != Some(block.style.named_style) {
+                    cached_base_style = block
+                        .style
+                        .resolved_base_text(&document.stylesheet, &document.config.default_style);
+                    cached_named_style = Some(block.style.named_style);
+                }
+                let first_span = inline
+                    .spans
+                    .partition_point(|span| span.range.end <= range.start);
+                for span in &inline.spans[first_span..] {
+                    if span.range.start >= range.end {
+                        break;
+                    }
+                    if span.style == default_inline {
+                        inline_acc.push(&cached_base_style);
+                    } else {
+                        let resolved = span.style.resolve(&cached_base_style);
+                        inline_acc.push(&resolved);
+                    }
+                    if inline_acc.all_mixed() {
+                        break;
+                    }
+                }
+            }
+            !(inline_acc.all_mixed()
+                && text_align.is_mixed()
+                && heading_level.is_mixed()
+                && in_blockquote.is_mixed())
+        });
+        if !inline_acc.has_any
+            && let Some(style) = active_inline_style.as_ref()
+        {
+            inline_acc.push(style);
+        }
+    }
 
     let focus_block = focus
         .leaf_block_id()
@@ -96,20 +243,20 @@ pub(crate) fn compute_formatting_snapshot(
     FormattingSnapshot {
         active_inline_style,
         active_link,
-        bold: mark_state_from_styles(styles_slice, MarkKind::Bold),
-        italic: mark_state_from_styles(styles_slice, MarkKind::Italic),
-        underline: mark_state_from_styles(styles_slice, MarkKind::Underline),
-        strikethrough: mark_state_from_styles(styles_slice, MarkKind::Strikethrough),
-        inline_code: mark_state_from_styles(styles_slice, MarkKind::InlineCode),
-        superscript: mark_state_from_styles(styles_slice, MarkKind::Superscript),
-        subscript: mark_state_from_styles(styles_slice, MarkKind::Subscript),
-        font_family,
-        font_size_pt,
-        text_color,
-        text_align,
-        heading_level,
+        bold: inline_acc.bold.finish(),
+        italic: inline_acc.italic.finish(),
+        underline: inline_acc.underline.finish(),
+        strikethrough: inline_acc.strikethrough.finish(),
+        inline_code: inline_acc.inline_code.finish(),
+        superscript: inline_acc.superscript.finish(),
+        subscript: inline_acc.subscript.finish(),
+        font_family: inline_acc.font_family.finish(),
+        font_size_pt: inline_acc.font_size_pt.finish(),
+        text_color: inline_acc.text_color.finish(),
+        text_align: text_align.finish(),
+        heading_level: heading_level.finish(),
         active_list_kind,
-        in_blockquote,
+        in_blockquote: in_blockquote.finish(),
         active_code_block,
     }
 }

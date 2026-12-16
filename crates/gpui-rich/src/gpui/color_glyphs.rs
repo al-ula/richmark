@@ -8,9 +8,14 @@ use std::sync::Arc;
 
 mod colrv1;
 
-/// Rasterizes a COLRv1 emoji `glyph_id` on Linux when the system emoji font is COLRv1.
+/// Starts background COLRv1 font discovery on Linux so paint never blocks on `fc-match` or disk I/O.
+pub(crate) fn warm_colrv1_async() {
+    colrv1::warm_async();
+}
+
+/// Rasterizes a COLRv1 emoji `glyph_id` on Linux when the system emoji font is already loaded.
 pub(crate) fn rasterize_colrv1_glyph_id(glyph_id: u32, size_px: u32) -> Option<Arc<RenderImage>> {
-    colrv1::rasterize_glyph_id(glyph_id, size_px)
+    colrv1::rasterize_glyph_id_nonblocking(glyph_id, size_px)
 }
 
 /// Renders an emoji string inside GPUI overlay UI (picker tiles and completion rows), using the
@@ -21,9 +26,9 @@ pub(crate) fn render_emoji_element(
     font_family: &SharedString,
     window: &Window,
 ) -> AnyElement {
-    if colrv1::is_available() {
+    if colrv1::is_available_nonblocking() {
         let target_px = (size_px * window.scale_factor()).round().max(12.0) as u32;
-        let glyph_id = colrv1::lookup_single_codepoint_glyph_id(emoji).or_else(|| {
+        let glyph_id = colrv1::lookup_single_codepoint_glyph_id_nonblocking(emoji).or_else(|| {
             let run = TextRun {
                 len: emoji.len(),
                 font: gpui_kit::font(font_family.clone()),
@@ -46,7 +51,7 @@ pub(crate) fn render_emoji_element(
                 .map(|glyph| glyph.id.0)
         });
         if let Some(gid) = glyph_id
-            && let Some(image) = colrv1::rasterize_glyph_id(gid, target_px)
+            && let Some(image) = colrv1::rasterize_glyph_id_nonblocking(gid, target_px)
         {
             return canvas(
                 |_bounds, _window, _cx| (),

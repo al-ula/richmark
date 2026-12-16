@@ -20,9 +20,10 @@ mod linux_impl {
     use skrifa::raw::TableProvider;
     use skrifa::{FontRef, MetadataProvider};
     use smallvec::SmallVec;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, VecDeque};
     use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
     use tiny_skia::{
         BlendMode, Color, FillRule, GradientStop, LinearGradient, Mask, Paint, PathBuilder, Pixmap,
@@ -39,17 +40,89 @@ mod linux_impl {
         descender: f32,
     }
 
-    type ColrRasterCache = Mutex<HashMap<(u32, u32), Arc<RenderImage>>>;
+    struct ColrLruCache {
+        entries: HashMap<(u32, u32), Arc<RenderImage>>,
+        order: VecDeque<(u32, u32)>,
+    }
+
+    impl ColrLruCache {
+        fn new() -> Self {
+            Self {
+                entries: HashMap::new(),
+                order: VecDeque::new(),
+            }
+        }
+
+        fn get(&mut self, key: &(u32, u32)) -> Option<Arc<RenderImage>> {
+            let value = self.entries.get(key).cloned()?;
+            if self.order.back() != Some(key) {
+                self.order.retain(|existing| existing != key);
+                self.order.push_back(*key);
+            }
+            Some(value)
+        }
+
+        fn insert(&mut self, key: (u32, u32), value: Arc<RenderImage>) {
+            if self.entries.contains_key(&key) {
+                self.order.retain(|existing| existing != &key);
+            } else if self.entries.len() >= MAX_CACHE_ENTRIES
+                && let Some(evicted) = self.order.pop_front()
+            {
+                self.entries.remove(&evicted);
+            }
+            self.entries.insert(key, value);
+            self.order.push_back(key);
+        }
+    }
+
+    type ColrRasterCache = Mutex<ColrLruCache>;
 
     static COLR_FONT: OnceLock<Option<ColrFontData>> = OnceLock::new();
+    static WARM_STARTED: AtomicBool = AtomicBool::new(false);
     static RASTER_CACHE: OnceLock<ColrRasterCache> = OnceLock::new();
 
+    /// Triggers background loading of the system COLRv1 font so `fc-match` and TTF file I/O
+    /// never block the UI paint thread.
+    pub(crate) fn warm_async() {
+        if COLR_FONT.get().is_some()
+            || WARM_STARTED
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            return;
+        }
+        if let Err(error) = std::thread::Builder::new()
+            .name("gpui-rich-colrv1".to_owned())
+            .spawn(|| {
+                let _ = COLR_FONT.get_or_init(load_system_colrv1_font);
+            })
+        {
+            eprintln!("rich-gpui: failed to spawn COLRv1 loader thread: {error}");
+        }
+    }
+
+    #[cfg(test)]
     fn colr_font() -> Option<&'static ColrFontData> {
         COLR_FONT.get_or_init(load_system_colrv1_font).as_ref()
     }
 
+    fn colr_font_nonblocking() -> Option<&'static ColrFontData> {
+        match COLR_FONT.get() {
+            Some(loaded) => loaded.as_ref(),
+            None => {
+                warm_async();
+                None
+            }
+        }
+    }
+
     fn raster_cache() -> &'static ColrRasterCache {
-        RASTER_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+        RASTER_CACHE.get_or_init(|| Mutex::new(ColrLruCache::new()))
+    }
+
+    fn quantize_size(size_px: u32) -> u32 {
+        let clamped = size_px.clamp(8, 128);
+        clamped.div_ceil(4) * 4
     }
 
     fn try_load_colrv1_path(path: &Path) -> Option<ColrFontData> {
@@ -112,13 +185,28 @@ mod linux_impl {
         try_load_colrv1_path(&PathBuf::from(trimmed))
     }
 
+    #[cfg(test)]
     pub(crate) fn is_available() -> bool {
         colr_font().is_some()
     }
 
+    pub(crate) fn is_available_nonblocking() -> bool {
+        colr_font_nonblocking().is_some()
+    }
+
     /// Resolves a single-codepoint (or base + variation-selector-16) emoji directly via `cmap`.
+    #[cfg(test)]
     pub(crate) fn lookup_single_codepoint_glyph_id(emoji: &str) -> Option<u32> {
         let data = colr_font()?;
+        lookup_single_codepoint_glyph_id_in(data, emoji)
+    }
+
+    pub(crate) fn lookup_single_codepoint_glyph_id_nonblocking(emoji: &str) -> Option<u32> {
+        let data = colr_font_nonblocking()?;
+        lookup_single_codepoint_glyph_id_in(data, emoji)
+    }
+
+    fn lookup_single_codepoint_glyph_id_in(data: &ColrFontData, emoji: &str) -> Option<u32> {
         let font = FontRef::new(&data.bytes).ok()?;
         let mut chars = emoji.chars().filter(|&ch| ch != '\u{FE0F}');
         let first = chars.next()?;
@@ -134,16 +222,34 @@ mod linux_impl {
     }
 
     /// Rasterizes `glyph_id` from the system COLRv1 font at `size_px` pixels square.
+    #[cfg(test)]
     pub(crate) fn rasterize_glyph_id(glyph_id: u32, size_px: u32) -> Option<Arc<RenderImage>> {
-        let clamped_size = size_px.clamp(8, 128);
+        let data = colr_font()?;
+        rasterize_glyph_id_with(data, glyph_id, size_px)
+    }
+
+    /// Rasterizes `glyph_id` using the cached system COLRv1 font without blocking on font discovery.
+    pub(crate) fn rasterize_glyph_id_nonblocking(
+        glyph_id: u32,
+        size_px: u32,
+    ) -> Option<Arc<RenderImage>> {
+        let data = colr_font_nonblocking()?;
+        rasterize_glyph_id_with(data, glyph_id, size_px)
+    }
+
+    fn rasterize_glyph_id_with(
+        data: &ColrFontData,
+        glyph_id: u32,
+        size_px: u32,
+    ) -> Option<Arc<RenderImage>> {
+        let clamped_size = quantize_size(size_px);
         let cache_key = (glyph_id, clamped_size);
-        if let Ok(guard) = raster_cache().lock()
+        if let Ok(mut guard) = raster_cache().lock()
             && let Some(cached) = guard.get(&cache_key)
         {
-            return Some(Arc::clone(cached));
+            return Some(cached);
         }
 
-        let data = colr_font()?;
         let font = FontRef::new(&data.bytes).ok()?;
         let skrifa_gid = GlyphId::new(glyph_id);
         let color_glyph = font.color_glyphs().get(skrifa_gid)?;
@@ -196,9 +302,6 @@ mod linux_impl {
         let rendered = Arc::new(RenderImage::new(SmallVec::from_const([Frame::new(buffer)])));
 
         if let Ok(mut guard) = raster_cache().lock() {
-            if guard.len() >= MAX_CACHE_ENTRIES {
-                guard.clear();
-            }
             guard.insert(cache_key, Arc::clone(&rendered));
         }
 
@@ -563,21 +666,30 @@ mod linux_impl {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", test))]
 pub(crate) use linux_impl::{is_available, lookup_single_codepoint_glyph_id, rasterize_glyph_id};
 
+#[cfg(target_os = "linux")]
+pub(crate) use linux_impl::{
+    is_available_nonblocking, lookup_single_codepoint_glyph_id_nonblocking,
+    rasterize_glyph_id_nonblocking, warm_async,
+};
+
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn is_available() -> bool {
+pub(crate) fn warm_async() {}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn is_available_nonblocking() -> bool {
     false
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn lookup_single_codepoint_glyph_id(_emoji: &str) -> Option<u32> {
+pub(crate) fn lookup_single_codepoint_glyph_id_nonblocking(_emoji: &str) -> Option<u32> {
     None
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn rasterize_glyph_id(
+pub(crate) fn rasterize_glyph_id_nonblocking(
     _glyph_id: u32,
     _size_px: u32,
 ) -> Option<std::sync::Arc<gpui_kit::RenderImage>> {

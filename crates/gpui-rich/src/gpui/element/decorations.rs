@@ -143,7 +143,7 @@ pub(super) fn collect_visible_decorations(
 
             aggregated
                 .inline
-                .sort_by_key(|decoration| decoration.priority);
+                .sort_by_key(|decoration| (decoration.range().start, decoration.priority));
 
             for inline_decoration in &aggregated.inline {
                 if let Some(background) = inline_decoration.background {

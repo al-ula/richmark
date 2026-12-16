@@ -101,7 +101,8 @@ impl RichmarkApp {
             .detach();
     }
 
-    /// Incrementally updates a single note inside the active [`BookIndex`] snapshot.
+    /// Incrementally updates a single note inside the active [`BookIndex`] snapshot on a
+    /// background thread so saving never clones the full index on the UI thread.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn update_book_index_note(
         &mut self,
@@ -116,9 +117,30 @@ impl RichmarkApp {
         if !normalized.starts_with(current.root()) {
             return;
         }
-        let updated = current.with_updated_note(&normalized, source);
-        self.book_index.set(Some(Arc::new(updated)));
-        self.notify_all_editor_views(context);
+        let expected_root = current.root().to_path_buf();
+        let owned_source = source.to_owned();
+        context
+            .spawn(async move |weak_app, async_app| {
+                let updated = async_app
+                    .background_executor()
+                    .spawn(async move { current.with_updated_note(&normalized, &owned_source) })
+                    .await;
+                if let Err(error) = weak_app.update(async_app, |app, context| {
+                    let still_matches = app
+                        .open_directory
+                        .as_ref()
+                        .is_some_and(|directory| directory.root() == expected_root.as_path());
+                    if !still_matches {
+                        return;
+                    }
+                    app.book_index.set(Some(Arc::new(updated)));
+                    app.notify_all_editor_views(context);
+                    context.notify();
+                }) {
+                    eprintln!("richmark: could not apply incremental book index update: {error}");
+                }
+            })
+            .detach();
     }
 
     #[cfg(not(target_family = "wasm"))]

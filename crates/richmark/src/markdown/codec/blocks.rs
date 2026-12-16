@@ -2,10 +2,12 @@ mod leaf;
 
 use self::leaf::{
     is_list_continuation_line, parse_indented_code_block, parse_setext_underline,
-    project_source_atx_heading, project_source_definition_lines, project_source_indented_code,
-    project_source_list_item, project_source_setext_heading, project_source_special_block,
+    project_source_definition_lines, project_source_indented_code, project_source_list_item,
+    project_source_setext_heading, project_source_special_block,
 };
-pub(super) use self::leaf::{strip_fence_body_indent, strip_up_to_three_spaces};
+pub(super) use self::leaf::{
+    project_source_atx_heading, strip_fence_body_indent, strip_up_to_three_spaces,
+};
 use super::inline::{SourceMarkdownInline, parse_markdown_inline_into, project_source_inline};
 use super::links::{
     FootnoteTarget, MarkdownLinkContext, collect_document_definitions, collect_source_link_context,
@@ -402,10 +404,10 @@ fn parse_markdown_blocks_with_links(
     blocks
 }
 
-pub(crate) fn project_markdown_source(
+pub(super) fn project_markdown_source_with_links(
     source: &SourceBuffer,
     presentation: &MarkdownSourcePresentation,
-) -> SourceRichPresentation {
+) -> (SourceRichPresentation, MarkdownLinkContext) {
     let config = presentation.config;
     let lines: Vec<_> = source
         .lines()
@@ -570,7 +572,7 @@ pub(crate) fn project_markdown_source(
         }
         line += 1;
     }
-    projection
+    (projection, links)
 }
 
 pub(super) fn parse_source_heading(text: &str) -> Option<(u8, &str)> {

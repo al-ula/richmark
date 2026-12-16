@@ -5,12 +5,32 @@ impl<B: GlyphBackend> FlowLayout<B> {
         self.visibility.get(block_idx).copied().unwrap_or(false)
     }
 
+    pub(super) fn next_visible_from(&self, start_idx: usize) -> usize {
+        self.next_visible
+            .get(start_idx)
+            .copied()
+            .unwrap_or(self.visibility.len())
+    }
+
+    fn rebuild_next_visible(&mut self) {
+        let len = self.visibility.len();
+        self.next_visible.resize(len, len);
+        let mut next = len;
+        for idx in (0..len).rev() {
+            if self.visibility[idx] {
+                next = idx;
+            }
+            self.next_visible[idx] = next;
+        }
+    }
+
     /// Invalidates all cached block layouts without modifying [`Document`].
     pub fn invalidate_all(&mut self) {
         self.cache.invalidate_all_layouts();
         for metric in &mut self.metrics {
             metric.measured = false;
         }
+        self.sync_dirty = true;
     }
 
     /// Invalidates cached layout for `block_id` (and any enclosing top-level block) without
@@ -21,6 +41,20 @@ impl<B: GlyphBackend> FlowLayout<B> {
             if let Some(metric) = self.metrics.get_mut(index) {
                 metric.measured = false;
             }
+            self.sync_dirty = true;
+            return;
+        }
+        if let Some(path) = doc.path_for_block(block_id)
+            && let Some(top_id) = path.first().map(|segment| match *segment {
+                PathSegment::Block(id) | PathSegment::TableCell { table_id: id, .. } => id,
+            })
+            && let Some(&index) = self.id_to_index.get(&top_id)
+        {
+            self.cache.invalidate_block(top_id);
+            if let Some(metric) = self.metrics.get_mut(index) {
+                metric.measured = false;
+            }
+            self.sync_dirty = true;
             return;
         }
         for (index, top_block) in doc.blocks.iter().enumerate() {
@@ -29,6 +63,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
                 if let Some(metric) = self.metrics.get_mut(index) {
                     metric.measured = false;
                 }
+                self.sync_dirty = true;
                 break;
             }
         }
@@ -49,11 +84,27 @@ impl<B: GlyphBackend> FlowLayout<B> {
 
     #[cfg(feature = "gpui")]
     pub(crate) fn set_source_hidden_blocks(&mut self, ranges: Vec<std::ops::Range<usize>>) {
-        self.source_hidden_blocks = ranges;
+        if self.source_hidden_blocks != ranges {
+            self.source_hidden_blocks = ranges;
+            self.sync_dirty = true;
+        }
     }
 
     /// Synchronizes structural metadata and height estimates with `doc`.
     pub fn sync_document(&mut self, doc: &Document, viewport_width: f32, zoom: f32) {
+        let viewport_width_bits = viewport_width.to_bits();
+        let zoom_bits = zoom.to_bits();
+        if !self.sync_dirty
+            && !self.presentation_dirty
+            && self.synced_doc_generation == doc.sync_generation.value()
+            && self.synced_doc_len == doc.blocks.len()
+            && self.synced_viewport_width_bits == viewport_width_bits
+            && self.synced_zoom_bits == zoom_bits
+            && self.synced_config == doc.config
+            && self.synced_stylesheet == doc.stylesheet
+        {
+            return;
+        }
         let horizontal = resolve_horizontal_metrics(viewport_width, &doc.config, zoom);
         self.paged_sheet = horizontal.paged_sheet;
         if let Some(sheet) = horizontal.paper_sheet {
@@ -77,9 +128,10 @@ impl<B: GlyphBackend> FlowLayout<B> {
 
         let active_margins_pt = doc.config.active_margins_pt();
         let presentation_changed = std::mem::take(&mut self.presentation_dirty);
+        let zoom_changed = (zoom - self.last_zoom).abs() > 0.001;
         let geometry_changed = presentation_changed
             || (horizontal.column_width - self.last_column_width).abs() > 0.5
-            || (zoom - self.last_zoom).abs() > 0.001
+            || zoom_changed
             || doc.config.horizontal_layout != self.last_horizontal_layout
             || active_margins_pt != self.last_margins_pt;
         self.last_column_width = horizontal.column_width;
@@ -102,8 +154,9 @@ impl<B: GlyphBackend> FlowLayout<B> {
                 covered.fill(false);
             }
         }
+        self.rebuild_next_visible();
         self.cache.sync_ordered_markers(doc);
-        self.list_markers = compute_list_markers(doc);
+        self.list_markers.resize(doc.blocks.len(), None);
         self.block_ids = doc.blocks.iter().map(|b| b.id).collect();
         self.block_flags = doc
             .blocks
@@ -114,6 +167,8 @@ impl<B: GlyphBackend> FlowLayout<B> {
         for (i, id) in self.block_ids.iter().copied().enumerate() {
             self.id_to_index.insert(id, i);
         }
+        self.cache
+            .prune_for_document(&self.id_to_index, doc, zoom_changed.then_some(zoom));
         self.leaf_order.clear();
         for (order_index, leaf_block) in doc.collect_leaf_blocks().into_iter().enumerate() {
             self.leaf_order.insert(leaf_block.id, order_index);
@@ -148,6 +203,13 @@ impl<B: GlyphBackend> FlowLayout<B> {
         }
 
         self.rebuild_height_index();
+        self.sync_dirty = false;
+        self.synced_doc_generation = doc.sync_generation.value();
+        self.synced_doc_len = doc.blocks.len();
+        self.synced_viewport_width_bits = viewport_width_bits;
+        self.synced_zoom_bits = zoom_bits;
+        self.synced_config = doc.config.clone();
+        self.synced_stylesheet = doc.stylesheet.clone();
     }
 
     #[cfg(any(feature = "gpui", test))]
@@ -170,6 +232,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
                 metric.measured = false;
             }
         }
+        self.synced_doc_generation = doc.sync_generation.value();
         true
     }
 
@@ -178,10 +241,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
             return None;
         }
         let content_y = (scroll_y - self.top_padding_px).max(0.0);
-        let mut idx = self.height_index.index_at_y(content_y);
-        while idx < self.block_ids.len() && !self.is_visible(idx) {
-            idx += 1;
-        }
+        let idx = self.next_visible_from(self.height_index.index_at_y(content_y));
         if idx >= self.block_ids.len() {
             return None;
         }
@@ -223,7 +283,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
         let end_y = (scroll_y + viewport_height + overscan - self.top_padding_px).max(0.0);
 
         let start_idx = self.height_index.index_at_y(start_y);
-        let mut idx = start_idx;
+        let mut idx = self.next_visible_from(start_idx);
         let mut measured_indices = Vec::new();
         let effective_sheet = self.effective_stylesheet(&doc.stylesheet);
 
@@ -233,42 +293,36 @@ impl<B: GlyphBackend> FlowLayout<B> {
             if y_rel > end_y && !measured_indices.is_empty() {
                 break;
             }
-            if self.is_visible(idx) {
-                let block = &doc.blocks[idx];
-                let (x, max_w) = resolve_block_horizontal_span(
-                    viewport_width,
-                    &doc.config,
-                    block.width_mode,
-                    zoom,
-                );
-                let marker = self.list_markers[idx].as_deref();
-                let layout = self.cache.get_or_layout(
-                    block,
-                    marker,
-                    &effective_sheet,
-                    &doc.config,
-                    max_w,
-                    zoom,
-                    shaper,
-                );
-                let changed = !self.metrics[idx].measured
-                    || (self.metrics[idx].content_height - layout.height).abs() > 0.05;
-                if changed {
-                    self.metrics[idx] = BlockMetrics {
-                        content_height: layout.height,
-                        space_before: layout.space_before_px,
-                        space_after: layout.space_after_px,
-                        measured: true,
-                    };
-                    if self.paged_sheet.is_some() {
-                        any_changed_for_pagination = true;
-                    } else {
-                        self.update_slot_and_prev_neighbor(idx);
-                    }
+            let block = &doc.blocks[idx];
+            let (x, max_w) =
+                resolve_block_horizontal_span(viewport_width, &doc.config, block.width_mode, zoom);
+            let marker = self.list_markers[idx].as_deref();
+            let layout = self.cache.get_or_layout(
+                block,
+                marker,
+                &effective_sheet,
+                &doc.config,
+                max_w,
+                zoom,
+                shaper,
+            );
+            let changed = !self.metrics[idx].measured
+                || (self.metrics[idx].content_height - layout.height).abs() > 0.05;
+            if changed {
+                self.metrics[idx] = BlockMetrics {
+                    content_height: layout.height,
+                    space_before: layout.space_before_px,
+                    space_after: layout.space_after_px,
+                    measured: true,
+                };
+                if self.paged_sheet.is_some() {
+                    any_changed_for_pagination = true;
+                } else {
+                    self.update_slot_and_prev_neighbor(idx);
                 }
-                measured_indices.push((idx, x, layout));
             }
-            idx += 1;
+            measured_indices.push((idx, x, layout));
+            idx = self.next_visible_from(idx + 1);
         }
 
         if any_changed_for_pagination {
@@ -416,15 +470,50 @@ impl<B: GlyphBackend> FlowLayout<B> {
         hit_test_layout_recursive(&layout, local, &mut path_prefix)
     }
 
+    /// Hit-tests `canvas_point` using only already-cached block layouts (zero shaper construction).
+    pub fn hit_test_canvas_if_cached(
+        &self,
+        canvas_point: Point,
+        doc: &Document,
+        viewport_width: f32,
+        zoom: f32,
+    ) -> Option<CanvasHitResult> {
+        let idx = self.canvas_block_index(canvas_point.y, doc.blocks.len())?;
+        let block = &doc.blocks[idx];
+        let (bx, max_w) =
+            resolve_block_horizontal_span(viewport_width, &doc.config, block.width_mode, zoom);
+        let by = self.block_y(idx);
+        let layout = self
+            .cache
+            .get_cached(block.id, block.version, max_w, zoom)?;
+        let layout = self.effective_block_layout(block.id, layout);
+        let local = Point::new(canvas_point.x - bx, canvas_point.y - by);
+
+        if let Some(chrome_hit) = hit_test_block_chrome(&layout, local, block.id, true) {
+            return Some(chrome_hit);
+        }
+        if let Some(hit) = layout.hit_test_local(local) {
+            return Some(CanvasHitResult {
+                pos: DocPos::top_level(block.id, hit.offset),
+                affinity: hit.affinity,
+                hit,
+                toggled_heading: None,
+                toggled_checklist: None,
+                code_block_copy: None,
+                code_block_delete: None,
+                code_block_language: None,
+            });
+        }
+        let mut path_prefix = smallvec::SmallVec::new();
+        hit_test_layout_recursive(&layout, local, &mut path_prefix)
+    }
+
     pub(crate) fn canvas_block_index(&self, canvas_y: f32, block_count: usize) -> Option<usize> {
         if block_count == 0 {
             return None;
         }
         let content_y = (canvas_y - self.top_padding_px).max(0.0);
-        let mut index = self.height_index.index_at_y(content_y);
-        while index < block_count && !self.is_visible(index) {
-            index += 1;
-        }
+        let index = self.next_visible_from(self.height_index.index_at_y(content_y));
         if index < block_count {
             Some(index)
         } else {
@@ -499,14 +588,11 @@ impl<B: GlyphBackend> FlowLayout<B> {
             return None;
         }
         let content_y = (canvas_point.y - self.top_padding_px).max(0.0);
-        let mut cursor = self.height_index.index_at_y(content_y);
+        let mut cursor = self.next_visible_from(self.height_index.index_at_y(content_y));
         let mut checked_visible = 0usize;
         while cursor < doc.blocks.len() && checked_visible < 3 {
             let idx = cursor;
-            cursor += 1;
-            if !self.is_visible(idx) {
-                continue;
-            }
+            cursor = self.next_visible_from(idx + 1);
             checked_visible += 1;
             let Some(block) = doc.blocks.get(idx) else {
                 continue;
@@ -565,10 +651,7 @@ impl<B: GlyphBackend> FlowLayout<B> {
             return None;
         }
         let content_y = (canvas_point.y - self.top_padding_px).max(0.0);
-        let mut idx = self.height_index.index_at_y(content_y);
-        while idx < doc.blocks.len() && !self.is_visible(idx) {
-            idx += 1;
-        }
+        let idx = self.next_visible_from(self.height_index.index_at_y(content_y));
         let block = doc.blocks.get(idx)?;
         block.kind.table_block()?;
         let layout = self.cache.get_latest(block.id)?;

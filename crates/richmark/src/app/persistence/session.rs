@@ -7,7 +7,9 @@ use super::super::files::io::is_path_read_only;
 use super::super::theme_settings;
 #[cfg(target_family = "wasm")]
 use super::WebWorkspaceTab;
-use super::{AppSettings, AppState, SCHEMA_VERSION, SidebarState, save_settings, save_state};
+#[cfg(target_family = "wasm")]
+use super::save_state;
+use super::{AppSettings, AppState, SCHEMA_VERSION, SidebarState, save_settings_async};
 #[cfg(not(target_family = "wasm"))]
 use super::{
     DirectoryState, NativeRestorePlan, PersistedTab, RecoverySnapshot, SessionLock, WindowState,
@@ -467,7 +469,7 @@ impl RichmarkApp {
             launch_targets_override_session: self.launch_targets_override_session,
             presentation: self.presentation.clone(),
         };
-        save_settings(&settings);
+        save_settings_async(settings);
     }
 
     /// Schedules a debounced session state (and recovery / web workspace) write.
@@ -494,22 +496,27 @@ impl RichmarkApp {
             .detach();
     }
 
-    /// Writes session state (and native recovery snapshots or web workspace tabs) immediately.
+    /// Writes session state (and native recovery snapshots or web workspace tabs) asynchronously
+    /// on native targets so `fsync()` never stalls the UI thread.
     pub(crate) fn persist_state_now(&mut self, context: &App) {
         if !self.owns_session() {
             return;
         }
 
         #[cfg(not(target_family = "wasm"))]
-        let state = self.build_native_state_and_sync_recovery(context, !self.allow_window_close);
+        {
+            let plan = self.collect_native_state_plan(context, !self.allow_window_close);
+            super::worker::enqueue_state_plan(plan);
+        }
 
         #[cfg(target_family = "wasm")]
-        let state = self.build_web_state(context);
-
-        save_state(&state);
+        {
+            let state = self.build_web_state(context);
+            save_state(&state);
+        }
     }
 
-    /// Writes clean shutdown state and deletes all crash-recovery snapshots.
+    /// Writes clean shutdown state and deletes all crash-recovery snapshots synchronously.
     #[cfg(not(target_family = "wasm"))]
     pub(in crate::app) fn persist_clean_shutdown_state(&mut self, context: &App) {
         // Invalidate any queued debounced write so teardown cannot recreate recovery files.
@@ -517,25 +524,8 @@ impl RichmarkApp {
         if !self.owns_session() {
             return;
         }
-        let state = self.build_native_state_and_sync_recovery(context, false);
-        save_state(&state);
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    fn build_native_state_and_sync_recovery(
-        &mut self,
-        context: &App,
-        include_recovery: bool,
-    ) -> AppState {
-        let plan = self.collect_native_state_plan(context, include_recovery);
-        for snapshot in &plan.save_snapshots {
-            super::save_recovery_snapshot(snapshot);
-        }
-        for previous_id in &plan.remove_snapshot_ids {
-            super::remove_recovery_snapshot(previous_id);
-        }
-        super::prune_recovery_snapshots(&plan.active_recovery_ids);
-        plan.state
+        let plan = self.collect_native_state_plan(context, false);
+        super::worker::flush_and_write_clean_shutdown(plan);
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -561,6 +551,7 @@ impl RichmarkApp {
             };
 
             let recovery_id = if needs_recovery {
+                let had_existing_id = tab.recovery_id().is_some();
                 let id = match tab.recovery_id() {
                     Some(existing) => existing.to_owned(),
                     None => {
@@ -569,7 +560,11 @@ impl RichmarkApp {
                         generated
                     }
                 };
-                if let Some(source) = tab.source(context) {
+                let current_revision = tab.source_revision(context);
+                let revision_changed = !had_existing_id
+                    || current_revision.is_none()
+                    || tab.last_persisted_recovery_revision() != current_revision;
+                if revision_changed && let Some(source) = tab.source(context) {
                     save_snapshots.push(RecoverySnapshot {
                         version: SCHEMA_VERSION,
                         id: id.clone(),
@@ -578,6 +573,7 @@ impl RichmarkApp {
                         source: source.to_owned(),
                         is_untitled: tab.is_untitled(),
                     });
+                    tab.set_last_persisted_recovery_revision(current_revision);
                 }
                 active_recovery_ids.insert(id.clone());
                 Some(id)
@@ -586,6 +582,7 @@ impl RichmarkApp {
                     remove_snapshot_ids.push(previous_id);
                     tab.set_recovery_id(None);
                 }
+                tab.set_last_persisted_recovery_revision(None);
                 None
             };
 

@@ -13,13 +13,14 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::ContextMenuExt as _;
-use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, ClickEvent, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement as _, Styled as _, div, px,
+    KeyDownEvent, MouseButton, ParentElement as _, Styled as _, div, px, uniform_list,
 };
+use std::ops::Range;
 
 /// Renders the native Files sidebar panel with root header, directory rows, inline edit input,
 /// and right-click context menus.
@@ -65,224 +66,278 @@ pub(super) fn render_files_panel(
     let folder_name = directory.display_name().clone();
     let active_canonical_path = app.active_tab_canonical_path();
     let rows = directory.visible_rows();
+    let row_count = rows.len();
     let app_entity = context.entity().downgrade();
     let active_edit = app
         .directory_edit
         .as_ref()
         .map(|edit| (edit.kind.clone(), edit.input.clone()));
 
-    let mut items: Vec<AnyElement> = Vec::with_capacity(rows.len() + 1);
-
-    if let Some((
-        DirectoryEditKind::NewFile { parent } | DirectoryEditKind::NewFolder { parent },
-        input,
-    )) = active_edit.as_ref()
-        && *parent == root_path
-    {
-        let icon = match active_edit.as_ref().map(|(kind, _)| kind) {
-            Some(DirectoryEditKind::NewFolder { .. }) => IconName::Folder,
-            _ => IconName::File,
-        };
-        items.push(render_inline_edit_row(0, icon, input, context));
-    }
-
-    if rows.is_empty() && items.is_empty() {
-        items.push(
-            div()
-                .flex_shrink_0()
-                .px_2()
-                .py_1()
-                .text_xs()
-                .text_color(muted_foreground)
-                .child("Empty folder")
-                .into_any_element(),
-        );
-    } else {
-        for (index, row) in rows.iter().enumerate() {
-            let is_renaming = matches!(
-                active_edit.as_ref(),
-                Some((DirectoryEditKind::Rename { path, .. }, _)) if *path == row.path
-            );
-
-            if is_renaming && let Some((_, input)) = active_edit.as_ref() {
-                let icon = match row.kind {
-                    DirectoryEntryKind::Directory => IconName::Folder,
-                    DirectoryEntryKind::File => IconName::File,
-                };
-                items.push(render_inline_edit_row(row.depth, icon, input, context));
+    let inline_insert = match active_edit.as_ref() {
+        Some((
+            DirectoryEditKind::NewFile { parent } | DirectoryEditKind::NewFolder { parent },
+            input,
+        )) => {
+            let icon = match active_edit.as_ref().map(|(kind, _)| kind) {
+                Some(DirectoryEditKind::NewFolder { .. }) => IconName::Folder,
+                _ => IconName::File,
+            };
+            if *parent == root_path {
+                Some((0usize, 0usize, icon, input.clone()))
             } else {
-                let row_path = row.path.clone();
-                let is_selected = row.kind == DirectoryEntryKind::File
-                    && active_canonical_path.as_deref() == Some(row.path.as_path());
-                let indent = px(6.0 + row.depth as f32 * 14.0);
-                let text_color = if is_selected {
-                    secondary_foreground
-                } else if row.is_hidden {
-                    muted_foreground.opacity(0.7)
-                } else {
-                    foreground
-                };
-                let icon_color = if row.is_hidden {
-                    muted_foreground.opacity(0.6)
-                } else {
-                    muted_foreground
-                };
-
-                let entry_icon = match row.kind {
-                    DirectoryEntryKind::Directory => IconName::Folder,
-                    DirectoryEntryKind::File => IconName::File,
-                };
-                let chevron = match row.kind {
-                    DirectoryEntryKind::Directory => Some(if row.is_expanded {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    }),
-                    DirectoryEntryKind::File => None,
-                };
-
-                let mut item = ListItem::new(("dir-entry", index))
-                    .flex_shrink_0()
-                    .w_full()
-                    .pl(indent)
-                    .pr_2()
-                    .py_1()
-                    .rounded(radius)
-                    .selected(is_selected)
-                    .accessibility_label(row.name.clone())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .w_full()
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .w(px(12.0))
-                                    .h(px(12.0))
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when_some(chevron, |slot, chevron_icon| {
-                                        slot.child(
-                                            Icon::new(chevron_icon).xsmall().text_color(icon_color),
-                                        )
-                                    }),
-                            )
-                            .child(Icon::new(entry_icon).xsmall().text_color(icon_color))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_xs()
-                                    .text_color(text_color)
-                                    .when(is_selected, |label| {
-                                        label.font_weight(FontWeight::MEDIUM)
-                                    })
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .child(row.name.clone()),
-                            ),
-                    );
-
-                let context_path = row_path.clone();
-                let context_kind = row.kind;
-                let context_app = app_entity.clone();
-                let fallback_parent = root_path.clone();
-
-                match row.kind {
-                    DirectoryEntryKind::Directory => {
-                        item = item.on_click(context.listener(
-                            move |this, _event, _window, context| {
-                                this.dispatch_command(
-                                    AppCommand::ToggleDirectoryEntry(row_path.clone()),
-                                    context,
-                                );
-                            },
-                        ));
-                    }
-                    DirectoryEntryKind::File => {
-                        let middle_path = row_path.clone();
-                        item = item
-                            .on_click(context.listener(
-                                move |this, event: &ClickEvent, window, context| {
-                                    let preview = event.click_count() < 2;
-                                    this.dispatch_command_in_window(
-                                        AppCommand::OpenFilePath {
-                                            path: row_path.clone(),
-                                            preview,
-                                        },
-                                        window,
-                                        context,
-                                    );
-                                },
-                            ))
-                            .on_mouse_down(
-                                MouseButton::Middle,
-                                context.listener(move |this, _event, window, context| {
-                                    this.dispatch_command_in_window(
-                                        AppCommand::OpenFilePath {
-                                            path: middle_path.clone(),
-                                            preview: false,
-                                        },
-                                        window,
-                                        context,
-                                    );
-                                }),
-                            );
-                    }
-                }
-
-                let wrapped = div()
-                    .id(("dir-entry-ctx", index))
-                    .flex_shrink_0()
-                    .w_full()
-                    .child(item)
-                    .context_menu(move |menu, _window, _context| match context_kind {
-                        DirectoryEntryKind::File => {
-                            let parent = context_path
-                                .parent()
-                                .map(std::path::Path::to_path_buf)
-                                .unwrap_or_else(|| fallback_parent.clone());
-                            build_file_context_menu(
-                                menu,
-                                context_path.clone(),
-                                parent,
-                                context_app.clone(),
-                            )
-                        }
-                        DirectoryEntryKind::Directory => build_folder_context_menu(
-                            menu,
-                            context_path.clone(),
-                            context_app.clone(),
-                        ),
-                    });
-                items.push(wrapped.into_any_element());
-            }
-
-            if row.kind == DirectoryEntryKind::Directory
-                && let Some((
-                    DirectoryEditKind::NewFile { parent } | DirectoryEditKind::NewFolder { parent },
-                    input,
-                )) = active_edit.as_ref()
-                && *parent == row.path
-            {
-                let icon = match active_edit.as_ref().map(|(kind, _)| kind) {
-                    Some(DirectoryEditKind::NewFolder { .. }) => IconName::Folder,
-                    _ => IconName::File,
-                };
-                items.push(render_inline_edit_row(row.depth + 1, icon, input, context));
+                rows.iter()
+                    .enumerate()
+                    .find(|(_, row)| {
+                        row.kind == DirectoryEntryKind::Directory && row.path == *parent
+                    })
+                    .map(|(position, row)| (position + 1, row.depth + 1, icon, input.clone()))
             }
         }
-    }
+        _ => None,
+    };
 
+    let total_items = row_count + usize::from(inline_insert.is_some());
+    let scroll_handle = app.files_scroll_handle.clone();
     let header_root = root_path.clone();
     let header_app = app_entity.clone();
-    let tree_root = root_path;
-    let tree_app = app_entity;
+    let tree_root = root_path.clone();
+    let tree_app = app_entity.clone();
+
+    let list_body: AnyElement = if total_items == 0 {
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .px_1p5()
+            .pb_2()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(muted_foreground)
+                    .child("Empty folder"),
+            )
+            .into_any_element()
+    } else {
+        let list_root = root_path;
+        let list_app = app_entity;
+        let list_active_path = active_canonical_path;
+        let list_active_edit = active_edit;
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(
+                uniform_list(
+                    "directory-tree-list",
+                    total_items,
+                    context.processor(move |this, range: Range<usize>, _window, context| {
+                        let Some(directory) = this.open_directory() else {
+                            return Vec::new();
+                        };
+                        let rows = directory.visible_rows();
+                        let mut rendered = Vec::with_capacity(range.len());
+                        for item_index in range {
+                            if let Some((insert_at, depth, icon, ref input)) = inline_insert
+                                && item_index == insert_at
+                            {
+                                rendered.push(render_inline_edit_row(depth, icon, input, context));
+                                continue;
+                            }
+                            let row_index = match &inline_insert {
+                                Some((insert_at, ..)) if item_index > *insert_at => item_index - 1,
+                                _ => item_index,
+                            };
+                            let Some(row) = rows.get(row_index) else {
+                                continue;
+                            };
+
+                            let is_renaming = matches!(
+                                list_active_edit.as_ref(),
+                                Some((DirectoryEditKind::Rename { path, .. }, _))
+                                    if *path == row.path
+                            );
+                            if is_renaming && let Some((_, input)) = list_active_edit.as_ref() {
+                                let icon = match row.kind {
+                                    DirectoryEntryKind::Directory => IconName::Folder,
+                                    DirectoryEntryKind::File => IconName::File,
+                                };
+                                rendered
+                                    .push(render_inline_edit_row(row.depth, icon, input, context));
+                                continue;
+                            }
+
+                            let row_path = row.path.clone();
+                            let is_selected = row.kind == DirectoryEntryKind::File
+                                && list_active_path.as_deref() == Some(row.path.as_path());
+                            let indent = px(6.0 + row.depth as f32 * 14.0);
+                            let text_color = if is_selected {
+                                secondary_foreground
+                            } else if row.is_hidden {
+                                muted_foreground.opacity(0.7)
+                            } else {
+                                foreground
+                            };
+                            let icon_color = if row.is_hidden {
+                                muted_foreground.opacity(0.6)
+                            } else {
+                                muted_foreground
+                            };
+
+                            let entry_icon = match row.kind {
+                                DirectoryEntryKind::Directory => IconName::Folder,
+                                DirectoryEntryKind::File => IconName::File,
+                            };
+                            let chevron = match row.kind {
+                                DirectoryEntryKind::Directory => Some(if row.is_expanded {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                }),
+                                DirectoryEntryKind::File => None,
+                            };
+
+                            let mut item = ListItem::new(("dir-entry", row_index))
+                                .flex_shrink_0()
+                                .w_full()
+                                .h(px(24.0))
+                                .pl(indent)
+                                .pr_2()
+                                .rounded(radius)
+                                .selected(is_selected)
+                                .accessibility_label(row.name.clone())
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .w_full()
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .w(px(12.0))
+                                                .h(px(12.0))
+                                                .flex_shrink_0()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .when_some(chevron, |slot, chevron_icon| {
+                                                    slot.child(
+                                                        Icon::new(chevron_icon)
+                                                            .xsmall()
+                                                            .text_color(icon_color),
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            Icon::new(entry_icon).xsmall().text_color(icon_color),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_xs()
+                                                .text_color(text_color)
+                                                .when(is_selected, |label| {
+                                                    label.font_weight(FontWeight::MEDIUM)
+                                                })
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .whitespace_nowrap()
+                                                .child(row.name.clone()),
+                                        ),
+                                );
+
+                            let context_path = row_path.clone();
+                            let context_kind = row.kind;
+                            let context_app = list_app.clone();
+                            let fallback_parent = list_root.clone();
+
+                            match row.kind {
+                                DirectoryEntryKind::Directory => {
+                                    item = item.on_click(context.listener(
+                                        move |this, _event, _window, context| {
+                                            this.dispatch_command(
+                                                AppCommand::ToggleDirectoryEntry(row_path.clone()),
+                                                context,
+                                            );
+                                        },
+                                    ));
+                                }
+                                DirectoryEntryKind::File => {
+                                    let middle_path = row_path.clone();
+                                    item = item
+                                        .on_click(context.listener(
+                                            move |this, event: &ClickEvent, window, context| {
+                                                let preview = event.click_count() < 2;
+                                                this.dispatch_command_in_window(
+                                                    AppCommand::OpenFilePath {
+                                                        path: row_path.clone(),
+                                                        preview,
+                                                    },
+                                                    window,
+                                                    context,
+                                                );
+                                            },
+                                        ))
+                                        .on_mouse_down(
+                                            MouseButton::Middle,
+                                            context.listener(
+                                                move |this, _event, window, context| {
+                                                    this.dispatch_command_in_window(
+                                                        AppCommand::OpenFilePath {
+                                                            path: middle_path.clone(),
+                                                            preview: false,
+                                                        },
+                                                        window,
+                                                        context,
+                                                    );
+                                                },
+                                            ),
+                                        );
+                                }
+                            }
+
+                            let wrapped = div()
+                                .id(("dir-entry-ctx", row_index))
+                                .w_full()
+                                .pb_0p5()
+                                .child(item)
+                                .context_menu(move |menu, _window, _context| match context_kind {
+                                    DirectoryEntryKind::File => {
+                                        let parent = context_path
+                                            .parent()
+                                            .map(std::path::Path::to_path_buf)
+                                            .unwrap_or_else(|| fallback_parent.clone());
+                                        build_file_context_menu(
+                                            menu,
+                                            context_path.clone(),
+                                            parent,
+                                            context_app.clone(),
+                                        )
+                                    }
+                                    DirectoryEntryKind::Directory => build_folder_context_menu(
+                                        menu,
+                                        context_path.clone(),
+                                        context_app.clone(),
+                                    ),
+                                });
+                            rendered.push(wrapped.into_any_element());
+                        }
+                        rendered
+                    }),
+                )
+                .track_scroll(&scroll_handle)
+                .size_full()
+                .px_1p5()
+                .pb_2(),
+            )
+            .child(Scrollbar::vertical(&scroll_handle).viewport_from_layout())
+            .into_any_element()
+    };
 
     div()
         .flex_1()
@@ -351,20 +406,7 @@ pub(super) fn render_files_panel(
                 .w_full()
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .px_1p5()
-                        .pb_2()
-                        .overflow_y_scrollbar()
-                        .id("directory-tree-list")
-                        .children(items),
-                )
+                .child(list_body)
                 .context_menu(move |menu, _window, _context| {
                     build_root_context_menu(menu, tree_root.clone(), tree_app.clone())
                 }),
@@ -385,9 +427,10 @@ fn render_inline_edit_row(
         .id("dir-inline-edit-row")
         .flex_shrink_0()
         .w_full()
+        .h(px(26.0))
         .pl(indent)
         .pr_2()
-        .py_0p5()
+        .pb_0p5()
         .flex()
         .items_center()
         .gap_1()

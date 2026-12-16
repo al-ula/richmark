@@ -1,4 +1,8 @@
 use super::*;
+use crate::model::lru::LruCache;
+
+const MIN_LAST_VALID_BLOCK_ENTRIES: usize = 64;
+const MIN_LAST_VALID_INLINE_ENTRIES: usize = 128;
 
 impl InputRule for EquationInputRule {
     fn feature(&self) -> InputRuleFeature {
@@ -238,16 +242,6 @@ pub(super) enum CompiledEquation {
     Error(EquationRenderError),
 }
 
-struct CompileCacheEntry {
-    last_used: u64,
-    equation: CompiledEquation,
-}
-
-struct RasterCacheEntry {
-    last_used: u64,
-    image: Arc<RenderImage>,
-}
-
 #[derive(Clone)]
 pub(super) struct LastValidEquation {
     pub(super) image: Arc<RenderImage>,
@@ -284,13 +278,12 @@ pub(super) struct EquationRuntimeState {
     pub(super) svg_renderer: SvgRenderer,
     pub(super) config: EquationConfig,
     pub(super) parent_view: WeakEntity<RichDocumentView>,
-    pub(super) clock: u64,
-    pub(super) metrics_cache: HashMap<MetricsKey, (f32, f32, f32)>,
-    compile_cache: HashMap<CompileKey, CompileCacheEntry>,
-    raster_cache: HashMap<RasterKey, RasterCacheEntry>,
+    pub(super) metrics_cache: LruCache<MetricsKey, (f32, f32, f32)>,
+    compile_cache: LruCache<CompileKey, CompiledEquation>,
+    raster_cache: LruCache<RasterKey, Arc<RenderImage>>,
     pub(super) in_flight: HashMap<InFlightTarget, (RasterKey, Task<()>)>,
-    pub(super) last_valid_block: HashMap<BlockId, LastValidEquation>,
-    pub(super) last_valid_inline: HashMap<(BlockId, InlineObjectId), LastValidEquation>,
+    pub(super) last_valid_block: LruCache<BlockId, LastValidEquation>,
+    pub(super) last_valid_inline: LruCache<(BlockId, InlineObjectId), LastValidEquation>,
     pub(super) block_modes: HashMap<BlockId, EquationViewMode>,
     pub(super) block_options_hash: HashMap<BlockId, u64>,
     pub(super) inline_last_error: HashMap<(BlockId, InlineObjectId), String>,
@@ -309,18 +302,23 @@ impl EquationRuntimeState {
         config: EquationConfig,
         parent_view: WeakEntity<RichDocumentView>,
     ) -> Self {
+        let cache_capacity = config.cache_capacity.max(1);
+        let metrics_capacity = cache_capacity.saturating_mul(4).max(64);
+        let last_valid_block_capacity = cache_capacity.max(MIN_LAST_VALID_BLOCK_ENTRIES);
+        let last_valid_inline_capacity = cache_capacity
+            .saturating_mul(2)
+            .max(MIN_LAST_VALID_INLINE_ENTRIES);
         Self {
             backend,
             svg_renderer,
             config,
             parent_view,
-            clock: 1,
-            metrics_cache: HashMap::new(),
-            compile_cache: HashMap::new(),
-            raster_cache: HashMap::new(),
+            metrics_cache: LruCache::new(metrics_capacity),
+            compile_cache: LruCache::new(cache_capacity),
+            raster_cache: LruCache::new(cache_capacity),
             in_flight: HashMap::new(),
-            last_valid_block: HashMap::new(),
-            last_valid_inline: HashMap::new(),
+            last_valid_block: LruCache::new(last_valid_block_capacity),
+            last_valid_inline: LruCache::new(last_valid_inline_capacity),
             block_modes: HashMap::new(),
             block_options_hash: HashMap::new(),
             inline_last_error: HashMap::new(),
@@ -331,11 +329,6 @@ impl EquationRuntimeState {
             copied_block: None,
             copy_reset_task: None,
         }
-    }
-
-    pub(super) fn next_tick(&mut self) -> u64 {
-        self.clock = self.clock.saturating_add(1);
-        self.clock
     }
 
     pub(super) fn view_mode(&self, block_id: BlockId) -> EquationViewMode {
@@ -355,33 +348,19 @@ impl EquationRuntimeState {
     }
 
     pub(super) fn lookup_compiled(&mut self, key: CompileKey) -> Option<&CompiledEquation> {
-        let tick = self.next_tick();
-        let entry = self.compile_cache.get_mut(&key)?;
-        entry.last_used = tick;
-        Some(&entry.equation)
+        self.compile_cache.get(&key)
     }
 
     pub(super) fn peek_compiled(&self, key: CompileKey) -> Option<&CompiledEquation> {
-        self.compile_cache.get(&key).map(|entry| &entry.equation)
+        self.compile_cache.peek(&key)
     }
 
     pub(super) fn insert_compiled(&mut self, key: CompileKey, equation: CompiledEquation) {
-        let tick = self.next_tick();
-        self.compile_cache.insert(
-            key,
-            CompileCacheEntry {
-                last_used: tick,
-                equation,
-            },
-        );
-        self.evict_compile_lru();
+        self.compile_cache.insert(key, equation);
     }
 
     pub(super) fn lookup_raster(&mut self, key: RasterKey) -> Option<Arc<RenderImage>> {
-        let tick = self.next_tick();
-        let entry = self.raster_cache.get_mut(&key)?;
-        entry.last_used = tick;
-        Some(Arc::clone(&entry.image))
+        self.raster_cache.get(&key).map(Arc::clone)
     }
 
     pub(super) fn stale_raster_for(
@@ -391,58 +370,16 @@ impl EquationRuntimeState {
     ) -> Option<Arc<RenderImage>> {
         self.raster_cache
             .iter()
-            .filter(|(key, _)| key.source_hash == source_hash && key.options_hash == options_hash)
-            .max_by_key(|(_, entry)| entry.last_used)
-            .map(|(_, entry)| Arc::clone(&entry.image))
+            .find(|(key, _)| key.source_hash == source_hash && key.options_hash == options_hash)
+            .map(|(_, image)| Arc::clone(image))
     }
 
     pub(super) fn insert_raster(&mut self, key: RasterKey, image: Arc<RenderImage>) {
-        let tick = self.next_tick();
-        self.raster_cache.insert(
-            key,
-            RasterCacheEntry {
-                last_used: tick,
-                image,
-            },
-        );
-        self.evict_raster_lru();
+        self.raster_cache.insert(key, image);
     }
 
     pub(super) fn insert_metrics(&mut self, key: MetricsKey, metrics: (f32, f32, f32)) {
-        if self.metrics_cache.len() >= self.config.cache_capacity * 4 {
-            self.metrics_cache.clear();
-        }
         self.metrics_cache.insert(key, metrics);
-    }
-
-    pub(super) fn evict_compile_lru(&mut self) {
-        while self.compile_cache.len() > self.config.cache_capacity {
-            let oldest = self
-                .compile_cache
-                .iter()
-                .min_by_key(|(_, entry)| entry.last_used)
-                .map(|(key, _)| *key);
-            if let Some(key) = oldest {
-                self.compile_cache.remove(&key);
-            } else {
-                break;
-            }
-        }
-    }
-
-    pub(super) fn evict_raster_lru(&mut self) {
-        while self.raster_cache.len() > self.config.cache_capacity {
-            let oldest = self
-                .raster_cache
-                .iter()
-                .min_by_key(|(_, entry)| entry.last_used)
-                .map(|(key, _)| *key);
-            if let Some(key) = oldest {
-                self.raster_cache.remove(&key);
-            } else {
-                break;
-            }
-        }
     }
 
     pub(super) fn block_font_size_pt(&self, data: &EquationBlockData) -> f32 {

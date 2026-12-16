@@ -379,6 +379,6 @@ pub use document_tree::{BlockNode, Document};
 
 mod tree_lookup;
 use tree_lookup::{
-    build_path_in_slice, collect_leaves_in_slice, find_in_slice, find_in_slice_mut,
-    locate_in_slice, max_block_id_in_node, max_list_id_in_slice,
+    BlockIndex, BlockIndexCache, build_path_in_slice, collect_leaves_in_slice, find_in_slice,
+    find_in_slice_mut, locate_in_slice, max_block_id_in_node, max_list_id_in_slice,
 };

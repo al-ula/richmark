@@ -573,10 +573,11 @@ impl TextShaper for GpuiShaper<'_, '_> {
 }
 
 fn color_for_byte(ranges: &[(std::ops::Range<usize>, RgbaColor)], byte_offset: usize) -> RgbaColor {
-    for (range, color) in ranges {
-        if range.contains(&byte_offset) {
-            return *color;
-        }
+    let idx = ranges.partition_point(|(range, _)| range.end <= byte_offset);
+    if let Some((range, color)) = ranges.get(idx)
+        && range.contains(&byte_offset)
+    {
+        return *color;
     }
     ranges
         .last()

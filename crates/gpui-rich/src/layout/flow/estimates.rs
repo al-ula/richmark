@@ -21,17 +21,25 @@ impl<B: GlyphBackend> FlowLayout<B> {
             return false;
         }
         self.image_dimensions.insert(asset_id, size);
+        self.sync_dirty = true;
         true
     }
 
     /// Removes any cached intrinsic dimensions for `asset_id`.
     pub fn remove_image_dimensions(&mut self, asset_id: &ImageAssetId) -> bool {
-        self.image_dimensions.remove(asset_id).is_some()
+        let removed = self.image_dimensions.remove(asset_id).is_some();
+        if removed {
+            self.sync_dirty = true;
+        }
+        removed
     }
 
     /// Clears all precomputed image dimensions.
     pub fn clear_image_dimensions(&mut self) {
-        self.image_dimensions.clear();
+        if !self.image_dimensions.is_empty() {
+            self.image_dimensions.clear();
+            self.sync_dirty = true;
+        }
     }
 
     /// Configures an optional off-screen height estimator for custom leaf blocks.
@@ -44,9 +52,13 @@ impl<B: GlyphBackend> FlowLayout<B> {
     /// measured layout height rather than an off-screen estimate.
     pub fn is_block_measured(&self, doc: &Document, block_id: BlockId) -> bool {
         let top_index = self.id_to_index.get(&block_id).copied().or_else(|| {
-            doc.blocks
-                .iter()
-                .position(|top_block| block_contains_id(top_block, block_id))
+            doc.path_for_block(block_id)
+                .and_then(|path| {
+                    path.first().map(|segment| match *segment {
+                        PathSegment::Block(id) | PathSegment::TableCell { table_id: id, .. } => id,
+                    })
+                })
+                .and_then(|top_id| self.id_to_index.get(&top_id).copied())
         });
         top_index
             .and_then(|index| self.metrics.get(index))

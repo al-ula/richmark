@@ -12,6 +12,23 @@ impl Document {
         let mut inverse_steps = Vec::with_capacity(tx.steps.len());
 
         let has_bookmarks = self.anchors.bookmarks().next().is_some();
+        let needs_anchor_snapshot = tx.steps.iter().any(|step| match step {
+            Step::SetAnchors { .. } => true,
+            Step::InsertText { block_id, .. }
+            | Step::DeleteRange { block_id, .. }
+            | Step::InsertContent { block_id, .. }
+            | Step::RestoreInlineContent { block_id, .. } => {
+                has_bookmarks
+                    && self
+                        .anchors
+                        .bookmarks()
+                        .any(|bookmark| bookmark.position.block_id == *block_id)
+            }
+            Step::RemoveBlock { .. } | Step::RemoveBlockIn { .. } | Step::SetBlockKind { .. } => {
+                has_bookmarks
+            }
+            _ => false,
+        });
         let original_block_order = (has_bookmarks
             && tx.steps.iter().any(|step| {
                 matches!(
@@ -27,12 +44,7 @@ impl Document {
                 .map(|block| block.id)
                 .collect::<Vec<_>>()
         });
-        let anchors_before = (has_bookmarks
-            || tx
-                .steps
-                .iter()
-                .any(|step| matches!(step, Step::SetAnchors { .. })))
-        .then(|| self.anchors.clone());
+        let anchors_before = needs_anchor_snapshot.then(|| self.anchors.clone());
 
         for step in tx.steps {
             let restore_inline_identity = matches!(&step, Step::RestoreInlineContent { .. });
@@ -198,6 +210,7 @@ impl Document {
                         old
                     });
                     if let Some(old_kind) = old_kind {
+                        self.invalidate_block_index();
                         change_set.mark_dirty(block_id);
                         change_set.structure_changed = true;
                         self.bump_ancestors_of_block(block_id, &mut change_set);
@@ -243,7 +256,17 @@ impl Document {
                     let clamped = index.min(end);
                     let id = block.id;
                     self.advance_next_block_id_for_node(&block);
+                    let appended_at_end = clamped == self.blocks.len();
                     self.blocks.insert(clamped, block);
+                    if appended_at_end {
+                        let new_len = self.blocks.len();
+                        if let Some(inserted) = self.blocks.get(clamped) {
+                            self.block_index
+                                .insert_root_subtree(inserted, clamped, new_len);
+                        }
+                    } else {
+                        self.invalidate_block_index();
+                    }
                     change_set.mark_dirty(id);
                     change_set.structure_changed = true;
                     inverse_steps.push(Step::RemoveBlock { index: clamped });
@@ -251,6 +274,7 @@ impl Document {
                 Step::RemoveBlock { index } => {
                     if index < self.blocks.len() {
                         let removed = self.blocks.remove(index);
+                        self.invalidate_block_index();
                         change_set.mark_dirty(removed.id);
                         change_set.structure_changed = true;
                         inverse_steps.push(Step::InsertBlock {
@@ -503,6 +527,9 @@ impl Document {
             && anchors != self.anchors
         {
             inverse_steps.push(Step::SetAnchors { anchors });
+        }
+        if !change_set.dirty_blocks.is_empty() || change_set.structure_changed {
+            self.bump_sync_generation();
         }
         AppliedTransaction {
             change_set,

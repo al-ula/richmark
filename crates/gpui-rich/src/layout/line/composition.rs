@@ -41,16 +41,14 @@ pub(crate) fn layout_paragraph_for_block<S: TextShaper>(
     let first_line_indent = pt_to_px(block_style.first_line_indent_pt, zoom);
     let default_tab_px = pt_to_px(config.default_tab_interval_pt, zoom).max(8.0);
 
-    // Measure default metrics for empty lines.
-    let default_probe = shaper.shape_segment(
-        " ",
-        base_font_px,
-        &[ShaperRunSpec::from_resolved(1, &base_text)],
-    );
-    let default_ascent = default_probe.ascent.max(base_font_px * 0.75);
-    let default_descent = default_probe.descent.max(base_font_px * 0.25);
-
     if content.is_empty() {
+        let default_probe = shaper.shape_segment(
+            " ",
+            base_font_px,
+            &[ShaperRunSpec::from_resolved(1, &base_text)],
+        );
+        let default_ascent = default_probe.ascent.max(base_font_px * 0.75);
+        let default_descent = default_probe.descent.max(base_font_px * 0.25);
         let natural = default_ascent + default_descent;
         let lh = resolve_line_height(line_height_spec, natural, natural, zoom);
         let half_leading = ((lh - natural) * 0.5).max(0.0);
@@ -88,6 +86,35 @@ pub(crate) fn layout_paragraph_for_block<S: TextShaper>(
         zoom,
         shaper,
     );
+
+    // Reuse base-sized shaped text metrics when present; only shape a `" "` probe as a fallback.
+    let (default_ascent, default_descent) = items
+        .iter()
+        .find_map(|item| match item {
+            ShapedItem::Text {
+                font_size_px,
+                baseline_shift_px,
+                segment,
+                ..
+            } if (*font_size_px - base_font_px).abs() < 0.01 && baseline_shift_px.abs() < 0.01 => {
+                Some((
+                    segment.ascent.max(base_font_px * 0.75),
+                    segment.descent.max(base_font_px * 0.25),
+                ))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| {
+            let probe = shaper.shape_segment(
+                " ",
+                base_font_px,
+                &[ShaperRunSpec::from_resolved(1, &base_text)],
+            );
+            (
+                probe.ascent.max(base_font_px * 0.75),
+                probe.descent.max(base_font_px * 0.25),
+            )
+        });
     // 2. Collect UAX #14 break points plus forced breaks around tabs, hard breaks, and U+FFFC.
     let mut break_points: Vec<usize> = linebreaks(&content.text)
         .map(|(offset, _)| offset)
@@ -169,17 +196,8 @@ pub(crate) fn layout_paragraph_for_block<S: TextShaper>(
             continue;
         }
 
-        let chunk_frags = slice_items_range(&items, chunk_start..chunk_end);
-        let chunk_total_w: f32 = chunk_frags.iter().map(|f| f.width()).sum();
         let trimmed_end = chunk_start + slice_text.trim_end_matches(' ').len();
-        let chunk_visible_w = if trimmed_end == chunk_end {
-            chunk_total_w
-        } else {
-            slice_items_range(&items, chunk_start..trimmed_end)
-                .iter()
-                .map(|f| f.width())
-                .sum()
-        };
+        let chunk_visible_w = measure_items_range_width(&items, chunk_start..trimmed_end);
 
         let avail = line_available_width(line_index);
         if !cur_frags.is_empty() && cur_x + chunk_visible_w > avail + 0.01 {
@@ -195,22 +213,40 @@ pub(crate) fn layout_paragraph_for_block<S: TextShaper>(
 
         let avail_now = line_available_width(line_index);
         if cur_frags.is_empty() && chunk_visible_w > avail_now + 0.01 {
-            // Emergency grapheme-cluster break for unbreakable oversized tokens (e.g., long URLs).
-            let mut g_start = chunk_start;
-            let graphemes: Vec<(usize, &str)> = content.text[chunk_start..chunk_end]
+            // Emergency grapheme-cluster break via binary search over cumulative measured width.
+            let graphemes: Vec<(usize, usize)> = content.text[chunk_start..chunk_end]
                 .grapheme_indices(true)
+                .map(|(rel, cluster)| (chunk_start + rel, chunk_start + rel + cluster.len()))
                 .collect();
-            let mut idx = 0usize;
-            while idx < graphemes.len() {
-                let g_rel = graphemes[idx].0;
-                let g_len = graphemes[idx].1.len();
-                let g_end = chunk_start + g_rel + g_len;
-                let cand = slice_items_range(&items, g_start..g_end);
-                let cand_w: f32 = cand.iter().map(|f| f.width()).sum();
-                if cand_w > avail_now + 0.01 && g_end > g_start + g_len {
-                    let prev_end = chunk_start + g_rel;
-                    let frags = slice_items_range(&items, g_start..prev_end);
-                    append_positioned_fragments(&mut cur_frags, &mut cur_x, frags);
+            let mut g_idx = 0usize;
+            while g_idx < graphemes.len() {
+                let g_start = graphemes[g_idx].0;
+                let line_avail = line_available_width(line_index);
+                if measure_items_range_width(&items, g_start..chunk_end) <= line_avail + 0.01 {
+                    let tail = slice_items_range(&items, g_start..chunk_end);
+                    append_positioned_fragments(&mut cur_frags, &mut cur_x, tail);
+                    break;
+                }
+                let mut low = g_idx + 1;
+                let mut high = graphemes.len();
+                while low < high {
+                    let mid = low + (high - low) / 2;
+                    let cand_end = graphemes[mid].0;
+                    if measure_items_range_width(&items, g_start..cand_end) <= line_avail + 0.01 {
+                        low = mid + 1;
+                    } else {
+                        high = mid;
+                    }
+                }
+                let break_idx = (low - 1).max(g_idx + 1).min(graphemes.len());
+                let prev_end = if break_idx < graphemes.len() {
+                    graphemes[break_idx].0
+                } else {
+                    chunk_end
+                };
+                let frags = slice_items_range(&items, g_start..prev_end);
+                append_positioned_fragments(&mut cur_frags, &mut cur_x, frags);
+                if prev_end < chunk_end {
                     raw_lines.push((
                         cur_line_start..prev_end,
                         true,
@@ -219,16 +255,11 @@ pub(crate) fn layout_paragraph_for_block<S: TextShaper>(
                     line_index += 1;
                     cur_x = 0.0;
                     cur_line_start = prev_end;
-                    g_start = prev_end;
-                    continue;
                 }
-                idx += 1;
-            }
-            if g_start < chunk_end {
-                let tail = slice_items_range(&items, g_start..chunk_end);
-                append_positioned_fragments(&mut cur_frags, &mut cur_x, tail);
+                g_idx = break_idx;
             }
         } else {
+            let chunk_frags = slice_items_range(&items, chunk_start..chunk_end);
             append_positioned_fragments(&mut cur_frags, &mut cur_x, chunk_frags);
         }
 

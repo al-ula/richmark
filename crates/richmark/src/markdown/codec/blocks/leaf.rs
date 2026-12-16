@@ -356,7 +356,7 @@ pub(super) fn project_source_list_item(
 }
 
 /// Projects an ATX heading (`#`..`######`) as a native `BlockKind::Heading` in live source mode.
-pub(super) fn project_source_atx_heading(
+pub(in crate::markdown::codec) fn project_source_atx_heading(
     source: &SourceBuffer,
     line: usize,
     text: &str,

@@ -209,12 +209,27 @@ fn metric_compatible_substitutes(lower_name: &str) -> Option<&'static [&'static 
 /// font family with metric-compatible cross-OS substitution and bold/italic preservation.
 pub fn resolve_font_family(requested: &str, window: &Window) -> SharedString {
     let trimmed = requested.trim();
+    thread_local! {
+        static LOCAL_FONT_CACHE: std::cell::RefCell<HashMap<String, SharedString>> =
+            std::cell::RefCell::new(HashMap::new());
+    }
+    if let Some(cached) = LOCAL_FONT_CACHE.with(|cache| cache.borrow().get(trimmed).cloned()) {
+        return cached;
+    }
+
     let cache_key = trimmed.to_ascii_lowercase();
 
     if let Ok(guard) = font_cache().read()
         && let Some(cached) = guard.get(&cache_key)
     {
-        return cached.clone();
+        let resolved = cached.clone();
+        LOCAL_FONT_CACHE.with(|cache| {
+            let mut map = cache.borrow_mut();
+            if map.len() < 128 {
+                map.insert(trimmed.to_owned(), resolved.clone());
+            }
+        });
+        return resolved;
     }
 
     let installed = window.text_system().all_font_names();

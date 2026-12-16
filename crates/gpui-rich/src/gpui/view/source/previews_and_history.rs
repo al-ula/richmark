@@ -60,8 +60,10 @@ impl RichDocumentView {
                 })
                 .collect();
             self.document.blocks.splice(reuse_end..old_end, added);
-        } else {
+            self.document.invalidate_block_index();
+        } else if old_end > reuse_end {
             self.document.blocks.drain(reuse_end..old_end);
+            self.document.invalidate_block_index();
         }
         let mut entries = source.presentation.iter().peekable();
         let mut inline_styles = source.inline_styles.iter().peekable();
@@ -225,6 +227,14 @@ impl RichDocumentView {
     }
 
     pub(super) fn refresh_source_previews(&mut self) {
+        self.refresh_source_previews_inner(true, None);
+    }
+
+    fn refresh_source_previews_inner(
+        &mut self,
+        allow_resync: bool,
+        preserved: Option<&std::collections::HashMap<BlockId, (u64, BlockKind, BlockStyle)>>,
+    ) {
         let Some(source) = &mut self.source else {
             return;
         };
@@ -267,6 +277,7 @@ impl RichDocumentView {
             hidden.extend(source.active_protected_hidden_lines.iter().cloned());
             hidden
         };
+        let mut invalidated_any = false;
         for preview in &mut source.previews {
             let project = !source.reveal_all
                 && match preview.interaction {
@@ -280,8 +291,24 @@ impl RichDocumentView {
                 };
             let block = &mut self.document.blocks[preview.lines.start];
             if project != preview.projected {
-                swap_preview(block, preview);
-                self.flow.cache.invalidate_block(block.id);
+                let matches_preserved = project
+                    && preserved.and_then(|map| map.get(&block.id)).is_some_and(
+                        |(old_version, old_kind, old_style)| {
+                            if &preview.block.kind == old_kind && &preview.block.style == old_style
+                            {
+                                swap_preview(block, preview);
+                                block.version = *old_version;
+                                true
+                            } else {
+                                false
+                            }
+                        },
+                    );
+                if !matches_preserved {
+                    swap_preview(block, preview);
+                    self.flow.cache.invalidate_block(block.id);
+                    invalidated_any = true;
+                }
                 if !project && matches!(preview.mapping, SourceBlockMapping::Text(_)) {
                     let index = preview.lines.start;
                     let ranges = if source.reveal_all || source.revealed_by_focus == Some(block.id)
@@ -304,9 +331,12 @@ impl RichDocumentView {
                 covered.push(preview.lines.start + 1..preview.lines.end);
             }
         }
+        if invalidated_any {
+            self.document.invalidate_block_index();
+        }
         self.flow.set_source_hidden_blocks(covered);
         self.sync_preview_hidden_ranges();
-        if changed {
+        if allow_resync && changed {
             let scroll = self.flow.capture_anchor(self.scroll_y);
             self.resync_layout_with_anchor(scroll);
         }
@@ -371,12 +401,33 @@ impl RichDocumentView {
     ) {
         let scroll = self.flow.capture_anchor(self.scroll_y);
         self.ime_preedit = None;
-        self.discard_source_previews();
+        let previous_block_count = self.document.blocks.len();
+        let revealed_all = self.source.as_ref().is_some_and(|source| source.reveal_all);
+
+        let mut preserved_previews = std::collections::HashMap::new();
+        if !revealed_all && let Some(source) = &self.source {
+            for preview in &source.previews {
+                if preview.projected
+                    && let Some(block) = self.document.blocks.get(preview.lines.start)
+                {
+                    preserved_previews.insert(
+                        block.id,
+                        (block.version, block.kind.clone(), block.style.clone()),
+                    );
+                }
+            }
+        }
+
+        if !revealed_all {
+            self.discard_source_previews();
+        }
         if let Some(source) = &mut self.source {
             source.project(Some(&change), &mut self.document);
         }
         let changes = self.sync_source_lines();
-        self.refresh_source_previews();
+        if !revealed_all {
+            self.refresh_source_previews_inner(false, Some(&preserved_previews));
+        }
         let selection = selection.and_then(|selection| {
             Some(DocumentSelection::Text {
                 anchor: self.source_doc_pos(selection.anchor)?,
@@ -387,8 +438,21 @@ impl RichDocumentView {
             })
         });
         self.update_selection(selection, cx);
-        self.refresh_source_reveal();
-        self.resync_layout_with_anchor(scroll);
+        if !revealed_all {
+            self.refresh_source_reveal();
+        }
+        let fast_synced = revealed_all
+            && self.document.blocks.len() == previous_block_count
+            && !changes.dirty_blocks.is_empty()
+            && self.flow.mark_text_edits(
+                &self.document,
+                self.last_viewport_bounds.size.width.into(),
+                self.zoom,
+                &changes.dirty_blocks,
+            );
+        if !fast_synced {
+            self.resync_layout_with_anchor(scroll);
+        }
         self.pending_reveal = self.active_text_selection().map(|(_, focus, _)| focus);
         self.notify_transaction_applied(changes, cx);
         self.reset_caret_blink(cx);

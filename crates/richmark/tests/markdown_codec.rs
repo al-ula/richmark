@@ -580,3 +580,84 @@ fn wikilink_codec_source_projection_and_edit_roundtrip() {
     );
     assert!(plain_inline.text.contains("[[plain]]"));
 }
+
+#[test]
+fn incremental_projection_matches_full_projection_across_edits() {
+    use gpui_rich::model::source::{SourceBuffer, SourceEdit, SourcePresentation};
+    let initial = "# Overview\n\nFirst paragraph with **bold** text\nand a continuation line.\n\nSecond paragraph with [a link][ref].\n\n[ref]: https://example.com\n";
+    let mut source = SourceBuffer::new(initial.to_owned());
+    let mut incremental = MarkdownSourcePresentation::default().with_paragraph_mode(true);
+    let _ = incremental.project_rich(&source, None);
+
+    let edits = [
+        // Single-character insertion inside heading.
+        ("Overview", "Overview!"),
+        // Single-character edit inside first paragraph (continuation block).
+        ("continuation", "continuation-line"),
+        // Edit inside second paragraph referencing link definition.
+        ("Second paragraph", "Updated paragraph"),
+    ];
+
+    for (needle, replacement) in edits {
+        let start = source.text().find(needle).expect("needle present");
+        let end = start + needle.len();
+        let rev = source.revision();
+        source
+            .apply(
+                rev,
+                vec![SourceEdit {
+                    range: start..end,
+                    text: replacement.to_owned(),
+                }],
+            )
+            .expect("apply source edit");
+
+        let inc_projection = incremental.project_rich(&source, None);
+        let mut fresh = MarkdownSourcePresentation::default().with_paragraph_mode(true);
+        let full_projection = fresh.project_rich(&source, None);
+
+        assert_eq!(inc_projection.lines, full_projection.lines);
+        assert_eq!(inc_projection.inline_styles, full_projection.inline_styles);
+        assert_eq!(inc_projection.blocks.len(), full_projection.blocks.len());
+        for (inc_block, full_block) in inc_projection
+            .blocks
+            .iter()
+            .zip(full_projection.blocks.iter())
+        {
+            assert_eq!(inc_block.lines, full_block.lines);
+            assert_eq!(inc_block.mapping, full_block.mapping);
+            assert_eq!(inc_block.block.kind(), full_block.block.kind());
+            assert_eq!(inc_block.block.style(), full_block.block.style());
+        }
+    }
+}
+
+#[test]
+fn pathological_unmatched_delimiters_stay_linear() {
+    use gpui_rich::model::source::{SourceBuffer, SourcePresentation};
+    let cases = [
+        "*a ".repeat(1_000),
+        "` ".repeat(1_000),
+        "a_".repeat(2_000),
+        "$x ".repeat(1_000),
+        "[unclosed ".repeat(1_000),
+        "<unclosed ".repeat(1_000),
+    ];
+
+    let start = std::time::Instant::now();
+    for markdown in cases {
+        let encoded = EncodedDocument::<MarkdownFormat>::from_raw(markdown.clone());
+        let decoded = MarkdownCodec.decode(&encoded).expect("decode pathological");
+        assert!(!decoded.blocks().is_empty());
+
+        let mut presentation = MarkdownSourcePresentation::default().with_paragraph_mode(true);
+        let source = SourceBuffer::new(markdown);
+        let projected = presentation.project_rich(&source, None);
+        assert!(projected.blocks.is_empty());
+    }
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "pathological inline parsing regressed into super-linear time: {:?}",
+        start.elapsed()
+    );
+}

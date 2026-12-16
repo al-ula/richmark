@@ -103,8 +103,10 @@ impl CompletionProvider for EmojiColonCompletionProvider {
         _view: WeakEntity<RichDocumentView>,
         _cx: &mut App,
     ) -> CompletionQueryResult {
+        const MAX_SUGGESTIONS: usize = 24;
         let runtime = self.state.borrow();
-        let mut items = Vec::new();
+        // Score and select top-24 indices before constructing CompletionItem strings/vectors.
+        let mut scored: Vec<(i32, usize, Vec<usize>)> = Vec::new();
         for (index, entry) in runtime.catalog.iter().enumerate() {
             let recent_boost = runtime.recent_boost(entry.shortcode.as_ref());
             if let Some((mut score, match_indices)) =
@@ -113,34 +115,41 @@ impl CompletionProvider for EmojiColonCompletionProvider {
                 if context.query.is_empty() {
                     score += (runtime.catalog.len().saturating_sub(index)) as i32;
                 }
-                let label = format!(":{}:", entry.shortcode);
-                items.push(
-                    CompletionItem::new(
-                        entry.shortcode.clone(),
-                        label,
-                        CompletionAccept::replace_text(entry.glyph.to_string()),
-                    )
-                    .with_icon(entry.glyph.clone())
-                    .with_keywords(
-                        entry
-                            .aliases
-                            .iter()
-                            .map(|alias| alias.to_string())
-                            .chain(std::iter::once(entry.name.to_string())),
-                    )
-                    .with_subtitle(entry.name.to_string())
-                    .with_badge(entry.category.label())
-                    .with_match(score, match_indices),
-                );
+                scored.push((score, index, match_indices));
             }
         }
-        items.sort_by(|left, right| {
-            right
-                .score
-                .cmp(&left.score)
-                .then_with(|| left.label.cmp(&right.label))
+        scored.sort_by(|left, right| {
+            right.0.cmp(&left.0).then_with(|| {
+                runtime.catalog[left.1]
+                    .shortcode
+                    .cmp(&runtime.catalog[right.1].shortcode)
+            })
         });
-        items.truncate(24);
+        scored.truncate(MAX_SUGGESTIONS);
+
+        let items = scored
+            .into_iter()
+            .map(|(score, index, match_indices)| {
+                let entry = &runtime.catalog[index];
+                let label = format!(":{}:", entry.shortcode);
+                CompletionItem::new(
+                    entry.shortcode.clone(),
+                    label,
+                    CompletionAccept::replace_text(entry.glyph.to_string()),
+                )
+                .with_icon(entry.glyph.clone())
+                .with_keywords(
+                    entry
+                        .aliases
+                        .iter()
+                        .map(|alias| alias.to_string())
+                        .chain(std::iter::once(entry.name.to_string())),
+                )
+                .with_subtitle(entry.name.to_string())
+                .with_badge(entry.category.label())
+                .with_match(score, match_indices)
+            })
+            .collect();
         CompletionQueryResult::Ready(items)
     }
 

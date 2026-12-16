@@ -272,131 +272,73 @@ impl BookIndex {
         candidate: &str,
         case_insensitive: bool,
     ) -> Option<&BookNoteEntry> {
-        let eq = |left: &str, right: &str| -> bool {
-            if case_insensitive {
-                left.eq_ignore_ascii_case(right)
-            } else {
-                left == right
-            }
+        let (rel_map, target_map, key_owned);
+        let key: &str = if case_insensitive {
+            rel_map = &self.lookup.by_relative_path_lower;
+            target_map = &self.lookup.by_canonical_target_lower;
+            key_owned = candidate.to_ascii_lowercase();
+            &key_owned
+        } else {
+            rel_map = &self.lookup.by_relative_path;
+            target_map = &self.lookup.by_canonical_target;
+            candidate
         };
 
         // 1. Exact relative path match.
-        if let Some(note) = self
-            .notes
-            .iter()
-            .find(|note| eq(&note.relative_path, candidate))
-        {
-            return Some(note);
+        if let Some(&idx) = rel_map.get(key) {
+            return self.notes.get(idx);
         }
 
         // 2. Prefer `.md`, then any other Markdown extension.
-        let md_candidate = format!("{candidate}.md");
-        if let Some(note) = self
-            .notes
-            .iter()
-            .find(|note| eq(&note.relative_path, &md_candidate))
-        {
-            return Some(note);
+        let md_candidate = format!("{key}.md");
+        if let Some(&idx) = rel_map.get(&md_candidate) {
+            return self.notes.get(idx);
         }
-        if let Some(note) = self
-            .notes
-            .iter()
-            .find(|note| eq(&note.canonical_target, candidate))
-        {
-            return Some(note);
+        if let Some(&idx) = target_map.get(key) {
+            return self.notes.get(idx);
         }
 
         // 3. Folder index fallback (`<candidate>/index.md`, then `<candidate>/README.md`).
-        let index_md = format!("{candidate}/index.md");
-        if let Some(note) = self
-            .notes
-            .iter()
-            .find(|note| eq(&note.relative_path, &index_md))
-        {
-            return Some(note);
+        let index_md = format!("{key}/index.md");
+        if let Some(&idx) = rel_map.get(&index_md) {
+            return self.notes.get(idx);
         }
-        let readme_md = format!("{candidate}/README.md");
-        if let Some(note) = self
-            .notes
-            .iter()
-            .find(|note| eq(&note.relative_path, &readme_md))
-        {
-            return Some(note);
+        let readme_md = if case_insensitive {
+            format!("{key}/readme.md")
+        } else {
+            format!("{key}/README.md")
+        };
+        if let Some(&idx) = rel_map.get(&readme_md) {
+            return self.notes.get(idx);
         }
-        let index_stem = format!("{candidate}/index");
-        if let Some(note) = self
-            .notes
-            .iter()
-            .find(|note| eq(&note.canonical_target, &index_stem))
-        {
-            return Some(note);
+        let index_stem = format!("{key}/index");
+        if let Some(&idx) = target_map.get(&index_stem) {
+            return self.notes.get(idx);
         }
-        let readme_stem = format!("{candidate}/README");
-        self.notes
-            .iter()
-            .find(|note| eq(&note.canonical_target, &readme_stem))
+        let readme_stem = if case_insensitive {
+            format!("{key}/readme")
+        } else {
+            format!("{key}/README")
+        };
+        target_map
+            .get(&readme_stem)
+            .and_then(|&idx| self.notes.get(idx))
     }
 
     fn match_stem_anywhere(&self, name: &str, case_insensitive: bool) -> Option<&BookNoteEntry> {
-        let eq = |left: &str, right: &str| -> bool {
-            if case_insensitive {
-                left.eq_ignore_ascii_case(right)
-            } else {
-                left == right
-            }
-        };
-
-        let mut best: Option<(u8, &BookNoteEntry)> = None;
-        for note in &self.notes {
-            let rank = if eq(&note.file_name, name) {
-                Some(0u8)
-            } else if eq(&note.file_stem, name) && note.relative_path.ends_with(".md") {
-                Some(1u8)
-            } else if eq(&note.file_stem, name) {
-                Some(2u8)
-            } else if is_named_folder_index(note, name, case_insensitive) {
-                Some(3u8)
-            } else {
-                None
-            };
-
-            let Some(rank) = rank else {
-                continue;
-            };
-            let is_better = match best {
-                None => true,
-                Some((best_rank, best_note)) => {
-                    (rank, note.relative_path.len(), &note.relative_path)
-                        < (
-                            best_rank,
-                            best_note.relative_path.len(),
-                            &best_note.relative_path,
-                        )
-                }
-            };
-            if is_better {
-                best = Some((rank, note));
-            }
+        if case_insensitive {
+            let lower = name.to_ascii_lowercase();
+            self.lookup
+                .best_anywhere_lower
+                .get(&lower)
+                .and_then(|&(_, idx)| self.notes.get(idx))
+        } else {
+            self.lookup
+                .best_anywhere_exact
+                .get(name)
+                .and_then(|&(_, idx)| self.notes.get(idx))
         }
-        best.map(|(_, note)| note)
     }
-}
-
-fn is_named_folder_index(note: &BookNoteEntry, folder_name: &str, case_insensitive: bool) -> bool {
-    let Some((dir, file)) = note.relative_path.rsplit_once('/') else {
-        return false;
-    };
-    let leaf_dir = dir.rsplit('/').next().unwrap_or(dir);
-    let folder_matches = if case_insensitive {
-        leaf_dir.eq_ignore_ascii_case(folder_name)
-    } else {
-        leaf_dir == folder_name
-    };
-    if !folder_matches {
-        return false;
-    }
-    let stem = strip_markdown_extension(file);
-    stem.eq_ignore_ascii_case("index") || stem.eq_ignore_ascii_case("readme")
 }
 
 fn active_dir_relative(root: &Path, active_document_path: Option<&Path>) -> Option<String> {

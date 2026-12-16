@@ -235,23 +235,38 @@ impl Focusable for EmojiPickerView {
 
 impl Render for EmojiPickerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (query, active_category, selected_index, scroll_row, filtered_entries) = {
+        let (
+            query,
+            active_category,
+            selected_index,
+            total_filtered,
+            window_start_index,
+            visible_entries,
+            selected_entry,
+        ) = {
             let runtime = self.state.borrow();
             let indices = runtime.filtered_picker_indices();
-            let entries: Vec<EmojiEntry> = indices
-                .into_iter()
-                .filter_map(|index| runtime.catalog.get(index).cloned())
+            let total = indices.len();
+            let clamped_selected = runtime.picker.selected_index.min(total.saturating_sub(1));
+            let start_index = runtime.picker.scroll_row * PICKER_COLUMNS;
+            let end_index = (start_index + PICKER_COLUMNS * PICKER_VISIBLE_ROWS).min(total);
+            let visible: Vec<EmojiEntry> = indices
+                .get(start_index..end_index)
+                .unwrap_or(&[])
+                .iter()
+                .filter_map(|&index| runtime.catalog.get(index).cloned())
                 .collect();
-            let clamped_selected = runtime
-                .picker
-                .selected_index
-                .min(entries.len().saturating_sub(1));
+            let selected = indices
+                .get(clamped_selected)
+                .and_then(|&index| runtime.catalog.get(index).cloned());
             (
                 runtime.picker.query.clone(),
                 runtime.picker.category,
                 clamped_selected,
-                runtime.picker.scroll_row,
-                entries,
+                total,
+                start_index,
+                visible,
+                selected,
             )
         };
 
@@ -376,9 +391,8 @@ impl Render for EmojiPickerView {
         }
 
         // 8-column emoji grid window
-        let start_index = scroll_row * PICKER_COLUMNS;
-        let end_index =
-            (start_index + PICKER_COLUMNS * PICKER_VISIBLE_ROWS).min(filtered_entries.len());
+        let start_index = window_start_index;
+        let end_index = start_index + visible_entries.len();
         let mut grid = div()
             .id("rich-emoji-grid")
             .flex()
@@ -388,12 +402,8 @@ impl Render for EmojiPickerView {
         for row_start in (start_index..end_index).step_by(PICKER_COLUMNS) {
             let row_end = (row_start + PICKER_COLUMNS).min(end_index);
             let mut row = div().flex().items_center().gap(px((pad_xs * 0.5).max(2.0)));
-            for (absolute_index, entry) in filtered_entries
-                .iter()
-                .enumerate()
-                .take(row_end)
-                .skip(row_start)
-            {
+            for absolute_index in row_start..row_end {
+                let entry = &visible_entries[absolute_index - start_index];
                 let is_selected = absolute_index == selected_index;
                 let entry_for_click = entry.clone();
 
@@ -444,7 +454,7 @@ impl Render for EmojiPickerView {
             grid = grid.child(row);
         }
 
-        let footer_content: AnyElement = if let Some(entry) = filtered_entries.get(selected_index) {
+        let footer_content: AnyElement = if let Some(entry) = selected_entry.as_ref() {
             div()
                 .flex()
                 .items_center()
@@ -540,7 +550,7 @@ impl Render for EmojiPickerView {
             .on_key_down(cx.listener(Self::handle_key_down))
             .child(search_box)
             .child(tabs)
-            .when(!filtered_entries.is_empty(), |popover| {
+            .when(total_filtered > 0, |popover| {
                 popover.child(
                     div()
                         .pt(px(2.0))

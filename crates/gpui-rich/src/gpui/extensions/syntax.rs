@@ -127,11 +127,6 @@ impl ThemedSyntaxDecorationProvider {
         let parent_view = self.parent_view.clone();
 
         let task = self.async_app.spawn(async move |async_app: &mut AsyncApp| {
-            async_app.update(|cx| {
-                if let Some(view) = parent_view.upgrade() {
-                    view.update(cx, |_, cx| cx.notify());
-                }
-            });
             let lang_for_bg = owned_language.clone();
             let spans = async_app
                 .background_executor()
@@ -182,11 +177,11 @@ impl ThemedSyntaxDecorationProvider {
         let parent_view = self.parent_view.clone();
 
         let task = self.async_app.spawn(async move |async_app: &mut AsyncApp| {
-            async_app.update(|cx| {
-                if let Some(view) = parent_view.upgrade() {
-                    view.update(cx, |_, cx| cx.notify());
-                }
-            });
+            // Debounce whole-file source highlighting so rapid typing does not pile up background jobs.
+            async_app
+                .background_executor()
+                .timer(std::time::Duration::from_millis(80))
+                .await;
             let lang_for_bg = owned_language.clone();
             let spans = async_app
                 .background_executor()

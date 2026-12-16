@@ -256,9 +256,11 @@ impl Default for BlockChromeMetrics {
     }
 }
 
-/// Incremental layout cache keyed by `(BlockId, version, quantized_width, quantized_zoom)`.
+const DEFAULT_LAYOUT_CACHE_CAPACITY: usize = 2_048;
+
+/// Incremental bounded LRU layout cache keyed by `(BlockId, version, quantized_width, quantized_zoom)`.
 pub struct LayoutCache<B: GlyphBackend> {
-    entries: HashMap<CacheKey, Arc<BlockLayout<B>>>,
+    entries: crate::model::lru::LruCache<CacheKey, Arc<BlockLayout<B>>>,
     latest_by_id: HashMap<BlockId, CacheKey>,
     source_hidden_ranges: HashMap<BlockId, Vec<Range<usize>>>,
     ordered_markers: HashMap<BlockId, Arc<str>>,
@@ -270,7 +272,7 @@ pub struct LayoutCache<B: GlyphBackend> {
 impl<B: GlyphBackend> Default for LayoutCache<B> {
     fn default() -> Self {
         Self {
-            entries: HashMap::new(),
+            entries: crate::model::lru::LruCache::new(DEFAULT_LAYOUT_CACHE_CAPACITY),
             latest_by_id: HashMap::new(),
             source_hidden_ranges: HashMap::new(),
             ordered_markers: HashMap::new(),
@@ -319,6 +321,30 @@ impl<B: GlyphBackend> LayoutCache<B> {
         self.footnote_body_meta.clear();
     }
 
+    pub(crate) fn prune_for_document(
+        &mut self,
+        live_top_ids: &HashMap<BlockId, usize>,
+        doc: &Document,
+        active_zoom: Option<f32>,
+    ) {
+        if let Some(zoom) = active_zoom {
+            let zoom_q = (zoom * 100.0).round() as i32;
+            self.entries.retain(|key, _| key.zoom_q == zoom_q);
+            self.latest_by_id.retain(|_, key| key.zoom_q == zoom_q);
+        }
+        if self.latest_by_id.len() > live_top_ids.len().saturating_add(64) {
+            self.entries.retain(|key, _| {
+                live_top_ids.contains_key(&key.id) || doc.find_block(key.id).is_some()
+            });
+            self.latest_by_id
+                .retain(|id, _| live_top_ids.contains_key(id) || doc.find_block(*id).is_some());
+        }
+        if self.source_hidden_ranges.len() > live_top_ids.len().saturating_add(64) {
+            self.source_hidden_ranges
+                .retain(|id, _| live_top_ids.contains_key(id) || doc.find_block(*id).is_some());
+        }
+    }
+
     #[cfg(feature = "gpui")]
     pub(crate) fn set_source_hidden_ranges(
         &mut self,
@@ -343,38 +369,57 @@ impl<B: GlyphBackend> LayoutCache<B> {
 
     pub(crate) fn sync_ordered_markers(&mut self, document: &Document) {
         let next = crate::model::edit::ordered_list_markers(document);
-        let next_notes = if document.anchors.footnotes().next().is_some() {
+        let has_footnotes = document.anchors.footnotes().next().is_some();
+        let next_notes = if has_footnotes {
             document.anchors.footnote_number_map(document)
         } else {
             HashMap::new()
         };
         let changed_notes = (next_notes != *self.footnote_numbers).then_some(&next_notes);
         let mut next_body_meta: HashMap<BlockId, (SharedStr, bool)> = HashMap::new();
-        let mut previous_was_footnote = false;
-        let mut fallback_index = 1u32;
-        for block in &document.blocks {
-            if crate::model::anchors::is_footnote_body(block) {
-                let number = document
-                    .anchors
-                    .footnotes()
-                    .find(|entry| entry.block_id == block.id)
-                    .and_then(|entry| next_notes.get(&entry.id).copied())
-                    .unwrap_or_else(|| {
-                        let current = fallback_index;
-                        fallback_index += 1;
-                        current
-                    });
-                next_body_meta.insert(
-                    block.id,
-                    (
-                        SharedStr::from(format!("{number}.")),
-                        !previous_was_footnote,
-                    ),
-                );
-                previous_was_footnote = true;
-            } else {
-                previous_was_footnote = false;
+        if has_footnotes
+            || document
+                .blocks
+                .iter()
+                .any(crate::model::anchors::is_footnote_body)
+        {
+            let footnote_id_by_block: HashMap<BlockId, crate::model::anchors::AnchorId> = document
+                .anchors
+                .footnotes()
+                .map(|entry| (entry.block_id, entry.id))
+                .collect();
+            let mut previous_was_footnote = false;
+            let mut fallback_index = 1u32;
+            for block in &document.blocks {
+                if crate::model::anchors::is_footnote_body(block) {
+                    let number = footnote_id_by_block
+                        .get(&block.id)
+                        .and_then(|id| next_notes.get(id).copied())
+                        .unwrap_or_else(|| {
+                            let current = fallback_index;
+                            fallback_index += 1;
+                            current
+                        });
+                    next_body_meta.insert(
+                        block.id,
+                        (
+                            SharedStr::from(format!("{number}.")),
+                            !previous_was_footnote,
+                        ),
+                    );
+                    previous_was_footnote = true;
+                } else {
+                    previous_was_footnote = false;
+                }
             }
+        }
+        if next.is_empty()
+            && self.ordered_markers.is_empty()
+            && changed_notes.is_none()
+            && next_body_meta.is_empty()
+            && self.footnote_body_meta.is_empty()
+        {
+            return;
         }
         fn invalidate_changed<B: GlyphBackend>(
             cache: &mut LayoutCache<B>,
@@ -464,13 +509,13 @@ impl<B: GlyphBackend> LayoutCache<B> {
             width_q: (max_width * 4.0).round() as i32,
             zoom_q: (zoom * 100.0).round() as i32,
         };
-        self.entries.get(&key)
+        self.entries.peek(&key)
     }
 
     /// Returns the most recently cached layout for `id`, regardless of current viewport/zoom key.
     pub fn get_latest(&self, id: BlockId) -> Option<Arc<BlockLayout<B>>> {
         let key = self.latest_by_id.get(&id)?;
-        self.entries.get(key).cloned()
+        self.entries.peek(key).cloned()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -512,7 +557,11 @@ impl<B: GlyphBackend> LayoutCache<B> {
         {
             self.entries.remove(&prev_key);
         }
-        self.entries.insert(key, Arc::clone(&layout));
+        if let Some((evicted_key, _)) = self.entries.insert(key, Arc::clone(&layout))
+            && self.latest_by_id.get(&evicted_key.id) == Some(&evicted_key)
+        {
+            self.latest_by_id.remove(&evicted_key.id);
+        }
         layout
     }
 }

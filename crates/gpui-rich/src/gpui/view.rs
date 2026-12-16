@@ -478,6 +478,8 @@ pub struct RichDocumentView {
     pub(crate) table_controls: table::TableControlsState,
     pub(crate) asset_provider: Option<Arc<dyn AssetProvider>>,
     pub(crate) asset_cache: HashMap<ImageAssetId, LoadedAsset>,
+    pub(crate) asset_lru: crate::model::lru::LruCache<ImageAssetId, usize>,
+    pub(crate) asset_cache_bytes: usize,
     asset_tasks: HashMap<ImageAssetId, Task<()>>,
     pub(crate) premeasurement: premeasurement::PremeasurementState,
     _copy_feedback_task: Task<()>,

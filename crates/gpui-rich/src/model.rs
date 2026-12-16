@@ -47,6 +47,7 @@ pub mod decoration;
 pub mod edit;
 pub mod extensions;
 pub mod inline;
+pub(crate) mod lru;
 pub mod navigation;
 pub mod payload;
 pub mod query;

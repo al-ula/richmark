@@ -11,11 +11,6 @@ impl RichDocumentView {
         self.ime_preedit = None;
         self.history.break_coalescing();
 
-        let visible_leaves = self.flow.visible_leaf_blocks(&self.document);
-        if visible_leaves.is_empty() {
-            return CommandOutcome::NoOp;
-        }
-
         let (anchor, focus, affinity, goal_x) = match self.selection.clone() {
             Some(DocumentSelection::Text {
                 anchor,
@@ -56,6 +51,7 @@ impl RichDocumentView {
                     self.ensure_caret_visible();
                     return CommandOutcome::Executed;
                 }
+                let visible_leaves = self.flow.visible_leaf_blocks(&self.document);
                 let fallback_leaf = match direction {
                     MoveDirection::Backward | MoveDirection::Up => visible_leaves.last(),
                     MoveDirection::Forward | MoveDirection::Down => visible_leaves.first(),
@@ -103,6 +99,7 @@ impl RichDocumentView {
         let mut next_goal_x = None;
         let (next_focus, next_affinity) = match unit {
             MoveUnit::DocumentBoundary => {
+                let visible_leaves = self.flow.visible_leaf_blocks(&self.document);
                 let target_leaf = match direction {
                     MoveDirection::Backward | MoveDirection::Up => visible_leaves.first(),
                     MoveDirection::Forward | MoveDirection::Down => visible_leaves.last(),

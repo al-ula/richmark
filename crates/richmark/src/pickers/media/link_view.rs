@@ -5,7 +5,6 @@ use super::chrome::{
 use super::{HeadingAnchorCandidate, LINK_PICKER_OVERLAY_ID, commit_link};
 use crate::book::{BookIndexHandle, WikilinkResolution};
 use crate::markdown::codec::decode_wikilink_href;
-use crate::pickers::wikilink::normalize_book_path;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Theme as BaseTheme;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -14,7 +13,7 @@ use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
-    SharedString, Subscription, Window, div,
+    SharedString, Subscription, Task, Window, div,
 };
 use gpui_rich::gpui::{
     completion::fuzzy_match_label,
@@ -47,6 +46,9 @@ pub(super) struct LinkPickerView {
     selected_index: usize,
     autocomplete_dismissed: bool,
     suppress_url_change: bool,
+    cached_path_candidates: Vec<PathCandidate>,
+    path_generation: u64,
+    _path_task: Option<Task<()>>,
     /// Remembers `(href, heading_title)` when a heading was picked from autocomplete so leaving
     /// the label field empty still uses the human-readable heading title.
     picked_heading: Option<(String, String)>,
@@ -123,6 +125,8 @@ impl LinkPickerView {
                     }
                     this.autocomplete_dismissed = false;
                     this.selected_index = 0;
+                    let query = this.url_input.read(cx).value().to_string();
+                    this.schedule_path_candidates(query, cx);
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => {
@@ -137,7 +141,7 @@ impl LinkPickerView {
             }
         });
 
-        Self {
+        let mut picker = Self {
             view,
             headings,
             base_dir,
@@ -149,11 +153,49 @@ impl LinkPickerView {
             selected_index: 0,
             autocomplete_dismissed: false,
             suppress_url_change: false,
+            cached_path_candidates: Vec::new(),
+            path_generation: 0,
+            _path_task: None,
             picked_heading: None,
             edit_target,
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![url_sub, label_sub],
+        };
+        let initial_query = picker.url_input.read(cx).value().to_string();
+        picker.schedule_path_candidates(initial_query, cx);
+        picker
+    }
+
+    fn schedule_path_candidates(&mut self, query: String, cx: &mut Context<Self>) {
+        if self.is_wikilink || query.trim().starts_with('#') {
+            self.cached_path_candidates.clear();
+            self._path_task = None;
+            return;
         }
+        self.path_generation = self.path_generation.wrapping_add(1);
+        let generation = self.path_generation;
+        let base_dir = self.base_dir.clone();
+        self._path_task = Some(cx.spawn(async move |this, cx| {
+            let candidates = cx
+                .background_executor()
+                .spawn(async move {
+                    complete_local_paths(
+                        query.trim(),
+                        base_dir.as_deref(),
+                        false,
+                        MAX_AUTOCOMPLETE_ITEMS,
+                    )
+                })
+                .await;
+            if let Some(view) = this.upgrade() {
+                view.update(cx, |picker, cx| {
+                    if picker.path_generation == generation {
+                        picker.cached_path_candidates = candidates;
+                        cx.notify();
+                    }
+                });
+            }
+        }));
     }
 
     fn candidates(&self, window: &Window, cx: &App) -> Vec<LinkCandidate> {
@@ -184,15 +226,11 @@ impl LinkPickerView {
                 .map(LinkCandidate::Heading)
                 .collect();
         }
-        complete_local_paths(
-            trimmed,
-            self.base_dir.as_deref(),
-            false,
-            MAX_AUTOCOMPLETE_ITEMS,
-        )
-        .into_iter()
-        .map(LinkCandidate::Path)
-        .collect()
+        self.cached_path_candidates
+            .iter()
+            .cloned()
+            .map(LinkCandidate::Path)
+            .collect()
     }
 
     fn wikilink_candidates(&self, trimmed: &str) -> Vec<LinkCandidate> {
@@ -218,16 +256,12 @@ impl LinkPickerView {
             let Some(index) = self.book_index.get() else {
                 return Vec::new();
             };
-            let active_path = self
-                .document_path
-                .borrow()
-                .as_deref()
-                .map(normalize_book_path);
+            let active_path_guard = self.document_path.borrow();
             let WikilinkResolution::ResolvedNote {
                 path,
                 canonical_target,
                 ..
-            } = index.resolve_wikilink(note_part, active_path.as_deref())
+            } = index.resolve_wikilink(note_part, active_path_guard.as_deref())
             else {
                 return Vec::new();
             };
@@ -320,6 +354,8 @@ impl LinkPickerView {
                 });
                 self.autocomplete_dismissed = !path.is_directory;
                 if path.is_directory {
+                    let next_query = path.insert_value.clone();
+                    self.schedule_path_candidates(next_query, cx);
                     let url_focus = self.url_input.read(cx).focus_handle(cx);
                     window.focus(&url_focus, cx);
                 }

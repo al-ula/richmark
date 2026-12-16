@@ -24,7 +24,7 @@ use gpui_rich::gpui::{
 };
 use gpui_rich::model::command::RichCommand;
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 const MAX_COMPLETION_ITEMS: usize = 24;
@@ -542,25 +542,5 @@ fn hover_action_button(
 }
 
 fn normalized_doc_path(document_path: &Rc<RefCell<Option<PathBuf>>>) -> Option<PathBuf> {
-    let path = document_path.borrow().clone()?;
-    #[cfg(not(target_family = "wasm"))]
-    {
-        Some(crate::directory_tree::normalize_path(&path))
-    }
-    #[cfg(target_family = "wasm")]
-    {
-        Some(path)
-    }
-}
-
-/// Normalizes an optional path for consistent book-root prefix comparison.
-pub(crate) fn normalize_book_path(path: &Path) -> PathBuf {
-    #[cfg(not(target_family = "wasm"))]
-    {
-        crate::directory_tree::normalize_path(path)
-    }
-    #[cfg(target_family = "wasm")]
-    {
-        path.to_path_buf()
-    }
+    document_path.borrow().clone()
 }

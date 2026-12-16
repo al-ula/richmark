@@ -33,13 +33,14 @@ struct EditorTabState {
     document_path: Rc<RefCell<Option<PathBuf>>>,
     book_index: BookIndexHandle,
     hard_break_markers: Rc<Cell<bool>>,
+    cache: cache::CachedTabMetrics,
     _observer: Subscription,
     _change_observer: Option<Subscription>,
     _link_subscription: Subscription,
 }
 
 enum TabContent {
-    Editor(EditorTabState),
+    Editor(Box<EditorTabState>),
     Binary,
 }
 
@@ -48,10 +49,13 @@ pub struct DocumentTab {
     id: u64,
     title: SharedString,
     path: Option<PathBuf>,
+    canonical_path: Option<PathBuf>,
     is_untitled: bool,
     is_preview: Cell<bool>,
     #[cfg(not(target_family = "wasm"))]
     recovery_id: Option<String>,
+    #[cfg(not(target_family = "wasm"))]
+    last_persisted_recovery_revision: Option<u64>,
     content: TabContent,
 }
 
@@ -91,8 +95,9 @@ impl DocumentTab {
         let open_in_source_mode = should_open_in_source_mode(path.as_deref(), title.as_ref());
         let source_language = source_language_for_file(path.as_deref(), title.as_ref());
         let saved_source = source.clone();
+        let canonical_path = normalize_tab_path(path.as_deref());
         let hard_break_markers = Rc::new(Cell::new(false));
-        let document_path = Rc::new(RefCell::new(path.clone()));
+        let document_path = Rc::new(RefCell::new(canonical_path.clone()));
         let document_path_for_view = Rc::clone(&document_path);
         let document_path_for_presentation = Rc::clone(&document_path);
         let book_index_for_view = book_index.clone();
@@ -105,6 +110,9 @@ impl DocumentTab {
                     .with_link_activation(ConfigChange::Set(LinkActivation::SingleClick)),
                 view_context,
             );
+            if open_in_source_mode {
+                view.reveal_source(true, view_context);
+            }
             view.set_source_presentation(
                 Some(Box::new(
                     MarkdownSourcePresentation::default()
@@ -131,7 +139,6 @@ impl DocumentTab {
                 view_context,
             );
             if open_in_source_mode {
-                view.reveal_source(true, view_context);
                 crate::app::syntax_theme::apply_source_mode_presentation(
                     &mut view,
                     true,
@@ -142,9 +149,24 @@ impl DocumentTab {
             view
         });
 
-        let observer = context.observe(&document_view, |_app, _view, app_context| {
-            app_context.notify();
-        });
+        let last_zoom_percent = Cell::new(100u32);
+        let observer = context.subscribe(
+            &document_view,
+            move |_app, _view, event: &RichDocumentEvent, app_context| match event {
+                RichDocumentEvent::SourceEdited { .. }
+                | RichDocumentEvent::DocumentMutated { .. }
+                | RichDocumentEvent::SelectionChanged { .. } => {
+                    app_context.notify();
+                }
+                RichDocumentEvent::ViewportChanged { zoom, .. } => {
+                    let zoom_percent = (zoom * 100.0).round() as u32;
+                    if last_zoom_percent.replace(zoom_percent) != zoom_percent {
+                        app_context.notify();
+                    }
+                }
+                _ => {}
+            },
+        );
         let link_subscription = context.subscribe(
             &document_view,
             |_app, view, event: &RichDocumentEvent, app_context| {
@@ -169,11 +191,14 @@ impl DocumentTab {
             id,
             title,
             path,
+            canonical_path,
             is_untitled: false,
             is_preview: Cell::new(false),
             #[cfg(not(target_family = "wasm"))]
             recovery_id: None,
-            content: TabContent::Editor(EditorTabState {
+            #[cfg(not(target_family = "wasm"))]
+            last_persisted_recovery_revision: None,
+            content: TabContent::Editor(Box::new(EditorTabState {
                 saved_source,
                 #[cfg(not(target_family = "wasm"))]
                 save_generation: 0,
@@ -185,23 +210,28 @@ impl DocumentTab {
                 document_path,
                 book_index,
                 hard_break_markers,
+                cache: cache::CachedTabMetrics::default(),
                 _observer: observer,
                 _change_observer: None,
                 _link_subscription: link_subscription,
-            }),
+            })),
         }
     }
 
     /// Creates a tab that displays an unsupported-binary-file notice instead of an editor.
     pub fn new_binary(id: u64, title: impl Into<SharedString>, path: Option<PathBuf>) -> Self {
+        let canonical_path = normalize_tab_path(path.as_deref());
         Self {
             id,
             title: title.into(),
             path,
+            canonical_path,
             is_untitled: false,
             is_preview: Cell::new(false),
             #[cfg(not(target_family = "wasm"))]
             recovery_id: None,
+            #[cfg(not(target_family = "wasm"))]
+            last_persisted_recovery_revision: None,
             content: TabContent::Binary,
         }
     }
@@ -251,6 +281,7 @@ impl DocumentTab {
         tab.is_untitled = is_untitled;
         if let Some(state) = tab.editor_state_mut() {
             state.saved_source = saved_source;
+            state.cache.invalidate_saved();
         }
         tab
     }
@@ -263,9 +294,18 @@ impl DocumentTab {
         let Some(state) = self.editor_state_mut() else {
             return;
         };
-        let subscription = context.observe(&state.document_view, move |app, _view, app_context| {
-            callback(app, app_context);
-        });
+        let subscription = context.subscribe(
+            &state.document_view,
+            move |app, _view, event: &RichDocumentEvent, app_context| {
+                if matches!(
+                    event,
+                    RichDocumentEvent::SourceEdited { .. }
+                        | RichDocumentEvent::DocumentMutated { .. }
+                ) {
+                    callback(app, app_context);
+                }
+            },
+        );
         state._change_observer = Some(subscription);
     }
 
@@ -358,6 +398,31 @@ impl DocumentTab {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn set_recovery_id(&mut self, id: Option<String>) {
         self.recovery_id = id;
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn last_persisted_recovery_revision(&self) -> Option<u64> {
+        self.last_persisted_recovery_revision
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn set_last_persisted_recovery_revision(&mut self, revision: Option<u64>) {
+        self.last_persisted_recovery_revision = revision;
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn source_revision(&self, context: &App) -> Option<u64> {
+        self.editor_state()?
+            .document_view
+            .read(context)
+            .source_buffer()
+            .map(SourceBuffer::revision)
+    }
+
+    /// Cached canonical filesystem path associated with this document tab, if opened from disk.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn canonical_path(&self) -> Option<&Path> {
+        self.canonical_path.as_deref()
     }
 
     /// Returns whether this tab is currently a preview tab, automatically promoting it
@@ -493,6 +558,7 @@ impl DocumentTab {
         self.is_untitled = false;
         if let Some(state) = self.editor_state_mut() {
             state.saved_source = source;
+            state.cache.invalidate_saved();
             state.pending_external_source = None;
             state.dismissed_external_source = None;
         }
@@ -510,6 +576,7 @@ impl DocumentTab {
             if let Some(name) = path.file_name() {
                 self.title = SharedString::from(name.to_string_lossy().into_owned());
             }
+            self.canonical_path = normalize_tab_path(Some(path.as_path()));
             self.path = Some(path);
         }
         if let Some(state) = self.editor_state_mut() {
@@ -517,7 +584,7 @@ impl DocumentTab {
         }
         self.record_saved_source(source);
         if path_changed && let Some(state) = self.editor_state() {
-            *state.document_path.borrow_mut() = self.path.clone();
+            *state.document_path.borrow_mut() = self.canonical_path.clone();
             let language = source_language_for_file(self.path.as_deref(), self.title.as_ref());
             let provider = Arc::new(RichmarkAssetProvider::for_document_path(
                 self.path.as_deref(),
@@ -547,9 +614,10 @@ impl DocumentTab {
         if let Some(name) = path.file_name() {
             self.title = SharedString::from(name.to_string_lossy().into_owned());
         }
+        self.canonical_path = normalize_tab_path(Some(path.as_path()));
         self.path = Some(path);
         if let Some(state) = self.editor_state() {
-            *state.document_path.borrow_mut() = self.path.clone();
+            *state.document_path.borrow_mut() = self.canonical_path.clone();
             let language = source_language_for_file(self.path.as_deref(), self.title.as_ref());
             let provider = Arc::new(RichmarkAssetProvider::for_document_path(
                 self.path.as_deref(),
@@ -758,7 +826,7 @@ impl DocumentTab {
                 .document_view
                 .read(context)
                 .source_buffer()
-                .is_some_and(|buffer| buffer.text() != state.saved_source)
+                .is_some_and(|buffer| state.cache.is_dirty(buffer, &state.saved_source))
         })
     }
 
@@ -786,7 +854,7 @@ impl DocumentTab {
             return DocumentStats::default();
         };
         let cursor_offset = view.source_selection().map(|range| range.end).unwrap_or(0);
-        compute_document_stats(buffer.text(), cursor_offset)
+        state.cache.stats(buffer, cursor_offset)
     }
 
     /// Extracts ATX headings from the current source buffer for outline navigation.
@@ -798,7 +866,7 @@ impl DocumentTab {
         let Some(buffer) = view.source_buffer() else {
             return Vec::new();
         };
-        extract_outline_headings(buffer.text())
+        state.cache.outline_headings(buffer)
     }
 
     /// Returns the active cursor's byte offset inside the source buffer.
@@ -807,6 +875,18 @@ impl DocumentTab {
             .and_then(|state| state.document_view.read(context).source_selection())
             .map(|range| range.end)
             .unwrap_or(0)
+    }
+}
+
+fn normalize_tab_path(path: Option<&Path>) -> Option<PathBuf> {
+    let path = path?;
+    #[cfg(not(target_family = "wasm"))]
+    {
+        Some(crate::directory_tree::normalize_path(path))
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        Some(path.to_path_buf())
     }
 }
 
@@ -821,6 +901,7 @@ fn interaction_policy(read_only: bool, collapsible_headings: bool) -> Interactio
 }
 
 mod assets;
+mod cache;
 mod file_kind;
 mod metadata;
 #[cfg(test)]

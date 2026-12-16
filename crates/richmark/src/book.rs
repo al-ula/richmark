@@ -22,7 +22,15 @@ use std::sync::Arc;
 #[cfg(not(target_family = "wasm"))]
 const MAX_INDEXED_NOTES: usize = 10_000;
 #[cfg(not(target_family = "wasm"))]
-const SKIPPED_DIRECTORY_NAMES: &[&str] = &["node_modules", "target"];
+const SKIPPED_DIRECTORY_NAMES: &[&str] = &[
+    "node_modules",
+    "target",
+    "vendor",
+    "dist",
+    "build",
+    "venv",
+    "__pycache__",
+];
 
 /// Metadata for a single indexed Markdown note within the open directory book root.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,12 +68,23 @@ pub struct BacklinkEntry {
     pub heading: Option<String>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub(super) struct BookLookupTables {
+    pub(super) by_relative_path: HashMap<String, usize>,
+    pub(super) by_relative_path_lower: HashMap<String, usize>,
+    pub(super) by_canonical_target: HashMap<String, usize>,
+    pub(super) by_canonical_target_lower: HashMap<String, usize>,
+    pub(super) best_anywhere_exact: HashMap<String, (u8, usize)>,
+    pub(super) best_anywhere_lower: HashMap<String, (u8, usize)>,
+}
+
 /// Immutable snapshot of all indexed Markdown notes and their wikilink graph under a book root.
 #[derive(Clone, Debug)]
 pub struct BookIndex {
     root: PathBuf,
     notes: Vec<BookNoteEntry>,
     by_path: HashMap<PathBuf, usize>,
+    pub(super) lookup: BookLookupTables,
     outgoing_by_path: HashMap<PathBuf, Vec<OutgoingLink>>,
     backlinks_by_path: HashMap<PathBuf, Vec<BacklinkEntry>>,
 }
@@ -101,6 +120,9 @@ impl BookIndexHandle {
     }
 }
 
+type ParsedWikilink = (String, Option<String>);
+type ScannedBookEntry = (BookNoteEntry, Vec<ParsedWikilink>);
+
 impl BookIndex {
     /// Builds a [`BookIndex`] from preloaded `(absolute_path, source)` pairs under `root`.
     pub fn from_sources(root: PathBuf, sources: Vec<(PathBuf, String)>) -> Self {
@@ -115,11 +137,15 @@ impl BookIndex {
             entries.push((entry, raw_links));
         }
 
-        entries.sort_by(|(left, _), (right, _)| {
-            left.relative_path
-                .to_lowercase()
-                .cmp(&right.relative_path.to_lowercase())
-                .then_with(|| left.relative_path.cmp(&right.relative_path))
+        Self::from_entries(root, entries)
+    }
+
+    fn from_entries(root: PathBuf, mut entries: Vec<ScannedBookEntry>) -> Self {
+        entries.sort_by_cached_key(|(entry, _)| {
+            (
+                entry.relative_path.to_lowercase(),
+                entry.relative_path.clone(),
+            )
         });
 
         let mut notes = Vec::with_capacity(entries.len());
@@ -135,9 +161,11 @@ impl BookIndex {
             root,
             notes,
             by_path,
+            lookup: BookLookupTables::default(),
             outgoing_by_path: HashMap::new(),
             backlinks_by_path: HashMap::new(),
         };
+        book.rebuild_lookup_tables();
         book.rebuild_link_graph(raw_links_by_note);
         book
     }
@@ -146,15 +174,15 @@ impl BookIndex {
     #[cfg(not(target_family = "wasm"))]
     pub fn scan_directory(root: &Path) -> std::io::Result<Self> {
         let canonical_root = std::fs::canonicalize(root)?;
-        let mut sources = Vec::new();
+        let mut entries = Vec::new();
         let mut stack = vec![canonical_root.clone()];
 
         while let Some(directory) = stack.pop() {
-            if sources.len() >= MAX_INDEXED_NOTES {
+            if entries.len() >= MAX_INDEXED_NOTES {
                 break;
             }
             let read_dir = match std::fs::read_dir(&directory) {
-                Ok(entries) => entries,
+                Ok(dir_entries) => dir_entries,
                 Err(error) => {
                     eprintln!(
                         "richmark: failed to scan directory {}: {error}",
@@ -195,17 +223,21 @@ impl BookIndex {
                 if !is_markdown {
                     continue;
                 }
-                if sources.len() >= MAX_INDEXED_NOTES {
+                if entries.len() >= MAX_INDEXED_NOTES {
                     break;
                 }
-                if let Ok(text) = std::fs::read_to_string(&path) {
-                    sources.push((path, text));
+                // Stream each file and immediately release its raw text to bound peak RAM.
+                if let Ok(text) = std::fs::read_to_string(&path)
+                    && let Some(note_entry) = build_note_entry(&canonical_root, path, &text)
+                {
+                    let raw_links = extract_raw_wikilinks(&text);
+                    entries.push((note_entry, raw_links));
                 }
             }
             stack.extend(subdirs);
         }
 
-        Ok(Self::from_sources(canonical_root, sources))
+        Ok(Self::from_entries(canonical_root, entries))
     }
 
     /// Canonical filesystem path of the book root.
@@ -268,16 +300,17 @@ impl BookIndex {
             }
         } else {
             next.notes.push(entry);
-            next.notes.sort_by(|left, right| {
-                left.relative_path
-                    .to_lowercase()
-                    .cmp(&right.relative_path.to_lowercase())
-                    .then_with(|| left.relative_path.cmp(&right.relative_path))
+            next.notes.sort_by_cached_key(|note| {
+                (
+                    note.relative_path.to_lowercase(),
+                    note.relative_path.clone(),
+                )
             });
             next.by_path.clear();
             for (idx, note) in next.notes.iter().enumerate() {
                 next.by_path.insert(note.absolute_path.clone(), idx);
             }
+            next.rebuild_lookup_tables();
         }
 
         // Remove previous backlink edges contributed by `path`.
@@ -320,6 +353,122 @@ impl BookIndex {
         }
         next.outgoing_by_path.insert(path.to_path_buf(), outgoing);
         next
+    }
+
+    fn rebuild_lookup_tables(&mut self) {
+        let count = self.notes.len();
+        let mut tables = BookLookupTables {
+            by_relative_path: HashMap::with_capacity(count),
+            by_relative_path_lower: HashMap::with_capacity(count),
+            by_canonical_target: HashMap::with_capacity(count),
+            by_canonical_target_lower: HashMap::with_capacity(count),
+            best_anywhere_exact: HashMap::with_capacity(count * 2),
+            best_anywhere_lower: HashMap::with_capacity(count * 2),
+        };
+
+        let insert_best = |map: &mut HashMap<String, (u8, usize)>,
+                           notes: &[BookNoteEntry],
+                           key: String,
+                           rank: u8,
+                           index: usize| {
+            let candidate = &notes[index];
+            match map.get(&key).copied() {
+                None => {
+                    map.insert(key, (rank, index));
+                }
+                Some((best_rank, best_index)) => {
+                    let best = &notes[best_index];
+                    if (
+                        rank,
+                        candidate.relative_path.len(),
+                        &candidate.relative_path,
+                    ) < (best_rank, best.relative_path.len(), &best.relative_path)
+                    {
+                        map.insert(key, (rank, index));
+                    }
+                }
+            }
+        };
+
+        for (index, note) in self.notes.iter().enumerate() {
+            tables
+                .by_relative_path
+                .entry(note.relative_path.clone())
+                .or_insert(index);
+            tables
+                .by_relative_path_lower
+                .entry(note.relative_path.to_ascii_lowercase())
+                .or_insert(index);
+            tables
+                .by_canonical_target
+                .entry(note.canonical_target.clone())
+                .or_insert(index);
+            tables
+                .by_canonical_target_lower
+                .entry(note.canonical_target.to_ascii_lowercase())
+                .or_insert(index);
+
+            insert_best(
+                &mut tables.best_anywhere_exact,
+                &self.notes,
+                note.file_name.clone(),
+                0,
+                index,
+            );
+            insert_best(
+                &mut tables.best_anywhere_lower,
+                &self.notes,
+                note.file_name.to_ascii_lowercase(),
+                0,
+                index,
+            );
+
+            let stem_rank = if note.relative_path.ends_with(".md") {
+                1
+            } else {
+                2
+            };
+            insert_best(
+                &mut tables.best_anywhere_exact,
+                &self.notes,
+                note.file_stem.clone(),
+                stem_rank,
+                index,
+            );
+            insert_best(
+                &mut tables.best_anywhere_lower,
+                &self.notes,
+                note.file_stem.to_ascii_lowercase(),
+                stem_rank,
+                index,
+            );
+
+            if let Some((dir, file)) = note.relative_path.rsplit_once('/') {
+                let is_index = file.eq_ignore_ascii_case("index.md")
+                    || file.eq_ignore_ascii_case("readme.md")
+                    || note.file_stem.eq_ignore_ascii_case("index")
+                    || note.file_stem.eq_ignore_ascii_case("readme");
+                if is_index {
+                    let leaf_dir = dir.rsplit('/').next().unwrap_or(dir);
+                    insert_best(
+                        &mut tables.best_anywhere_exact,
+                        &self.notes,
+                        leaf_dir.to_owned(),
+                        3,
+                        index,
+                    );
+                    insert_best(
+                        &mut tables.best_anywhere_lower,
+                        &self.notes,
+                        leaf_dir.to_ascii_lowercase(),
+                        3,
+                        index,
+                    );
+                }
+            }
+        }
+
+        self.lookup = tables;
     }
 
     fn rebuild_link_graph(&mut self, raw_links_by_note: Vec<Vec<(String, Option<String>)>>) {

@@ -1,6 +1,7 @@
 //! Markdown import, export, and source-preserving projection for Richmark.
 
 mod blocks;
+mod incremental;
 mod inline;
 mod links;
 mod source;
@@ -8,7 +9,7 @@ mod source;
 mod tests;
 mod writer;
 
-use self::blocks::{parse_markdown_blocks, project_markdown_source};
+use self::blocks::parse_markdown_blocks;
 pub(crate) use self::links::parse_footnote_definition;
 pub use self::links::{
     ParsedWikilink, ScannedWikilink, WIKILINK_SCHEME, decode_wikilink_href, encode_wikilink_href,
@@ -84,6 +85,7 @@ pub struct MarkdownSourcePresentation {
     pub paragraph_mode: bool,
     /// Render soft breaks as line breaks instead of spaces within projected paragraphs.
     pub show_soft_breaks: bool,
+    projection_cache: Option<incremental::CachedProjection>,
 }
 
 impl MarkdownSourcePresentation {
@@ -137,9 +139,13 @@ impl SourcePresentation for MarkdownSourcePresentation {
     fn project_rich(
         &mut self,
         source: &SourceBuffer,
-        _change: Option<&SourceChangeSet>,
+        change: Option<&SourceChangeSet>,
     ) -> SourceRichPresentation {
-        project_markdown_source(source, self)
+        let mut cache = self.projection_cache.take();
+        let result =
+            incremental::CachedProjection::project_or_rebuild(&mut cache, source, change, self);
+        self.projection_cache = cache;
+        result
     }
 
     fn plan_edit(
@@ -251,7 +257,12 @@ impl DocumentCodec for ConfigurableMarkdownCodec {
     }
 
     fn decode(&self, input: &EncodedDocument<Self::Format>) -> Result<Document, CodecError> {
-        let normalized = input.as_str().replace("\r\n", "\n").replace('\r', "\n");
+        let raw = input.as_str();
+        let normalized: std::borrow::Cow<'_, str> = if raw.contains('\r') {
+            std::borrow::Cow::Owned(raw.replace("\r\n", "\n").replace('\r', "\n"))
+        } else {
+            std::borrow::Cow::Borrowed(raw)
+        };
         let lines: Vec<&str> = normalized.split('\n').collect();
         let mut document = Document::new();
         let (blocks, ordered_restarts) = parse_markdown_blocks(&lines, self.config, &mut document);

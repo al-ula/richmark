@@ -210,8 +210,122 @@ impl SourceBuffer {
             self.text = output;
             return Ok(Some(self.finish(changes, inverse)));
         };
-        self.text.replace_range(only.range.clone(), &only.text);
-        Ok(Some(self.finish(changes, inverse)))
+        let old_range = only.range.clone();
+        let old_has_newline = self.text[old_range.clone()]
+            .bytes()
+            .any(|byte| matches!(byte, b'\r' | b'\n'));
+        let new_has_newline = only.text.bytes().any(|byte| matches!(byte, b'\r' | b'\n'));
+        let new_len = only.text.len();
+        self.text.replace_range(old_range.clone(), &only.text);
+        let single_line_index = if !old_has_newline && !new_has_newline {
+            let line_index = self
+                .lines
+                .partition_point(|line| line.end < old_range.start);
+            self.lines.get(line_index).and_then(|line| {
+                let inside_line = old_range.start >= line.start && old_range.end <= line.end;
+                let merges_crlf = new_len == 0
+                    && old_range.start == line.start
+                    && old_range.end == line.end
+                    && old_range.start > 0
+                    && self.text.as_bytes().get(old_range.start - 1) == Some(&b'\r')
+                    && self.text.as_bytes().get(old_range.start) == Some(&b'\n');
+                (inside_line && !merges_crlf).then_some(line_index)
+            })
+        } else {
+            None
+        };
+        if let Some(line_index) = single_line_index {
+            Ok(Some(self.finish_single_line_edit(
+                line_index, old_range, new_len, changes, inverse,
+            )))
+        } else {
+            Ok(Some(
+                self.finish_incremental(old_range, new_len, changes, inverse),
+            ))
+        }
+    }
+
+    fn finish_single_line_edit(
+        &mut self,
+        line_index: usize,
+        old_range: Range<usize>,
+        new_len: usize,
+        changes: Vec<SourceChange>,
+        inverse: Vec<SourceEdit>,
+    ) -> AppliedSourceEdit {
+        let delta = new_len as isize - (old_range.end - old_range.start) as isize;
+        if let Some(line) = self.lines.get_mut(line_index) {
+            line.end = (line.end as isize + delta) as usize;
+        }
+        if delta != 0 && line_index + 1 < self.lines.len() {
+            for line in &mut self.lines[(line_index + 1)..] {
+                line.start = (line.start as isize + delta) as usize;
+                line.end = (line.end as isize + delta) as usize;
+            }
+        }
+        let before_revision = self.revision;
+        self.revision += 1;
+        AppliedSourceEdit {
+            changes: SourceChangeSet {
+                before_revision,
+                revision: self.revision,
+                changes,
+            },
+            inverse,
+        }
+    }
+
+    fn finish_incremental(
+        &mut self,
+        old_range: Range<usize>,
+        new_len: usize,
+        changes: Vec<SourceChange>,
+        inverse: Vec<SourceEdit>,
+    ) -> AppliedSourceEdit {
+        // Expand by one surrounding line on each side so split/joined `\r\n` pairs re-index accurately.
+        let start_line = self
+            .lines
+            .partition_point(|line| line.end < old_range.start)
+            .saturating_sub(1);
+        let end_line = self
+            .lines
+            .partition_point(|line| line.end < old_range.end)
+            .saturating_add(1)
+            .min(self.lines.len().saturating_sub(1));
+        let delta = new_len as isize - (old_range.end - old_range.start) as isize;
+
+        let region_start = self.lines.get(start_line).map_or(0, |line| line.start);
+        let region_end = if end_line + 1 < self.lines.len() {
+            (self.lines[end_line].end as isize + delta) as usize
+        } else {
+            self.text.len()
+        };
+
+        let mut replacement_lines = Vec::new();
+        if let Some(slice) = self.text.get(region_start..region_end) {
+            index_lines_with_base(slice, region_start, &mut replacement_lines);
+        } else {
+            return self.finish(changes, inverse);
+        }
+
+        if delta != 0 && end_line + 1 < self.lines.len() {
+            for line in &mut self.lines[(end_line + 1)..] {
+                line.start = (line.start as isize + delta) as usize;
+                line.end = (line.end as isize + delta) as usize;
+            }
+        }
+        self.lines.splice(start_line..=end_line, replacement_lines);
+
+        let before_revision = self.revision;
+        self.revision += 1;
+        AppliedSourceEdit {
+            changes: SourceChangeSet {
+                before_revision,
+                revision: self.revision,
+                changes,
+            },
+            inverse,
+        }
     }
 
     pub(super) fn finish(
@@ -235,16 +349,20 @@ impl SourceBuffer {
 }
 
 fn index_lines(text: &str, lines: &mut Vec<Range<usize>>) {
-    let mut start = 0;
+    index_lines_with_base(text, 0, lines);
+}
+
+fn index_lines_with_base(text: &str, base: usize, lines: &mut Vec<Range<usize>>) {
+    let mut start = base;
     let mut bytes = text.bytes().enumerate().peekable();
     while let Some((offset, byte)) = bytes.next() {
         if matches!(byte, b'\r' | b'\n') {
-            lines.push(start..offset);
-            start = offset + 1;
+            lines.push(start..(base + offset));
+            start = base + offset + 1;
             if byte == b'\r' && bytes.next_if(|&(_, byte)| byte == b'\n').is_some() {
                 start += 1;
             }
         }
     }
-    lines.push(start..text.len());
+    lines.push(start..(base + text.len()));
 }

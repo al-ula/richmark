@@ -388,10 +388,11 @@ impl InlineContent {
             return InlineStyle::default();
         }
         let query = byte_offset.min(self.text.len().saturating_sub(1));
-        for span in &self.spans {
-            if span.range.contains(&query) {
-                return span.style.clone();
-            }
+        let idx = self.spans.partition_point(|span| span.range.end <= query);
+        if let Some(span) = self.spans.get(idx)
+            && span.range.contains(&query)
+        {
+            return span.style.clone();
         }
         self.spans
             .last()

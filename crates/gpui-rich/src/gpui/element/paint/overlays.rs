@@ -376,13 +376,81 @@ pub(in super::super) fn paint_ime_preedit(
     ));
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ChromeLabelKey {
+    text: String,
+    font_size_centipx: u32,
+    color_bits: [u32; 4],
+    font_family: SharedString,
+    scale_centi: u32,
+}
+
+struct ChromeLabelCache {
+    entries: HashMap<ChromeLabelKey, Arc<gpui_kit::ShapedLine>>,
+    order: std::collections::VecDeque<ChromeLabelKey>,
+}
+
+impl ChromeLabelCache {
+    const MAX_ENTRIES: usize = 512;
+
+    fn new() -> Self {
+        Self {
+            entries: HashMap::with_capacity(128),
+            order: std::collections::VecDeque::with_capacity(128),
+        }
+    }
+
+    fn get(&mut self, key: &ChromeLabelKey) -> Option<Arc<gpui_kit::ShapedLine>> {
+        let value = self.entries.get(key).cloned()?;
+        if self.order.back() != Some(key) {
+            self.order.retain(|existing| existing != key);
+            self.order.push_back(key.clone());
+        }
+        Some(value)
+    }
+
+    fn insert(&mut self, key: ChromeLabelKey, value: Arc<gpui_kit::ShapedLine>) {
+        if self.entries.contains_key(&key) {
+            self.order.retain(|existing| existing != &key);
+        } else if self.entries.len() >= Self::MAX_ENTRIES
+            && let Some(evicted) = self.order.pop_front()
+        {
+            self.entries.remove(&evicted);
+        }
+        self.entries.insert(key.clone(), value);
+        self.order.push_back(key);
+    }
+}
+
 pub(in super::super) fn shape_small_label(
     text: &str,
     font_size_px: f32,
     color: Hsla,
     font_family: &SharedString,
     window: &mut Window,
-) -> gpui_kit::ShapedLine {
+) -> Arc<gpui_kit::ShapedLine> {
+    thread_local! {
+        static LABEL_CACHE: std::cell::RefCell<ChromeLabelCache> =
+            std::cell::RefCell::new(ChromeLabelCache::new());
+    }
+
+    let key = ChromeLabelKey {
+        text: text.to_owned(),
+        font_size_centipx: (font_size_px * 100.0).round() as u32,
+        color_bits: [
+            color.h.to_bits(),
+            color.s.to_bits(),
+            color.l.to_bits(),
+            color.a.to_bits(),
+        ],
+        font_family: font_family.clone(),
+        scale_centi: (window.scale_factor() * 100.0).round() as u32,
+    };
+
+    if let Some(cached) = LABEL_CACHE.with(|cache| cache.borrow_mut().get(&key)) {
+        return cached;
+    }
+
     let run = TextRun {
         len: text.len(),
         font: gpui_kit::font(font_family.clone()),
@@ -391,12 +459,14 @@ pub(in super::super) fn shape_small_label(
         underline: None,
         strikethrough: None,
     };
-    window.text_system().shape_line(
-        SharedString::from(text.to_owned()),
+    let shaped = Arc::new(window.text_system().shape_line(
+        SharedString::from(key.text.clone()),
         px(font_size_px),
         &[run],
         None,
-    )
+    ));
+    LABEL_CACHE.with(|cache| cache.borrow_mut().insert(key, Arc::clone(&shaped)));
+    shaped
 }
 
 pub(in super::super) fn paint_small_label(

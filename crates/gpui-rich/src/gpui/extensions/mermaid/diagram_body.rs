@@ -407,7 +407,7 @@ pub(super) fn open_mermaid_zoom_overlay(
                         }) => (*intrinsic_width, *intrinsic_height),
                         _ => runtime
                             .last_valid_diagram
-                            .get(&block_id)
+                            .peek(&block_id)
                             .map(|last| (last.intrinsic_width, last.intrinsic_height))
                             .unwrap_or(fallback_intrinsic),
                     }

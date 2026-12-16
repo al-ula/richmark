@@ -51,6 +51,8 @@ pub(in super::super) fn collect_pending_custom_nodes(
                 paragraph,
                 block_x + content_origin.x,
                 block_y + content_origin.y,
+                table_viewport.min_y,
+                table_viewport.max_y,
                 extensions,
                 out_inlines,
                 out_images,
@@ -117,6 +119,8 @@ pub(in super::super) fn collect_pending_custom_nodes(
                 paragraph,
                 block_x,
                 block_y,
+                table_viewport.min_y,
+                table_viewport.max_y,
                 extensions,
                 out_inlines,
                 out_images,
@@ -132,6 +136,8 @@ pub(in super::super) fn collect_pending_custom_nodes(
                 paragraph,
                 block_x + content_origin.x,
                 block_y + content_origin.y,
+                table_viewport.min_y,
+                table_viewport.max_y,
                 extensions,
                 out_inlines,
                 out_images,
@@ -178,16 +184,28 @@ pub(in super::super) fn collect_pending_custom_nodes(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_custom_inlines_in_paragraph(
     block_id: BlockId,
     paragraph: &ParagraphLayout<GpuiGlyphBackend>,
     origin_x: f32,
     origin_y: f32,
+    min_y: f32,
+    max_y: f32,
     extensions: &ExtensionRegistry,
     out_inlines: &mut Vec<PendingCustomInline>,
     out_images: &mut HashSet<ImageAssetId>,
 ) {
-    for line in &paragraph.lines {
+    if paragraph.lines.is_empty() || origin_y > max_y || origin_y + paragraph.height < min_y {
+        return;
+    }
+    let start = paragraph
+        .lines
+        .partition_point(|line| origin_y + line.rect.y + line.rect.height < min_y);
+    let end = paragraph
+        .lines
+        .partition_point(|line| origin_y + line.rect.y <= max_y);
+    for line in &paragraph.lines[start..end] {
         for fragment in &line.fragments {
             if let LineFragment::InlineBox(inline_box) = fragment {
                 match &inline_box.object {

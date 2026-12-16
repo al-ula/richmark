@@ -1,7 +1,9 @@
 use super::*;
-use std::collections::VecDeque;
+use crate::model::lru::LruCache;
+use std::collections::{HashSet, VecDeque};
 
 const MAX_DIMENSION_CACHE_ENTRIES: usize = 512;
+const MIN_LAST_VALID_DIAGRAM_ENTRIES: usize = 64;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum PremeasuredDiagram {
@@ -10,16 +12,6 @@ pub(super) enum PremeasuredDiagram {
         intrinsic_height: f32,
     },
     Error,
-}
-
-struct CompileCacheEntry {
-    last_used: u64,
-    diagram: CompiledDiagram,
-}
-
-struct RasterCacheEntry {
-    last_used: u64,
-    image: Arc<RenderImage>,
 }
 
 #[derive(Clone)]
@@ -68,15 +60,14 @@ pub(super) struct MermaidRuntimeState {
     pub(super) svg_renderer: SvgRenderer,
     pub(super) config: MermaidConfig,
     pub(super) parent_view: WeakEntity<RichDocumentView>,
-    pub(super) clock: u64,
-    compile_cache: HashMap<CompileKey, CompileCacheEntry>,
-    raster_cache: HashMap<RasterKey, RasterCacheEntry>,
-    pub(super) dimension_cache: HashMap<u64, PremeasuredDiagram>,
+    compile_cache: LruCache<CompileKey, CompiledDiagram>,
+    raster_cache: LruCache<RasterKey, Arc<RenderImage>>,
+    pub(super) dimension_cache: LruCache<u64, PremeasuredDiagram>,
     pub(super) premeasure_queue: VecDeque<(u64, String)>,
     pub(super) premeasure_blocks: HashMap<u64, Vec<BlockId>>,
     pub(super) premeasure_task: Option<Task<()>>,
     pub(super) in_flight: HashMap<BlockId, (RasterKey, Task<()>)>,
-    pub(super) last_valid_diagram: HashMap<BlockId, LastValidDiagram>,
+    pub(super) last_valid_diagram: LruCache<BlockId, LastValidDiagram>,
     pub(super) block_modes: HashMap<BlockId, MermaidViewMode>,
     pub(super) block_split_ratios: HashMap<BlockId, f32>,
     pub(super) split_drag: Option<SplitDragState>,
@@ -96,20 +87,21 @@ impl MermaidRuntimeState {
         config: MermaidConfig,
         parent_view: WeakEntity<RichDocumentView>,
     ) -> Self {
+        let cache_capacity = config.cache_capacity.max(1);
+        let last_valid_capacity = cache_capacity.max(MIN_LAST_VALID_DIAGRAM_ENTRIES);
         Self {
             backend,
             svg_renderer,
             config,
             parent_view,
-            clock: 1,
-            compile_cache: HashMap::new(),
-            raster_cache: HashMap::new(),
-            dimension_cache: HashMap::new(),
+            compile_cache: LruCache::new(cache_capacity),
+            raster_cache: LruCache::new(cache_capacity),
+            dimension_cache: LruCache::new(MAX_DIMENSION_CACHE_ENTRIES),
             premeasure_queue: VecDeque::new(),
             premeasure_blocks: HashMap::new(),
             premeasure_task: None,
             in_flight: HashMap::new(),
-            last_valid_diagram: HashMap::new(),
+            last_valid_diagram: LruCache::new(last_valid_capacity),
             block_modes: HashMap::new(),
             block_split_ratios: HashMap::new(),
             split_drag: None,
@@ -121,11 +113,6 @@ impl MermaidRuntimeState {
             copied_block: None,
             copy_reset_task: None,
         }
-    }
-
-    pub(super) fn next_tick(&mut self) -> u64 {
-        self.clock = self.clock.saturating_add(1);
-        self.clock
     }
 
     pub(super) fn view_mode(&self, block_id: BlockId) -> MermaidViewMode {
@@ -173,49 +160,29 @@ impl MermaidRuntimeState {
     }
 
     pub(super) fn insert_dimension(&mut self, source_hash: u64, diagram: PremeasuredDiagram) {
-        if self.dimension_cache.len() >= MAX_DIMENSION_CACHE_ENTRIES
-            && !self.dimension_cache.contains_key(&source_hash)
-            && let Some(&evict_key) = self.dimension_cache.keys().next()
-        {
-            self.dimension_cache.remove(&evict_key);
-        }
         self.dimension_cache.insert(source_hash, diagram);
     }
 
     pub(super) fn has_compiled_source(&self, source_hash: u64) -> bool {
         self.compile_cache
-            .keys()
-            .any(|key| key.source_hash == source_hash)
+            .iter()
+            .any(|(key, _)| key.source_hash == source_hash)
     }
 
     pub(super) fn lookup_compiled(&mut self, key: CompileKey) -> Option<&CompiledDiagram> {
-        let tick = self.next_tick();
-        let entry = self.compile_cache.get_mut(&key)?;
-        entry.last_used = tick;
-        Some(&entry.diagram)
+        self.compile_cache.get(&key)
     }
 
     pub(super) fn peek_compiled(&self, key: CompileKey) -> Option<&CompiledDiagram> {
-        self.compile_cache.get(&key).map(|entry| &entry.diagram)
+        self.compile_cache.peek(&key)
     }
 
     pub(super) fn insert_compiled(&mut self, key: CompileKey, diagram: CompiledDiagram) {
-        let tick = self.next_tick();
-        self.compile_cache.insert(
-            key,
-            CompileCacheEntry {
-                last_used: tick,
-                diagram,
-            },
-        );
-        self.evict_compile_lru();
+        self.compile_cache.insert(key, diagram);
     }
 
     pub(super) fn lookup_raster(&mut self, key: RasterKey) -> Option<Arc<RenderImage>> {
-        let tick = self.next_tick();
-        let entry = self.raster_cache.get_mut(&key)?;
-        entry.last_used = tick;
-        Some(Arc::clone(&entry.image))
+        self.raster_cache.get(&key).map(Arc::clone)
     }
 
     pub(super) fn stale_raster_for(
@@ -225,51 +192,27 @@ impl MermaidRuntimeState {
     ) -> Option<Arc<RenderImage>> {
         self.raster_cache
             .iter()
-            .filter(|(key, _)| key.source_hash == source_hash && key.theme_hash == theme_hash)
-            .max_by_key(|(_, entry)| entry.last_used)
-            .map(|(_, entry)| Arc::clone(&entry.image))
+            .find(|(key, _)| key.source_hash == source_hash && key.theme_hash == theme_hash)
+            .map(|(_, image)| Arc::clone(image))
     }
 
     pub(super) fn insert_raster(&mut self, key: RasterKey, image: Arc<RenderImage>) {
-        let tick = self.next_tick();
-        self.raster_cache.insert(
-            key,
-            RasterCacheEntry {
-                last_used: tick,
-                image,
-            },
-        );
-        self.evict_raster_lru();
+        self.raster_cache.insert(key, image);
     }
 
-    pub(super) fn evict_compile_lru(&mut self) {
-        while self.compile_cache.len() > self.config.cache_capacity {
-            let oldest = self
-                .compile_cache
-                .iter()
-                .min_by_key(|(_, entry)| entry.last_used)
-                .map(|(key, _)| *key);
-            if let Some(key) = oldest {
-                self.compile_cache.remove(&key);
-            } else {
-                break;
-            }
-        }
-    }
-
-    pub(super) fn evict_raster_lru(&mut self) {
-        while self.raster_cache.len() > self.config.cache_capacity {
-            let oldest = self
-                .raster_cache
-                .iter()
-                .min_by_key(|(_, entry)| entry.last_used)
-                .map(|(key, _)| *key);
-            if let Some(key) = oldest {
-                self.raster_cache.remove(&key);
-            } else {
-                break;
-            }
-        }
+    pub(super) fn prune_stale_blocks(&mut self, live_ids: &HashSet<BlockId>) {
+        self.last_valid_diagram
+            .retain(|block_id, _| live_ids.contains(block_id));
+        self.block_modes
+            .retain(|block_id, _| live_ids.contains(block_id));
+        self.block_split_ratios
+            .retain(|block_id, _| live_ids.contains(block_id));
+        self.block_theme_hash
+            .retain(|block_id, _| live_ids.contains(block_id));
+        self.block_measured_height
+            .retain(|block_id, _| live_ids.contains(block_id));
+        self.draft_editors
+            .retain(|block_id, _| live_ids.contains(block_id));
     }
 
     pub(super) fn block_status(&self, block_id: BlockId, source: &str) -> MermaidBlockStatus {
@@ -377,7 +320,7 @@ pub(super) fn measure_diagram_body_height(
         }
         Some(CompiledDiagram::Error(_)) => {
             if preserve_last_valid_on_error
-                && let Some(last_valid) = runtime.last_valid_diagram.get(&block_id)
+                && let Some(last_valid) = runtime.last_valid_diagram.peek(&block_id)
             {
                 let (_, fitted_h) = fit_diagram_size(
                     last_valid.intrinsic_width,
@@ -391,7 +334,7 @@ pub(super) fn measure_diagram_body_height(
                 pt_to_px(ERROR_BODY_HEIGHT_PT, zoom)
             }
         }
-        None => match runtime.dimension_cache.get(&source_hash) {
+        None => match runtime.dimension_cache.peek(&source_hash) {
             Some(PremeasuredDiagram::Ready {
                 intrinsic_width,
                 intrinsic_height,
@@ -407,7 +350,7 @@ pub(super) fn measure_diagram_body_height(
             }
             Some(PremeasuredDiagram::Error) => {
                 if preserve_last_valid_on_error
-                    && let Some(last_valid) = runtime.last_valid_diagram.get(&block_id)
+                    && let Some(last_valid) = runtime.last_valid_diagram.peek(&block_id)
                 {
                     let (_, fitted_h) = fit_diagram_size(
                         last_valid.intrinsic_width,
@@ -422,7 +365,7 @@ pub(super) fn measure_diagram_body_height(
                 }
             }
             None => {
-                if let Some(last_valid) = runtime.last_valid_diagram.get(&block_id) {
+                if let Some(last_valid) = runtime.last_valid_diagram.peek(&block_id) {
                     let (_, fitted_h) = fit_diagram_size(
                         last_valid.intrinsic_width,
                         last_valid.intrinsic_height,
@@ -487,6 +430,13 @@ pub(super) fn schedule_diagram_premeasurement(
 ) {
     let should_spawn = {
         let mut runtime = state.borrow_mut();
+        if runtime.last_valid_diagram.len() > blocks.len()
+            || runtime.block_theme_hash.len() > blocks.len()
+            || runtime.block_measured_height.len() > blocks.len()
+        {
+            let live_ids: HashSet<BlockId> = blocks.iter().map(|&(block_id, _)| block_id).collect();
+            runtime.prune_stale_blocks(&live_ids);
+        }
         for &(block_id, data) in blocks {
             if runtime.view_mode(block_id) != MermaidViewMode::Diagram
                 || runtime.draft_editors.contains_key(&block_id)

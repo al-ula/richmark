@@ -469,7 +469,8 @@ impl<B: GlyphBackend> FlowLayout<B> {
     }
 
     pub(super) fn next_visible(&self, idx: usize) -> Option<usize> {
-        ((idx + 1)..self.visibility.len()).find(|&i| self.visibility[i])
+        let next = self.next_visible_from(idx + 1);
+        (next < self.visibility.len()).then_some(next)
     }
 
     pub(super) fn prev_visible(&self, idx: usize) -> Option<usize> {

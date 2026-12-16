@@ -125,14 +125,16 @@ struct RedoEntry {
 }
 
 const DEFAULT_COALESCE_WINDOW: Duration = Duration::from_millis(500);
+const DEFAULT_MAX_UNDO_ENTRIES: usize = 500;
 
 /// Coalesced undo/redo history stack tracking reversible [`Transaction`] entries.
 pub struct History {
     pub(super) history_id: u64,
     pub(super) current_state: u64,
     pub(super) next_state_id: u64,
-    undo_stack: Vec<HistoryEntry>,
+    undo_stack: std::collections::VecDeque<HistoryEntry>,
     redo_stack: Vec<RedoEntry>,
+    max_undo_entries: usize,
     pub(super) coalesce_window: Duration,
     pub(super) coalescing_broken: bool,
 }
@@ -143,8 +145,9 @@ impl Default for History {
             history_id: NEXT_HISTORY_ID.fetch_add(1, Ordering::Relaxed),
             current_state: 0,
             next_state_id: 1,
-            undo_stack: Vec::new(),
+            undo_stack: std::collections::VecDeque::new(),
             redo_stack: Vec::new(),
+            max_undo_entries: DEFAULT_MAX_UNDO_ENTRIES,
             coalesce_window: DEFAULT_COALESCE_WINDOW,
             coalescing_broken: false,
         }
@@ -218,24 +221,44 @@ impl History {
 
         let can_coalesce = !self.coalescing_broken
             && group != HistoryMergeGroup::Atomic
-            && self.undo_stack.last().is_some_and(|previous| {
+            && self.undo_stack.back().is_some_and(|previous| {
                 previous.group == group
                     && timestamp.saturating_duration_since(previous.timestamp)
                         <= self.coalesce_window
             });
 
-        if can_coalesce && let Some(previous) = self.undo_stack.last_mut() {
-            // Execute the newer inverse first so undoing reverses edits in strict LIFO order.
-            let mut combined_steps = inverse.steps;
-            combined_steps.append(&mut previous.inverse.steps);
-            previous.inverse.steps = combined_steps;
+        if can_coalesce && let Some(previous) = self.undo_stack.back_mut() {
+            // Compact consecutive typing `DeleteRange` inverses into one range in O(1).
+            if inverse.steps.len() == 1
+                && let Some(Step::DeleteRange {
+                    block_id: new_block,
+                    range: new_range,
+                }) = inverse.steps.first()
+                && let Some(Step::DeleteRange {
+                    block_id: prev_block,
+                    range: prev_range,
+                }) = previous.inverse.steps.first_mut()
+                && new_block == prev_block
+                && new_range.start == prev_range.end
+            {
+                prev_range.end = new_range.end;
+            } else {
+                // Execute the newer inverse first so undoing reverses edits in strict LIFO order.
+                let new_len = inverse.steps.len();
+                previous.inverse.steps.reserve(new_len);
+                previous.inverse.steps.extend(inverse.steps);
+                previous.inverse.steps.rotate_right(new_len);
+            }
             if inverse.selection_before.is_some() {
                 previous.inverse.selection_before = inverse.selection_before;
             }
             previous.timestamp = timestamp;
             previous.state_after = state_after;
         } else {
-            self.undo_stack.push(HistoryEntry {
+            if self.max_undo_entries > 0 && self.undo_stack.len() >= self.max_undo_entries {
+                self.undo_stack.pop_front();
+            }
+            self.undo_stack.push_back(HistoryEntry {
                 inverse,
                 group,
                 timestamp,
@@ -253,16 +276,17 @@ impl History {
         if self.undo_stack.len() < 2 {
             return false;
         }
-        let Some(newer) = self.undo_stack.pop() else {
+        let Some(newer) = self.undo_stack.pop_back() else {
             return false;
         };
-        let Some(older) = self.undo_stack.last_mut() else {
-            self.undo_stack.push(newer);
+        let Some(older) = self.undo_stack.back_mut() else {
+            self.undo_stack.push_back(newer);
             return false;
         };
-        let mut combined_steps = newer.inverse.steps;
-        combined_steps.append(&mut older.inverse.steps);
-        older.inverse.steps = combined_steps;
+        let new_len = newer.inverse.steps.len();
+        older.inverse.steps.reserve(new_len);
+        older.inverse.steps.extend(newer.inverse.steps);
+        older.inverse.steps.rotate_right(new_len);
         if newer.inverse.selection_before.is_some() {
             older.inverse.selection_before = newer.inverse.selection_before;
         }
@@ -274,7 +298,7 @@ impl History {
     }
 
     pub fn undo(&mut self, doc: &mut Document) -> Option<(ChangeSet, Option<DocumentSelection>)> {
-        let entry = self.undo_stack.pop()?;
+        let entry = self.undo_stack.pop_back()?;
         self.coalescing_broken = true;
         let target_sel = entry.inverse.selection_after.clone();
         let applied = doc.apply(entry.inverse);
@@ -293,7 +317,7 @@ impl History {
         let target_sel = entry.transaction.selection_after.clone();
         let applied = doc.apply(entry.transaction);
         self.current_state = entry.state_after;
-        self.undo_stack.push(HistoryEntry {
+        self.undo_stack.push_back(HistoryEntry {
             inverse: applied.inverse,
             group: HistoryMergeGroup::Atomic,
             timestamp: HistoryInstant::now(),

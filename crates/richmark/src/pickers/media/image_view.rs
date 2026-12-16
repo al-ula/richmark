@@ -52,6 +52,9 @@ pub(super) struct ImagePickerView {
     selected_index: usize,
     autocomplete_dismissed: bool,
     suppress_source_change: bool,
+    cached_path_candidates: Vec<PathCandidate>,
+    path_generation: u64,
+    _path_task: Option<Task<()>>,
     preview: ImagePreviewState,
     preview_generation: u64,
     _preview_task: Option<Task<()>>,
@@ -107,6 +110,7 @@ impl ImagePickerView {
                         this.autocomplete_dismissed = false;
                         this.selected_index = 0;
                         let source = this.source_input.read(cx).value().to_string();
+                        this.schedule_path_candidates(source.clone(), cx);
                         this.schedule_preview(source, true, cx);
                         cx.notify();
                     }
@@ -124,7 +128,7 @@ impl ImagePickerView {
             },
         );
 
-        Self {
+        let mut picker = Self {
             view,
             base_dir,
             source_input,
@@ -132,13 +136,41 @@ impl ImagePickerView {
             selected_index: 0,
             autocomplete_dismissed: false,
             suppress_source_change: false,
+            cached_path_candidates: Vec::new(),
+            path_generation: 0,
+            _path_task: None,
             preview: ImagePreviewState::Idle,
             preview_generation: 0,
             _preview_task: None,
             edit_target,
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![source_sub, alt_sub],
-        }
+        };
+        let initial_query = picker.source_input.read(cx).value().to_string();
+        picker.schedule_path_candidates(initial_query, cx);
+        picker
+    }
+
+    fn schedule_path_candidates(&mut self, query: String, cx: &mut Context<Self>) {
+        self.path_generation = self.path_generation.wrapping_add(1);
+        let generation = self.path_generation;
+        let base_dir = self.base_dir.clone();
+        self._path_task = Some(cx.spawn(async move |this, cx| {
+            let candidates = cx
+                .background_executor()
+                .spawn(async move {
+                    complete_local_paths(&query, base_dir.as_deref(), true, MAX_AUTOCOMPLETE_ITEMS)
+                })
+                .await;
+            if let Some(view) = this.upgrade() {
+                view.update(cx, |picker, cx| {
+                    if picker.path_generation == generation {
+                        picker.cached_path_candidates = candidates;
+                        cx.notify();
+                    }
+                });
+            }
+        }));
     }
 
     fn path_candidates(&self, window: &Window, cx: &App) -> Vec<PathCandidate> {
@@ -153,13 +185,7 @@ impl ImagePickerView {
         if !source_focused {
             return Vec::new();
         }
-        let query = self.source_input.read(cx).value();
-        complete_local_paths(
-            &query,
-            self.base_dir.as_deref(),
-            true,
-            MAX_AUTOCOMPLETE_ITEMS,
-        )
+        self.cached_path_candidates.clone()
     }
 
     pub(super) fn move_selection(&mut self, delta: isize, window: &Window, cx: &mut Context<Self>) {
@@ -187,6 +213,7 @@ impl ImagePickerView {
         self.selected_index = 0;
         if candidate.is_directory {
             self.autocomplete_dismissed = false;
+            self.schedule_path_candidates(next_value, cx);
             self.preview = ImagePreviewState::Idle;
             self._preview_task = None;
             let source_focus = self.source_input.read(cx).focus_handle(cx);

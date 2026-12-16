@@ -1,4 +1,44 @@
 use super::*;
+use std::sync::OnceLock;
+
+pub(crate) fn intern_builtin_kind(kind: &str) -> Option<SharedStr> {
+    static PARAGRAPH: OnceLock<SharedStr> = OnceLock::new();
+    static HEADING: OnceLock<SharedStr> = OnceLock::new();
+    static LIST_ITEM: OnceLock<SharedStr> = OnceLock::new();
+    static CODE_BLOCK: OnceLock<SharedStr> = OnceLock::new();
+    static BLOCKQUOTE: OnceLock<SharedStr> = OnceLock::new();
+    static TABLE: OnceLock<SharedStr> = OnceLock::new();
+    static HORIZONTAL_RULE: OnceLock<SharedStr> = OnceLock::new();
+
+    match kind {
+        block_kinds::PARAGRAPH => Some(Arc::clone(
+            PARAGRAPH.get_or_init(|| Arc::from(block_kinds::PARAGRAPH)),
+        )),
+        block_kinds::HEADING => Some(Arc::clone(
+            HEADING.get_or_init(|| Arc::from(block_kinds::HEADING)),
+        )),
+        block_kinds::LIST_ITEM => Some(Arc::clone(
+            LIST_ITEM.get_or_init(|| Arc::from(block_kinds::LIST_ITEM)),
+        )),
+        block_kinds::CODE_BLOCK => Some(Arc::clone(
+            CODE_BLOCK.get_or_init(|| Arc::from(block_kinds::CODE_BLOCK)),
+        )),
+        block_kinds::BLOCKQUOTE => Some(Arc::clone(
+            BLOCKQUOTE.get_or_init(|| Arc::from(block_kinds::BLOCKQUOTE)),
+        )),
+        block_kinds::TABLE => Some(Arc::clone(
+            TABLE.get_or_init(|| Arc::from(block_kinds::TABLE)),
+        )),
+        block_kinds::HORIZONTAL_RULE => Some(Arc::clone(
+            HORIZONTAL_RULE.get_or_init(|| Arc::from(block_kinds::HORIZONTAL_RULE)),
+        )),
+        _ => None,
+    }
+}
+
+fn shared_builtin_kind(kind: &'static str) -> SharedStr {
+    intern_builtin_kind(kind).unwrap_or_else(|| Arc::from(kind))
+}
 
 /// Structural block shape with an open semantic `kind` identifier and typed [`CustomPayload`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -37,7 +77,7 @@ pub enum BlockKind {
 impl BlockKind {
     pub fn paragraph(content: InlineContent) -> Self {
         Self::Text {
-            kind: Arc::from(block_kinds::PARAGRAPH),
+            kind: shared_builtin_kind(block_kinds::PARAGRAPH),
             data: CustomPayload::empty(),
             content,
         }
@@ -45,7 +85,7 @@ impl BlockKind {
 
     pub fn heading(level: u8, collapsed: bool, content: InlineContent) -> Self {
         Self::Text {
-            kind: Arc::from(block_kinds::HEADING),
+            kind: shared_builtin_kind(block_kinds::HEADING),
             data: CustomPayload::typed(HeadingData {
                 level: level.clamp(1, 6),
                 collapsed,
@@ -62,7 +102,7 @@ impl BlockKind {
         content: InlineContent,
     ) -> Self {
         Self::Text {
-            kind: Arc::from(block_kinds::LIST_ITEM),
+            kind: shared_builtin_kind(block_kinds::LIST_ITEM),
             data: CustomPayload::typed(ListItemData {
                 list_id,
                 kind,
@@ -75,7 +115,7 @@ impl BlockKind {
 
     pub fn code_block(language: Option<String>, content: InlineContent) -> Self {
         Self::Text {
-            kind: Arc::from(block_kinds::CODE_BLOCK),
+            kind: shared_builtin_kind(block_kinds::CODE_BLOCK),
             data: CustomPayload::typed(CodeBlockData { language }),
             content,
         }
@@ -83,7 +123,7 @@ impl BlockKind {
 
     pub fn blockquote(children: Vec<BlockNode>) -> Self {
         Self::Container {
-            kind: Arc::from(block_kinds::BLOCKQUOTE),
+            kind: shared_builtin_kind(block_kinds::BLOCKQUOTE),
             data: CustomPayload::empty(),
             children,
             editable_slots: None,
@@ -92,7 +132,7 @@ impl BlockKind {
 
     pub fn table(table: TableBlock) -> Self {
         Self::Grid {
-            kind: Arc::from(block_kinds::TABLE),
+            kind: shared_builtin_kind(block_kinds::TABLE),
             data: CustomPayload::empty(),
             table,
         }
@@ -100,7 +140,7 @@ impl BlockKind {
 
     pub fn horizontal_rule() -> Self {
         Self::Leaf {
-            kind: Arc::from(block_kinds::HORIZONTAL_RULE),
+            kind: shared_builtin_kind(block_kinds::HORIZONTAL_RULE),
             data: CustomPayload::empty(),
         }
     }

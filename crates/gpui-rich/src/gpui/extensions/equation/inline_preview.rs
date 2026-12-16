@@ -18,7 +18,7 @@ impl InlineRenderer for InlineEquationRenderer {
         let metrics_key = MetricsKey::new(source_hash, EquationDisplayMode::Inline, font_size_pt);
         let pad_x = pt_to_px(INLINE_PAD_X_PT, context.zoom);
 
-        if let Some(&(width_pt, height_pt, depth_pt)) = runtime.metrics_cache.get(&metrics_key) {
+        if let Some(&(width_pt, height_pt, depth_pt)) = runtime.metrics_cache.peek(&metrics_key) {
             return InlineBoxMetrics::baseline_with_depth(
                 pt_to_px(width_pt, context.zoom) + 2.0 * pad_x,
                 pt_to_px(height_pt, context.zoom),
@@ -29,7 +29,7 @@ impl InlineRenderer for InlineEquationRenderer {
         if let Some(block_id) = context.block_id
             && let Some(last_valid) = runtime
                 .last_valid_inline
-                .get(&(block_id, context.object_id))
+                .peek(&(block_id, context.object_id))
         {
             return InlineBoxMetrics::baseline_with_depth(
                 pt_to_px(last_valid.width_pt, context.zoom) + 2.0 * pad_x,

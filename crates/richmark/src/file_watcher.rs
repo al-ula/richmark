@@ -18,7 +18,7 @@ pub struct FileWatcher {
 impl FileWatcher {
     /// Creates a new watcher and returns its async receiver of changed path batches.
     pub fn new() -> notify::Result<(Self, Receiver<Vec<PathBuf>>)> {
-        let (sender, receiver) = async_channel::unbounded();
+        let (sender, receiver) = async_channel::bounded(256);
         let watcher = create_recommended_watcher(sender)?;
         Ok((
             Self {

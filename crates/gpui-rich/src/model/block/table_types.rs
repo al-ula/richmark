@@ -208,21 +208,28 @@ impl TableBlock {
     /// mapping `(row, visual_col)` to the index into the returned placements vector.
     pub fn resolve_grid(&self) -> (usize, Vec<TableCellPlacement>, Vec<Vec<Option<usize>>>) {
         let row_count = self.rows.len();
-        let col_count = self.grid_col_count();
-        let mut occupancy = vec![vec![None; col_count]; row_count];
-        let mut placements = Vec::new();
+        let mut max_cols = self.columns.len().max(1);
+        let mut occupancy: Vec<Vec<Option<usize>>> =
+            (0..row_count).map(|_| vec![None; max_cols]).collect();
+        let mut placements = Vec::with_capacity(self.rows.iter().map(|row| row.cells.len()).sum());
 
         for (row_index, row) in self.rows.iter().enumerate() {
             let mut visual_col = 0usize;
             for (cell_index, cell) in row.cells.iter().enumerate() {
-                while visual_col < col_count && occupancy[row_index][visual_col].is_some() {
+                while occupancy[row_index]
+                    .get(visual_col)
+                    .copied()
+                    .flatten()
+                    .is_some()
+                {
                     visual_col += 1;
                 }
-                if visual_col >= col_count {
-                    break;
-                }
-                let colspan = (cell.colspan.max(1) as usize).min(col_count - visual_col);
+                let colspan = cell.colspan.max(1) as usize;
                 let rowspan = (cell.rowspan.max(1) as usize).min(row_count - row_index);
+                let end_col = visual_col + colspan;
+                if end_col > max_cols {
+                    max_cols = end_col;
+                }
                 let placement_index = placements.len();
                 placements.push(TableCellPlacement {
                     row_index,
@@ -232,15 +239,24 @@ impl TableBlock {
                     rowspan,
                 });
                 for row_slots in occupancy.iter_mut().skip(row_index).take(rowspan) {
-                    for slot in row_slots.iter_mut().skip(visual_col).take(colspan) {
+                    if row_slots.len() < end_col {
+                        row_slots.resize(end_col, None);
+                    }
+                    for slot in &mut row_slots[visual_col..end_col] {
                         *slot = Some(placement_index);
                     }
                 }
-                visual_col += colspan;
+                visual_col = end_col;
             }
         }
 
-        (col_count, placements, occupancy)
+        for row_slots in &mut occupancy {
+            if row_slots.len() < max_cols {
+                row_slots.resize(max_cols, None);
+            }
+        }
+
+        (max_cols, placements, occupancy)
     }
 
     /// Returns the [`TableCellPlacement`] for the stored `(row_index, cell_index)` cell.

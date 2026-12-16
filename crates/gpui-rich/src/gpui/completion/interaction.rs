@@ -260,29 +260,22 @@ impl RichDocumentView {
             return false;
         };
 
-        let Some(block_text) = self
-            .document
-            .find_block(block_id)
-            .and_then(|block| block.kind.inline_content())
-            .map(|inline| inline.text.clone())
-        else {
+        let Some(block) = self.document.find_block(block_id) else {
             self.dismiss_completion(cx);
             return false;
         };
-        let Some(block_kind) = self
-            .document
-            .find_block(block_id)
-            .map(|block| block.kind.clone())
-        else {
+        let Some(inline) = block.kind.inline_content() else {
             self.dismiss_completion(cx);
             return false;
         };
+        let block_text = &inline.text;
+        let block_kind = &block.kind;
 
         // 1. Find best matching prefix trigger (closest trigger_start to the caret), merging all
         // providers that match the exact same prefix and start offset.
         let mut best_prefix: Option<(DetectedTrigger, Vec<usize>)> = None;
         for (provider_index, registered) in self.completion.providers.iter().enumerate() {
-            if !registered.provider.block_scope().matches(&block_kind) {
+            if !registered.provider.block_scope().matches(block_kind) {
                 continue;
             }
             for trigger in registered.provider.triggers() {
@@ -293,7 +286,7 @@ impl RichDocumentView {
                     closed_by,
                 } = trigger
                     && let Some(detected) = match_prefix_trigger(
-                        &block_text,
+                        block_text,
                         caret_offset,
                         prefix.as_ref(),
                         *boundary,
@@ -348,11 +341,11 @@ impl RichDocumentView {
             Some(prefix_match)
         } else if manual_invoke || continuing_manual.is_some() {
             let detected =
-                continuing_manual.or_else(|| match_manual_trigger(&block_text, caret_offset));
+                continuing_manual.or_else(|| match_manual_trigger(block_text, caret_offset));
             detected.and_then(|detected| {
                 let mut indices = Vec::new();
                 for (provider_index, registered) in self.completion.providers.iter().enumerate() {
-                    if !registered.provider.block_scope().matches(&block_kind) {
+                    if !registered.provider.block_scope().matches(block_kind) {
                         continue;
                     }
                     if registered.provider.triggers().iter().any(|trigger| {
@@ -370,13 +363,13 @@ impl RichDocumentView {
             // 3. Automatic word-prefix triggers (for example code block symbol completions).
             let mut word_match: Option<(DetectedTrigger, Vec<usize>)> = None;
             for (provider_index, registered) in self.completion.providers.iter().enumerate() {
-                if !registered.provider.block_scope().matches(&block_kind) {
+                if !registered.provider.block_scope().matches(block_kind) {
                     continue;
                 }
                 for trigger in registered.provider.triggers() {
                     if let CompletionTrigger::WordPrefix { min_chars } = trigger
                         && let Some(detected) =
-                            match_word_prefix_trigger(&block_text, caret_offset, *min_chars)
+                            match_word_prefix_trigger(block_text, caret_offset, *min_chars)
                     {
                         match &mut word_match {
                             None => word_match = Some((detected, vec![provider_index])),
@@ -402,7 +395,9 @@ impl RichDocumentView {
 
         let query = block_text
             .get(detected.query_start..detected.caret_offset)
-            .unwrap_or("");
+            .unwrap_or("")
+            .to_owned();
+        let query = query.as_str();
 
         let same_session = self
             .completion
@@ -447,7 +442,7 @@ impl RichDocumentView {
             session_id,
             query_revision,
             block_id,
-            block_kind: &block_kind,
+            block_kind,
             trigger: detected.trigger.clone(),
             query,
             trigger_start: detected.trigger_start,

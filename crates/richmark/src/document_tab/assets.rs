@@ -56,16 +56,71 @@ fn is_http_url(value: &str) -> bool {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn fetch_http_image(asset_id: &ImageAssetId, url: &str) -> Result<ImageAssetData, ImageAssetError> {
+fn http_fetch_agent() -> &'static ureq::Agent {
+    use std::sync::OnceLock;
     use std::time::Duration;
 
-    const MAX_REMOTE_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
-    const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(15)))
+            .build();
+        ureq::Agent::new_with_config(config)
+    })
+}
 
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(REQUEST_TIMEOUT))
-        .build();
-    let agent = ureq::Agent::new_with_config(config);
+#[cfg(not(target_family = "wasm"))]
+fn http_probe_agent() -> &'static ureq::Agent {
+    use std::sync::OnceLock;
+    use std::time::Duration;
+
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(10)))
+            .build();
+        ureq::Agent::new_with_config(config)
+    })
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn spawn_blocking_result<T: Send + 'static>(
+    asset_id: ImageAssetId,
+    work: impl FnOnce() -> Result<T, ImageAssetError> + Send + 'static,
+) -> Pin<Box<dyn Future<Output = Result<T, ImageAssetError>> + Send + 'static>> {
+    let (sender, receiver) = async_channel::bounded(1);
+    if let Err(error) = std::thread::Builder::new()
+        .name("richmark-http-asset".to_owned())
+        .spawn(move || {
+            let result = work();
+            if sender.send_blocking(result).is_err() {
+                // Caller dropped the asset future before the HTTP request finished.
+            }
+        })
+    {
+        return Box::pin(async move {
+            Err(ImageAssetError::provider_with_cause(
+                asset_id,
+                format!("failed to spawn HTTP asset thread: {error}"),
+                error,
+            ))
+        });
+    }
+    Box::pin(async move {
+        receiver.recv().await.unwrap_or_else(|_| {
+            Err(ImageAssetError::provider(
+                asset_id,
+                "HTTP asset worker cancelled",
+            ))
+        })
+    })
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn fetch_http_image(asset_id: &ImageAssetId, url: &str) -> Result<ImageAssetData, ImageAssetError> {
+    const MAX_REMOTE_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+
+    let agent = http_fetch_agent();
 
     let response = agent.get(url).call().map_err(|error| match error {
         ureq::Error::StatusCode(404) => ImageAssetError::not_found(asset_id.clone()),
@@ -121,15 +176,10 @@ fn probe_http_image_dimensions(
     url: &str,
 ) -> Result<Option<ImageDimensions>, ImageAssetError> {
     use std::io::Read as _;
-    use std::time::Duration;
 
-    const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
     const EXPANDED_PROBE_BYTES: usize = 256 * 1024;
 
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(PROBE_TIMEOUT))
-        .build();
-    let agent = ureq::Agent::new_with_config(config);
+    let agent = http_probe_agent();
 
     let fetch_prefix = |range_end: Option<usize>,
                         max_read: usize|
@@ -218,8 +268,11 @@ impl AssetProvider for RichmarkAssetProvider {
         let raw = asset_id.as_str().trim();
         if is_http_url(raw) {
             let requested_id = asset_id.clone();
+            let fallback_id = asset_id.clone();
             let url = raw.to_owned();
-            return Box::pin(async move { fetch_http_image(&requested_id, &url) });
+            return spawn_blocking_result(fallback_id, move || {
+                fetch_http_image(&requested_id, &url)
+            });
         }
 
         let base_dir = self
@@ -239,8 +292,11 @@ impl AssetProvider for RichmarkAssetProvider {
         let raw = asset_id.as_str().trim();
         if is_http_url(raw) {
             let requested_id = asset_id.clone();
+            let fallback_id = asset_id.clone();
             let url = raw.to_owned();
-            return Box::pin(async move { probe_http_image_dimensions(&requested_id, &url) });
+            return spawn_blocking_result(fallback_id, move || {
+                probe_http_image_dimensions(&requested_id, &url)
+            });
         }
 
         let base_dir = self
@@ -394,9 +450,11 @@ mod tests {
     fn poll_ready<T>(mut future: Pin<Box<dyn Future<Output = T> + Send>>) -> T {
         let waker = Waker::noop();
         let mut context = Context::from_waker(waker);
-        match future.as_mut().poll(&mut context) {
-            Poll::Ready(value) => value,
-            Poll::Pending => panic!("expected synchronous file load future to resolve immediately"),
+        loop {
+            match future.as_mut().poll(&mut context) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::sleep(std::time::Duration::from_millis(1)),
+            }
         }
     }
 

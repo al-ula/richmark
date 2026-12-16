@@ -72,19 +72,29 @@ impl RichDocumentView {
             return;
         }
 
-        let mut shaper = GpuiShaper::with_extensions(window, &self.extensions)
-            .with_components(&self.document.components)
-            .with_optional_font_resolver(self.font_resolver.as_deref())
-            .with_ui_font_family(self.last_ui_font_family.clone())
-            .with_image_assets(&self.asset_cache, self.asset_provider.is_some())
-            .with_image_dimensions(&self.premeasurement.image_dimensions);
-        let hit = self.flow.hit_test_canvas(
-            canvas_point,
-            &self.document,
-            viewport_width,
-            self.zoom,
-            &mut shaper,
-        );
+        let hit = if self.dragging && event.dragging() {
+            let mut shaper = GpuiShaper::with_extensions(window, &self.extensions)
+                .with_components(&self.document.components)
+                .with_optional_font_resolver(self.font_resolver.as_deref())
+                .with_ui_font_family(self.last_ui_font_family.clone())
+                .with_image_assets(&self.asset_cache, self.asset_provider.is_some())
+                .with_image_dimensions(&self.premeasurement.image_dimensions);
+            self.flow.hit_test_canvas(
+                canvas_point,
+                &self.document,
+                viewport_width,
+                self.zoom,
+                &mut shaper,
+            )
+        } else {
+            // Visible blocks are already laid out in cache; avoid constructing GpuiShaper on hover.
+            self.flow.hit_test_canvas_if_cached(
+                canvas_point,
+                &self.document,
+                viewport_width,
+                self.zoom,
+            )
+        };
         let hit = self.map_source_canvas_hit(canvas_point.y, hit);
 
         if let Some(origin) = self.drag_origin
@@ -292,10 +302,12 @@ impl RichDocumentView {
         if let Some(anchor) = self.drag_anchor_pos.clone() {
             let next_selection =
                 selection_from_drag_positions(&self.document, anchor, hit.pos, hit.affinity);
-            self.dispatch_command(
-                RichCommand::SetSelection(Some(Box::new(next_selection))),
-                cx,
-            );
+            if self.selection.as_ref() != Some(&next_selection) {
+                self.dispatch_command(
+                    RichCommand::SetSelection(Some(Box::new(next_selection))),
+                    cx,
+                );
+            }
         }
     }
 

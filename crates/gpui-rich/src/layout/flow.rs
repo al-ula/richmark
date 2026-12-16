@@ -469,6 +469,7 @@ pub struct FlowLayout<B: GlyphBackend> {
     height_index: HeightIndex,
     metrics: Vec<BlockMetrics>,
     visibility: Vec<bool>,
+    next_visible: Vec<usize>,
     heading_collapse_overrides: Arc<HashMap<BlockId, bool>>,
     source_hidden_blocks: Vec<std::ops::Range<usize>>,
     list_markers: Vec<Option<String>>,
@@ -488,6 +489,13 @@ pub struct FlowLayout<B: GlyphBackend> {
     last_margins_pt: Edges,
     style_override: Option<StyleSheet>,
     presentation_dirty: bool,
+    sync_dirty: bool,
+    synced_doc_generation: u64,
+    synced_doc_len: usize,
+    synced_viewport_width_bits: u32,
+    synced_zoom_bits: u32,
+    synced_config: DocumentLayoutConfig,
+    synced_stylesheet: StyleSheet,
     image_dimensions: HashMap<ImageAssetId, Size>,
     leaf_height_estimator: Option<LeafHeightEstimator>,
 }
@@ -499,6 +507,7 @@ impl<B: GlyphBackend> Default for FlowLayout<B> {
             height_index: HeightIndex::default(),
             metrics: Vec::new(),
             visibility: Vec::new(),
+            next_visible: Vec::new(),
             source_hidden_blocks: Vec::new(),
             list_markers: Vec::new(),
             block_ids: Vec::new(),
@@ -518,6 +527,13 @@ impl<B: GlyphBackend> Default for FlowLayout<B> {
             style_override: None,
             heading_collapse_overrides: Arc::default(),
             presentation_dirty: false,
+            sync_dirty: true,
+            synced_doc_generation: 0,
+            synced_doc_len: 0,
+            synced_viewport_width_bits: 0,
+            synced_zoom_bits: 0,
+            synced_config: DocumentLayoutConfig::default(),
+            synced_stylesheet: StyleSheet::default(),
             image_dimensions: HashMap::new(),
             leaf_height_estimator: None,
         }
@@ -555,7 +571,12 @@ impl<B: GlyphBackend> FlowLayout<B> {
                 if hidden.is_empty() {
                     return true;
                 }
-                let Some(top_index) = doc.top_level_index(leaf.id) else {
+                let Some(top_index) = self
+                    .id_to_index
+                    .get(&leaf.id)
+                    .copied()
+                    .or_else(|| doc.top_level_index(leaf.id))
+                else {
                     return true;
                 };
                 !hidden.iter().any(|range| range.contains(&top_index))
@@ -566,12 +587,14 @@ impl<B: GlyphBackend> FlowLayout<B> {
     /// Sets a per-view heading collapse override without mutating document state.
     pub fn set_heading_collapsed_override(&mut self, block_id: BlockId, collapsed: bool) {
         Arc::make_mut(&mut self.heading_collapse_overrides).insert(block_id, collapsed);
+        self.sync_dirty = true;
     }
 
     /// Clears all per-view heading collapse overrides.
     pub fn clear_heading_collapsed_overrides(&mut self) {
         if !self.heading_collapse_overrides.is_empty() {
             self.heading_collapse_overrides = Arc::default();
+            self.sync_dirty = true;
         }
     }
 

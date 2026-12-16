@@ -73,32 +73,45 @@ fn can_close_delimiter(marker_byte: u8, before: Option<char>, after: Option<char
     }
 }
 
+pub(super) enum DelimitedScan<'a> {
+    Matched(&'a str, usize),
+    NotOpener,
+    NoCloserToEof,
+}
+
 /// Parses an emphasis, strong, or GFM strikethrough delimited span using CommonMark flanking rules.
 pub(super) fn parse_delimited<'a>(
     input: &'a str,
     marker: &str,
     prev_char: Option<char>,
-) -> Option<(&'a str, usize)> {
-    let marker_byte = *marker.as_bytes().first()?;
+) -> DelimitedScan<'a> {
+    let Some(marker_byte) = marker.as_bytes().first().copied() else {
+        return DelimitedScan::NotOpener;
+    };
     let open_run = input
         .bytes()
         .take_while(|&byte| byte == marker_byte)
         .count();
     if open_run < marker.len() {
-        return None;
+        return DelimitedScan::NotOpener;
     }
     // GFM strikethrough only allows exact 1 or 2 tilde runs.
     if marker_byte == b'~' && (open_run > 2 || open_run != marker.len()) {
-        return None;
+        return DelimitedScan::NotOpener;
     }
-    let after_open = input.get(marker.len()..)?;
-    let first_after = after_open.chars().next()?;
+    let Some(after_open) = input.get(marker.len()..) else {
+        return DelimitedScan::NotOpener;
+    };
+    let Some(first_after) = after_open.chars().next() else {
+        return DelimitedScan::NotOpener;
+    };
     if !can_open_delimiter(marker_byte, prev_char, Some(first_after)) {
-        return None;
+        return DelimitedScan::NotOpener;
     }
 
     let bytes = after_open.as_bytes();
     let mut cursor = 0usize;
+    let mut unmatched_ticks = 0u64;
     while cursor < bytes.len() {
         match bytes[cursor] {
             b'\\' => {
@@ -111,13 +124,20 @@ pub(super) fn parse_delimited<'a>(
                 cursor += 1;
             }
             b'`' => {
-                if let Some((_, code_len)) = parse_code_span(&after_open[cursor..]) {
+                let tick_len = bytes[cursor..]
+                    .iter()
+                    .take_while(|&&byte| byte == b'`')
+                    .count();
+                let tick_bit = (tick_len < 64).then_some(1u64 << tick_len);
+                if tick_bit.is_some_and(|bit| unmatched_ticks & bit != 0) {
+                    cursor += tick_len;
+                } else if let Some((_, code_len)) = parse_code_span(&after_open[cursor..]) {
                     cursor += code_len;
                 } else {
-                    cursor += bytes[cursor..]
-                        .iter()
-                        .take_while(|&&byte| byte == b'`')
-                        .count();
+                    if let Some(bit) = tick_bit {
+                        unmatched_ticks |= bit;
+                    }
+                    cursor += tick_len;
                 }
             }
             byte if byte == marker_byte => {
@@ -135,17 +155,21 @@ pub(super) fn parse_delimited<'a>(
                         .get(cursor + marker.len()..)
                         .and_then(|s| s.chars().next());
                     if can_close_delimiter(marker_byte, before_close, after_close) {
-                        let inner = after_open.get(..cursor)?;
-                        return Some((inner, marker.len() + cursor + marker.len()));
+                        let Some(inner) = after_open.get(..cursor) else {
+                            return DelimitedScan::NoCloserToEof;
+                        };
+                        return DelimitedScan::Matched(inner, marker.len() + cursor + marker.len());
                     }
                 }
                 cursor += run;
             }
             _ => {
-                let ch = after_open[cursor..].chars().next()?;
+                let Some(ch) = after_open[cursor..].chars().next() else {
+                    break;
+                };
                 cursor += ch.len_utf8();
             }
         }
     }
-    None
+    DelimitedScan::NoCloserToEof
 }

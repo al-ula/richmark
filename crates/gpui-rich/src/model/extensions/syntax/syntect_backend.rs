@@ -151,6 +151,23 @@ fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
         .filter(|syntax| syntax.name != "Plain Text")
 }
 
+fn cached_semantic_name(scope: Scope) -> Option<&'static str> {
+    use std::sync::RwLock;
+
+    static SCOPE_NAMES: OnceLock<RwLock<HashMap<Scope, Option<&'static str>>>> = OnceLock::new();
+    let cache = SCOPE_NAMES.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Ok(guard) = cache.read()
+        && let Some(&name) = guard.get(&scope)
+    {
+        return name;
+    }
+    let resolved = semantic_name(scope);
+    if let Ok(mut guard) = cache.write() {
+        guard.insert(scope, resolved);
+    }
+    resolved
+}
+
 fn parse(syntax: &SyntaxReference, text: &str) -> Vec<SyntaxHighlightSpan> {
     let syntaxes = syntax_set();
     let mut parser = ParseState::new(syntax);
@@ -165,10 +182,11 @@ fn parse(syntax: &SyntaxReference, text: &str) -> Vec<SyntaxHighlightSpan> {
                 return;
             }
             // Innermost semantic scope wins so string/comment delimiters inherit their container.
-            let name =
-                scopes.scopes.iter().rev().find_map(|scope| {
-                    *names.entry(*scope).or_insert_with(|| semantic_name(*scope))
-                });
+            let name = scopes.scopes.iter().rev().find_map(|scope| {
+                *names
+                    .entry(*scope)
+                    .or_insert_with(|| cached_semantic_name(*scope))
+            });
             if let Some(name) = name {
                 match highlights.last_mut() {
                     Some(last) if last.range.end == range.start && last.name == name => {

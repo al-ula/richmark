@@ -2,7 +2,9 @@
 /// of `input`. Returns `(decoded_string, bytes_consumed)`.
 pub(in crate::markdown::codec) fn parse_html_entity(input: &str) -> Option<(String, usize)> {
     let rest = input.strip_prefix('&')?;
-    let semi = rest.find(';')?;
+    // Cap scan at 33 bytes so unmatched `&` characters never scan to EOF (O(1) instead of O(N)).
+    let scan_end = rest.floor_char_boundary(rest.len().min(33));
+    let semi = rest[..scan_end].find(';')?;
     if semi == 0 || semi > 32 {
         return None;
     }

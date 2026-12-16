@@ -360,7 +360,7 @@ pub struct DirectoryWatcher {
 impl DirectoryWatcher {
     /// Creates a new directory watcher and returns its async receiver of changed path batches.
     pub fn new() -> notify::Result<(Self, Receiver<Vec<PathBuf>>)> {
-        let (sender, receiver) = async_channel::unbounded();
+        let (sender, receiver) = async_channel::bounded(256);
         let watcher = create_directory_watcher(sender)?;
         Ok((
             Self {
@@ -375,7 +375,13 @@ impl DirectoryWatcher {
     pub fn sync_directories(&mut self, desired_dirs: &[PathBuf]) {
         let desired_set: HashSet<PathBuf> = desired_dirs
             .iter()
-            .map(|path| normalize_directory_path(path))
+            .map(|path| {
+                if self.watched_dirs.contains(path) {
+                    path.clone()
+                } else {
+                    normalize_directory_path(path)
+                }
+            })
             .collect();
 
         let to_remove: Vec<PathBuf> = self
@@ -487,24 +493,12 @@ fn read_directory_children(directory: &Path) -> std::io::Result<Vec<DirectoryChi
         });
     }
 
-    children.sort_by(|left, right| {
-        let left_rank = match left.kind {
+    children.sort_by_cached_key(|child| {
+        let rank = match child.kind {
             DirectoryEntryKind::Directory => 0u8,
             DirectoryEntryKind::File => 1u8,
         };
-        let right_rank = match right.kind {
-            DirectoryEntryKind::Directory => 0u8,
-            DirectoryEntryKind::File => 1u8,
-        };
-        left_rank
-            .cmp(&right_rank)
-            .then_with(|| {
-                left.name
-                    .as_ref()
-                    .to_lowercase()
-                    .cmp(&right.name.as_ref().to_lowercase())
-            })
-            .then_with(|| left.name.as_ref().cmp(right.name.as_ref()))
+        (rank, child.name.as_ref().to_lowercase(), child.name.clone())
     });
 
     Ok(children)
@@ -518,6 +512,7 @@ fn create_directory_watcher(sender: Sender<Vec<PathBuf>>) -> notify::Result<Reco
                     && !event.paths.is_empty()
                     && let Err(error) = sender.try_send(event.paths)
                     && !error.is_closed()
+                    && !error.is_full()
                 {
                     eprintln!("richmark: failed to forward directory watch event: {error}");
                 }

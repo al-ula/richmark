@@ -498,8 +498,8 @@ pub use selection_and_document_queries::ExportDocumentDynamic;
 pub(crate) use selection_and_document_queries::compute_active_table_context;
 use selection_and_document_queries::{
     ModelClipboardFormatter, active_text_selection, collect_document_stats,
-    collect_outline_entries, collect_resolved_styles, covered_leaf_ranges, first_pos_in_table_cell,
-    mark_state_from_styles, resolve_active_inline_style, uniform_or_mixed,
+    collect_outline_entries, first_pos_in_table_cell, resolve_active_inline_style,
+    visit_covered_leaf_blocks,
 };
 
 mod formatting;

@@ -229,6 +229,40 @@ fn push_text_run<S: TextShaper, FFlush>(
     });
 }
 
+pub(super) fn measure_items_range_width<B: GlyphBackend>(
+    items: &[ShapedItem<B>],
+    range: Range<usize>,
+) -> f32 {
+    if range.is_empty() {
+        return 0.0;
+    }
+    let first = items.partition_point(|item| item.doc_range().end <= range.start);
+    let last = first + items[first..].partition_point(|item| item.doc_range().start < range.end);
+    let mut total_width = 0.0f32;
+    for item in &items[first..last] {
+        let ir = item.doc_range();
+        let s = ir.start.max(range.start);
+        let e = ir.end.min(range.end);
+        if s >= e {
+            continue;
+        }
+        match item {
+            ShapedItem::Text {
+                doc_range, segment, ..
+            } => {
+                let x_s = segment.x_at_byte(s - doc_range.start);
+                let x_e = segment.x_at_byte(e - doc_range.start);
+                total_width += (x_e - x_s).abs();
+            }
+            ShapedItem::InlineBox { metrics, .. } => {
+                total_width += metrics.width;
+            }
+            ShapedItem::Tab { .. } | ShapedItem::HardBreak { .. } => {}
+        }
+    }
+    total_width
+}
+
 pub(super) fn slice_items_range<B: GlyphBackend>(
     items: &[ShapedItem<B>],
     range: Range<usize>,

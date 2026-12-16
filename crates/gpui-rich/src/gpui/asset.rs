@@ -226,6 +226,88 @@ pub trait AssetProvider: Send + Sync + 'static {
     }
 }
 
+/// Decodes up to `max_bytes` of an inline `data:image/...` bundled URI without decoding the
+/// entire payload, returning `(format, bytes, truncated)` for header-only dimension probing.
+pub(crate) fn decode_bundled_image_prefix(
+    asset_id: &ImageAssetId,
+    max_bytes: usize,
+) -> Result<(ImageFormat, Vec<u8>, bool), ImageAssetError> {
+    const BASE64: GeneralPurpose = GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
+    );
+
+    let invalid_uri = || {
+        ImageAssetError::decode(
+            asset_id.clone(),
+            "expected an image data URI (data:image/<format>[;base64],...)",
+        )
+    };
+    let ImageAssetSource::Bundled(uri) = asset_id.source() else {
+        return Err(invalid_uri());
+    };
+    let (metadata, payload) = uri
+        .get(5..)
+        .and_then(|body| body.split_once(','))
+        .ok_or_else(invalid_uri)?;
+    if payload.is_empty() {
+        return Err(invalid_uri());
+    }
+
+    let mut parts = metadata.split(';');
+    let media_type = parts.next().unwrap_or_default().trim();
+    let is_base64 = parts.any(|param| param.trim().eq_ignore_ascii_case("base64"));
+
+    let (bytes, truncated) = if is_base64 {
+        // Round up to a 4-character base64 quantum boundary so partial prefix decoding is exact.
+        let max_b64_chars = max_bytes.div_ceil(3).saturating_mul(4);
+        let mut prefix = Vec::with_capacity(max_b64_chars.min(payload.len()));
+        let mut truncated = false;
+        for byte in payload.bytes() {
+            if byte.is_ascii_whitespace() {
+                continue;
+            }
+            if prefix.len() >= max_b64_chars {
+                truncated = true;
+                break;
+            }
+            prefix.push(byte);
+        }
+        if truncated {
+            let aligned = prefix.len() - (prefix.len() % 4);
+            prefix.truncate(aligned);
+        }
+        let decoded = BASE64.decode(&prefix).map_err(|error| {
+            ImageAssetError::decode_with_cause(
+                asset_id.clone(),
+                "invalid base64 image payload",
+                error,
+            )
+        })?;
+        (decoded, truncated)
+    } else {
+        let mut truncated = false;
+        let slice = if payload.len() > max_bytes.saturating_mul(3) {
+            truncated = true;
+            let mut end = max_bytes.saturating_mul(3).min(payload.len());
+            while end > 0 && !payload.is_char_boundary(end) {
+                end -= 1;
+            }
+            &payload[..end]
+        } else {
+            payload
+        };
+        (percent_decode_bytes(slice), truncated)
+    };
+
+    let format = infer_image_format_from_media_type(media_type)
+        .or_else(|| infer_image_format_from_bytes(&bytes))
+        .ok_or_else(|| {
+            ImageAssetError::decode(asset_id.clone(), "unsupported bundled image media type")
+        })?;
+    Ok((format, bytes, truncated))
+}
+
 /// Decodes an inline `data:image/...` bundled URI into raw [`ImageAssetData`].
 pub fn decode_bundled_image(asset_id: &ImageAssetId) -> Result<ImageAssetData, ImageAssetError> {
     const BASE64: GeneralPurpose = GeneralPurpose::new(

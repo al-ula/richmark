@@ -1,7 +1,7 @@
 //! Fast header-only dimension probing for encoded image assets.
 
 use super::{
-    ImageAssetData, ImageAssetError, decode_bundled_image, infer_image_format,
+    ImageAssetError, decode_bundled_image_prefix, infer_image_format,
     infer_image_format_from_bytes, resolve_local_file_candidates,
 };
 use crate::model::inline::ImageAssetId;
@@ -48,22 +48,19 @@ pub fn probe_image_dimensions_from_bytes(
     }
 }
 
-/// Probes intrinsic dimensions for a bundled `data:image/...` URI without rasterizing or decoding pixels.
+/// Probes intrinsic dimensions for a bundled `data:image/...` URI by decoding only its header prefix.
 pub fn probe_bundled_image_dimensions(
     asset_id: &ImageAssetId,
 ) -> Result<Option<ImageDimensions>, ImageAssetError> {
-    match decode_bundled_image(asset_id)? {
-        ImageAssetData::Encoded { format, bytes } => {
-            Ok(probe_image_dimensions_from_bytes(Some(format), &bytes))
-        }
-        ImageAssetData::Decoded(image) => {
-            let native = image.size(0);
-            Ok(ImageDimensions::new(
-                native.width.0 as f32,
-                native.height.0 as f32,
-            ))
-        }
+    let (format, bytes, truncated) = decode_bundled_image_prefix(asset_id, INITIAL_PROBE_BYTES)?;
+    if let Some(dimensions) = probe_image_dimensions_from_bytes(Some(format), &bytes) {
+        return Ok(Some(dimensions));
     }
+    if truncated {
+        let (format, bytes, _) = decode_bundled_image_prefix(asset_id, MAX_PROBE_BYTES)?;
+        return Ok(probe_image_dimensions_from_bytes(Some(format), &bytes));
+    }
+    Ok(None)
 }
 
 /// Probes intrinsic dimensions for a local image file by reading only its header bytes.

@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::any::{Any, type_name};
 use std::borrow::Cow;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Failure returned when reading or serializing a [`CustomPayload`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,9 +95,12 @@ impl Default for CustomPayload {
 }
 
 impl CustomPayload {
-    /// Creates an empty (`null`) payload.
+    /// Creates an empty (`null`) payload backed by a shared static `Arc`.
     pub fn empty() -> Self {
-        Self(PayloadInner::Raw(Arc::new(serde_json::Value::Null)))
+        static EMPTY_NULL: OnceLock<Arc<serde_json::Value>> = OnceLock::new();
+        Self(PayloadInner::Raw(Arc::clone(
+            EMPTY_NULL.get_or_init(|| Arc::new(serde_json::Value::Null)),
+        )))
     }
 
     /// Wraps a strongly typed host struct in an `Arc` without converting to JSON.
@@ -112,6 +115,9 @@ impl CustomPayload {
 
     /// Wraps a raw JSON value.
     pub fn from_json(value: serde_json::Value) -> Self {
+        if value.is_null() {
+            return Self::empty();
+        }
         Self(PayloadInner::Raw(Arc::new(value)))
     }
 
