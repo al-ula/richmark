@@ -7,13 +7,15 @@ use super::subcommands::{
 };
 use crate::RichmarkApp;
 use crate::app::commands::{
-    ActiveExternalChangePending, ActiveOutlineHeadings, ActiveSidebarPanel, ActiveTabIsBinary,
-    ActiveTabIsReadOnly, AlwaysShowTabBar, CloseTab, CollapsibleHeadings, FooterVisible,
-    HardBreakMarkersVisible, NewTab, OpenFile, OpenKeymap, OpenSettings, Save, SidebarOpen,
-    SidebarPanel, SoftBreaksVisible, SourceRevealed, ToggleSidebar, ToggleSourceMode,
+    ActiveExternalChangePending, ActiveFrontmatterDisplay, ActiveFrontmatterView,
+    ActiveOutlineHeadings, ActiveSidebarPanel, ActiveTabIsBinary, ActiveTabIsReadOnly,
+    AlwaysShowTabBar, CloseTab, CollapsibleHeadings, FooterVisible, HardBreakMarkersVisible,
+    NewTab, OpenFile, OpenKeymap, OpenSettings, Save, SidebarOpen, SidebarPanel, SoftBreaksVisible,
+    SourceRevealed, ToggleSidebar, ToggleSourceMode,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::app::commands::{OpenDirectoryPath, RecentDirectories, RecentFiles, SaveAs};
+use crate::frontmatter::{FrontmatterCardView, FrontmatterDisplayMode};
 use gpui_kit::App;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Disableable as _;
@@ -307,6 +309,8 @@ fn append_view_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &s
     let footer_visible = app.query(FooterVisible, context);
     let always_show_tab_bar = app.query(AlwaysShowTabBar, context);
     let collapsible_headings = app.query(CollapsibleHeadings, context);
+    let frontmatter_display = app.query(ActiveFrontmatterDisplay, context);
+    let frontmatter_view = app.query(ActiveFrontmatterView, context);
     let soft_breaks_visible = app.query(SoftBreaksVisible, context);
     let hard_break_markers_visible = app.query(HardBreakMarkersVisible, context);
     let active_is_binary = app.query(ActiveTabIsBinary, context);
@@ -396,6 +400,39 @@ fn append_view_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &s
         &["fold", "collapse", "headings"],
         LauncherAction::SetCollapsibleHeadings(!collapsible_headings),
     );
+
+    for mode in FrontmatterDisplayMode::ALL {
+        let label = format!("Frontmatter: {}", mode.label());
+        group.push(
+            &label,
+            CommandItem::new()
+                .label(label.clone())
+                .icon(IconName::ChevronRight)
+                .checked(frontmatter_display == mode),
+            &["frontmatter", "yaml", "toml", "properties", "metadata"],
+            LauncherAction::SetFrontmatterDisplay(mode),
+        );
+    }
+
+    for card_view in FrontmatterCardView::ALL {
+        let label = format!("Frontmatter View: {}", card_view.label());
+        group.push(
+            &label,
+            CommandItem::new()
+                .label(label.clone())
+                .icon(IconName::Code)
+                .checked(frontmatter_view == card_view),
+            &[
+                "frontmatter",
+                "yaml",
+                "toml",
+                "properties",
+                "fields",
+                "source",
+            ],
+            LauncherAction::SetFrontmatterView(card_view),
+        );
+    }
 
     group.push(
         "Toggle Soft Breaks",

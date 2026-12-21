@@ -24,6 +24,7 @@ use super::source::paragraphs::{
 };
 use super::source::tables::parse_source_markdown_table;
 use super::{MarkdownCodecConfig, MarkdownSourcePresentation};
+use crate::frontmatter::{FrontmatterData, FrontmatterSpec, detect_frontmatter_in_lines};
 use gpui_rich::model::anchors::footnote_body_kind;
 use gpui_rich::model::block::{BlockId, BlockKind, BlockNode, Document, ListId, ListKind};
 use gpui_rich::model::extensions::equation::{EquationBlockData, EquationBlockSpec};
@@ -60,8 +61,31 @@ pub(super) fn parse_markdown_blocks(
     }
 
     let mut ordered_restarts = Vec::new();
-    let mut blocks =
-        parse_markdown_blocks_with_links(lines, config, &links, document, &mut ordered_restarts);
+    let mut blocks = Vec::new();
+    let content_start = if config.frontmatter
+        && let Some(frontmatter) = detect_frontmatter_in_lines(lines)
+    {
+        let body = lines
+            .get(1..frontmatter.end_line.saturating_sub(1))
+            .map(|slice| slice.join("\n"))
+            .unwrap_or_default();
+        let id = document.alloc_block_id();
+        blocks.push(BlockNode::new(
+            id,
+            BlockKind::leaf::<FrontmatterSpec>(FrontmatterData::new(frontmatter.format, body)),
+            BlockStyle::default().with_spacing(Some(0.0), Some(12.0)),
+        ));
+        frontmatter.end_line
+    } else {
+        0
+    };
+    blocks.extend(parse_markdown_blocks_with_links(
+        lines.get(content_start..).unwrap_or(&[]),
+        config,
+        &links,
+        document,
+        &mut ordered_restarts,
+    ));
     for (body_block_id, body_lines) in footnote_entries {
         let line_refs: Vec<&str> = body_lines.iter().map(String::as_str).collect();
         let mut children = parse_markdown_blocks_with_links(
@@ -420,6 +444,32 @@ pub(super) fn project_markdown_source_with_links(
     let mut active_list: Option<(u8, ListId)> = None;
     let mut previous_was_footnote = false;
     let mut line = 0;
+    if config.frontmatter
+        && let Some(frontmatter) = detect_frontmatter_in_lines(&lines)
+    {
+        if presentation.hide_frontmatter {
+            projection
+                .protected_hidden_lines
+                .push(0..frontmatter.end_line);
+        } else {
+            let body = lines
+                .get(1..frontmatter.end_line.saturating_sub(1))
+                .map(|slice| slice.join("\n"))
+                .unwrap_or_default();
+            let block = BlockNode::new(
+                BlockId(0),
+                BlockKind::leaf::<FrontmatterSpec>(FrontmatterData::new(frontmatter.format, body)),
+                BlockStyle::default().with_spacing(Some(0.0), Some(12.0)),
+            );
+            projection.blocks.push(SourceBlockPresentation {
+                lines: 0..frontmatter.end_line,
+                block,
+                interaction: SourceBlockInteraction::Interactive,
+                mapping: SourceBlockMapping::Opaque,
+            });
+        }
+        line = frontmatter.end_line;
+    }
     while let Some(&text) = lines.get(line) {
         let trimmed = text.trim();
         if let Some((next_line, is_footnote)) = project_source_definition_lines(

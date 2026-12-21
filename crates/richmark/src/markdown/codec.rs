@@ -85,6 +85,8 @@ pub struct MarkdownSourcePresentation {
     pub paragraph_mode: bool,
     /// Render soft breaks as line breaks instead of spaces within projected paragraphs.
     pub show_soft_breaks: bool,
+    /// Hide leading YAML/TOML frontmatter in formatted mode while preserving it in source.
+    pub hide_frontmatter: bool,
     projection_cache: Option<incremental::CachedProjection>,
 }
 
@@ -98,6 +100,12 @@ impl MarkdownSourcePresentation {
     /// Changes soft-break display without changing paragraph boundaries or source edits.
     pub fn with_visible_soft_breaks(mut self, visible: bool) -> Self {
         self.show_soft_breaks = visible;
+        self
+    }
+
+    /// Hides leading YAML/TOML frontmatter in formatted mode when `hidden` is `true`.
+    pub fn with_hidden_frontmatter(mut self, hidden: bool) -> Self {
+        self.hide_frontmatter = hidden;
         self
     }
 
@@ -210,6 +218,9 @@ pub struct MarkdownCodecConfig {
     /// When `true` (default), `[[target]]`, `[[target|alias]]`, and `[[target#heading]]`
     /// wikilinks decode into `wikilink:` links and round-trip back to `[[...]]`.
     pub wikilinks: bool,
+    /// When `true` (default), leading YAML (`---`) and TOML (`+++`) frontmatter blocks
+    /// decode into [`crate::frontmatter::FrontmatterSpec`] blocks and round-trip cleanly.
+    pub frontmatter: bool,
 }
 
 impl Default for MarkdownCodecConfig {
@@ -218,6 +229,7 @@ impl Default for MarkdownCodecConfig {
             mermaid_fences: true,
             math_expressions: true,
             wikilinks: true,
+            frontmatter: true,
         }
     }
 }

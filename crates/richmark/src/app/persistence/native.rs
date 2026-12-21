@@ -528,6 +528,8 @@ mod tests {
             soft_breaks_visible: true,
             hard_break_markers_visible: false,
             collapsible_headings: false,
+            frontmatter_display: crate::frontmatter::FrontmatterDisplayMode::Hidden,
+            frontmatter_view: crate::frontmatter::FrontmatterCardView::Source,
             status_metric: StatusMetric::Characters,
             launch_behavior: LaunchBehavior::NewDocument,
             launch_targets_override_session: false,

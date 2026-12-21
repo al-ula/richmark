@@ -6,13 +6,15 @@ use crate::RichmarkApp;
 #[cfg(not(target_family = "wasm"))]
 use crate::app::commands::LaunchTargetsOverrideSession;
 use crate::app::commands::{
-    ActiveLaunchBehavior, ActivePresentationSettings, ActiveStatusMetric, AlwaysShowTabBar,
-    AppCommand, CollapsibleHeadings, FooterVisible, HardBreakMarkersVisible, LaunchBehavior,
-    SoftBreaksVisible, ThemeSelection, ThemeSettings, ThemeSettingsSnapshot,
+    ActiveFrontmatterDisplay, ActiveFrontmatterView, ActiveLaunchBehavior,
+    ActivePresentationSettings, ActiveStatusMetric, AlwaysShowTabBar, AppCommand,
+    CollapsibleHeadings, FooterVisible, HardBreakMarkersVisible, LaunchBehavior, SoftBreaksVisible,
+    ThemeSelection, ThemeSettings, ThemeSettingsSnapshot,
 };
 use crate::app::persistence::AppSettings;
 use crate::app::presentation::{DocumentLayoutMode, PresentationSettings};
 use crate::document_tab::StatusMetric;
+use crate::frontmatter::{FrontmatterCardView, FrontmatterDisplayMode};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
@@ -118,6 +120,8 @@ pub(super) enum SettingId {
     SoftBreaks,
     HardBreakMarkers,
     CollapsibleHeadings,
+    FrontmatterDisplay,
+    FrontmatterView,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -328,6 +332,20 @@ pub(super) const SETTING_ITEMS: &[SettingItem] = &[
         title: "Collapsible headings",
         keywords: "fold outline chevron sections headings toggle",
     },
+    SettingItem {
+        id: SettingId::FrontmatterDisplay,
+        category: SettingsCategory::Editor,
+        section: SettingsSection::Structure,
+        title: "Frontmatter",
+        keywords: "frontmatter yaml toml properties metadata header card expanded collapsed hidden",
+    },
+    SettingItem {
+        id: SettingId::FrontmatterView,
+        category: SettingsCategory::Editor,
+        section: SettingsSection::Structure,
+        title: "Frontmatter view",
+        keywords: "frontmatter yaml toml properties fields source editor default view",
+    },
 ];
 
 pub(super) struct SettingsSnapshot {
@@ -341,6 +359,8 @@ pub(super) struct SettingsSnapshot {
     pub(super) soft_breaks_visible: bool,
     pub(super) hard_break_markers_visible: bool,
     pub(super) collapsible_headings: bool,
+    pub(super) frontmatter_display: FrontmatterDisplayMode,
+    pub(super) frontmatter_view: FrontmatterCardView,
     pub(super) presentation: PresentationSettings,
 }
 
@@ -357,6 +377,8 @@ impl SettingsSnapshot {
             soft_breaks_visible: app.query(SoftBreaksVisible, context),
             hard_break_markers_visible: app.query(HardBreakMarkersVisible, context),
             collapsible_headings: app.query(CollapsibleHeadings, context),
+            frontmatter_display: app.query(ActiveFrontmatterDisplay, context),
+            frontmatter_view: app.query(ActiveFrontmatterView, context),
             presentation: app.query(ActivePresentationSettings, context),
         }
     }
@@ -404,6 +426,10 @@ impl SettingsSnapshot {
             SettingId::CollapsibleHeadings => {
                 self.collapsible_headings != defaults.collapsible_headings
             }
+            SettingId::FrontmatterDisplay => {
+                self.frontmatter_display != defaults.frontmatter_display
+            }
+            SettingId::FrontmatterView => self.frontmatter_view != defaults.frontmatter_view,
         }
     }
 
@@ -469,6 +495,12 @@ impl SettingsSnapshot {
             SettingId::CollapsibleHeadings => Some(AppCommand::SetCollapsibleHeadings(
                 defaults.collapsible_headings,
             )),
+            SettingId::FrontmatterDisplay => Some(AppCommand::SetFrontmatterDisplay(
+                defaults.frontmatter_display,
+            )),
+            SettingId::FrontmatterView => {
+                Some(AppCommand::SetFrontmatterView(defaults.frontmatter_view))
+            }
         }
     }
 }
@@ -602,6 +634,11 @@ fn item_subtitle(id: SettingId, snapshot: &SettingsSnapshot) -> Option<SharedStr
         }
         SettingId::PageSize if snapshot.presentation.layout_mode == DocumentLayoutMode::Fill => {
             Some("Applies in Paper and Paged modes".into())
+        }
+        SettingId::FrontmatterView
+            if snapshot.frontmatter_display == FrontmatterDisplayMode::Hidden =>
+        {
+            Some("Applies when frontmatter is shown".into())
         }
         _ => None,
     }

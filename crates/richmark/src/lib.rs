@@ -11,6 +11,7 @@ pub mod document_tab;
 #[cfg(not(target_family = "wasm"))]
 pub mod file_watcher;
 mod flowchart;
+pub mod frontmatter;
 #[cfg(not(target_family = "wasm"))]
 pub mod ipc;
 pub mod markdown;

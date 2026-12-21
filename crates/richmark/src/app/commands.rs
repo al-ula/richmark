@@ -6,6 +6,7 @@ use super::presentation::{DocumentLayoutMode, PageSizePreset, PresentationSettin
 use crate::RichmarkApp;
 use crate::book::BacklinkEntry;
 use crate::document_tab::{DocumentStats, OutlineHeading, StatusMetric};
+use crate::frontmatter::{FrontmatterCardView, FrontmatterDisplayMode};
 use gpui_kit::component::ThemeMode;
 use gpui_kit::{App, SharedString};
 use gpui_rich::gpui::view::{ExtensionRequest, ViewQuery};
@@ -74,6 +75,10 @@ pub enum AppCommand {
     SetHardBreakMarkersVisible(bool),
     /// Enable or disable collapsible heading chevrons in Rich mode.
     SetCollapsibleHeadings(bool),
+    /// Configure how YAML/TOML frontmatter is displayed in Rich mode.
+    SetFrontmatterDisplay(FrontmatterDisplayMode),
+    /// Configure the default body view (`Fields` or `Source`) for expanded frontmatter cards.
+    SetFrontmatterView(FrontmatterCardView),
     /// Configure whether a primary launch restores the previous session or opens a blank document.
     SetLaunchBehavior(LaunchBehavior),
     /// Configure whether launching with a file or folder skips restoring the previous session.
@@ -314,6 +319,28 @@ impl AppQuery for CollapsibleHeadings {
 
     fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
         app.collapsible_headings()
+    }
+}
+
+/// How YAML/TOML frontmatter is displayed in Rich mode.
+pub struct ActiveFrontmatterDisplay;
+
+impl AppQuery for ActiveFrontmatterDisplay {
+    type Output = FrontmatterDisplayMode;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.frontmatter_display()
+    }
+}
+
+/// Default body view for expanded frontmatter cards.
+pub struct ActiveFrontmatterView;
+
+impl AppQuery for ActiveFrontmatterView {
+    type Output = FrontmatterCardView;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.frontmatter_view()
     }
 }
 

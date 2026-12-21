@@ -9,6 +9,7 @@ pub use self::wikilinks::{
 use super::MarkdownCodecConfig;
 use super::inline::decode_entities_in_string;
 use super::source::edits::{is_code_fence_close, parse_code_fence_open};
+use crate::frontmatter::detect_frontmatter_in_lines;
 use gpui_rich::model::anchors::AnchorId;
 use gpui_rich::model::style::LinkTarget;
 use std::collections::HashMap;
@@ -386,7 +387,13 @@ pub(super) fn collect_document_definitions(
     let mut references = HashMap::new();
     let mut footnotes = Vec::new();
     let mut seen_footnotes = HashMap::new();
-    let mut index = 0usize;
+    let mut index = if config.frontmatter
+        && let Some(frontmatter) = detect_frontmatter_in_lines(lines)
+    {
+        frontmatter.end_line
+    } else {
+        0usize
+    };
 
     while index < lines.len() {
         let trimmed = lines[index].trim();

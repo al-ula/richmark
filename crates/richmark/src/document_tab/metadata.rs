@@ -1,4 +1,5 @@
 use crate::document_tab::{DocumentStats, OutlineHeading};
+use crate::frontmatter::{detect_frontmatter_in_str, strip_frontmatter_str};
 use crate::markdown::codec::parse_wikilink;
 use gpui_kit::SharedString;
 use std::collections::HashMap;
@@ -59,9 +60,10 @@ fn resolve_footnote_definition_offset(source: &str, target_label: &str) -> Optio
         return None;
     }
     let mut active_fence: Option<(char, usize)> = None;
-    let mut offset = 0usize;
+    let mut offset = detect_frontmatter_in_str(source).map_or(0usize, |span| span.byte_end);
+    let body = source.get(offset..).unwrap_or("");
 
-    for raw_line in source.split_inclusive('\n') {
+    for raw_line in body.split_inclusive('\n') {
         let line = raw_line.trim_end_matches(['\r', '\n']);
         let trimmed_start = line.trim_start_matches(' ');
         let leading_spaces = line.len().saturating_sub(trimmed_start.len());
@@ -156,9 +158,10 @@ fn hex_nibble(byte: u8) -> Option<u8> {
 pub fn extract_outline_headings(source: &str) -> Vec<OutlineHeading> {
     let mut headings = Vec::new();
     let mut active_fence: Option<(char, usize)> = None;
-    let mut offset = 0usize;
+    let mut offset = detect_frontmatter_in_str(source).map_or(0usize, |span| span.byte_end);
+    let body = source.get(offset..).unwrap_or("");
 
-    for raw_line in source.split_inclusive('\n') {
+    for raw_line in body.split_inclusive('\n') {
         let line = raw_line.trim_end_matches(['\r', '\n']);
         let trimmed_start = line.trim_start_matches(' ');
         let leading_spaces = line.len().saturating_sub(trimmed_start.len());
@@ -566,8 +569,9 @@ pub fn compute_document_stats(source: &str, cursor_byte_offset: usize) -> Docume
         }
     }
 
-    let words = source.split_whitespace().count();
-    let characters = source.chars().count();
+    let body = strip_frontmatter_str(source);
+    let words = body.split_whitespace().count();
+    let characters = body.chars().count();
 
     DocumentStats {
         line,

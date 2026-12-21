@@ -2,14 +2,15 @@
 
 use crate::RichmarkApp;
 use crate::app::commands::{
-    ActivePresentationSettings, ActiveTabIsBinary, ActiveTabIsReadOnly, AlwaysShowTabBar,
-    AppCommand, CloseTab, CollapsibleHeadings, FooterVisible, NewTab, OpenCommandLauncher,
-    OpenFile, OpenKeymap, OpenSettings, Save, SidebarOpen, SourceRevealed, ToggleSidebar,
-    ToggleSourceMode,
+    ActiveFrontmatterDisplay, ActivePresentationSettings, ActiveTabIsBinary, ActiveTabIsReadOnly,
+    AlwaysShowTabBar, AppCommand, CloseTab, CollapsibleHeadings, FooterVisible, NewTab,
+    OpenCommandLauncher, OpenFile, OpenKeymap, OpenSettings, Save, SidebarOpen, SourceRevealed,
+    ToggleSidebar, ToggleSourceMode,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::app::commands::{OpenDirectoryPath, RecentDirectories, RecentFiles, SaveAs};
 use crate::app::presentation::{DocumentLayoutMode, PageSizePreset};
+use crate::frontmatter::FrontmatterDisplayMode;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -28,6 +29,7 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
     let sidebar_open = app.query(SidebarOpen, context);
     let source_revealed = app.query(SourceRevealed, context);
     let collapsible_headings = app.query(CollapsibleHeadings, context);
+    let frontmatter_display = app.query(ActiveFrontmatterDisplay, context);
     let footer_visible = app.query(FooterVisible, context);
     let always_show_tab_bar = app.query(AlwaysShowTabBar, context);
     let presentation = app.query(ActivePresentationSettings, context);
@@ -221,6 +223,21 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
                         })
                         .checked(collapsible_headings),
                     )
+                    .submenu("Frontmatter", window, context, {
+                        let frontmatter_app = view_app.clone();
+                        move |menu, _, _| {
+                            FrontmatterDisplayMode::ALL
+                                .into_iter()
+                                .fold(menu, |menu, mode| {
+                                    menu.item(
+                                        command_item(mode.label(), &frontmatter_app, move || {
+                                            AppCommand::SetFrontmatterDisplay(mode)
+                                        })
+                                        .checked(frontmatter_display == mode),
+                                    )
+                                })
+                        }
+                    })
                     .separator()
                     .item(
                         PopupMenuItem::new("Sidebar")

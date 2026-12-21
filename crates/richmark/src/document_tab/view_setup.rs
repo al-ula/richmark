@@ -2,6 +2,7 @@
 
 use crate::book::BookIndexHandle;
 use crate::flowchart::FlowchartBackend;
+use crate::frontmatter::FrontmatterExtension;
 use crate::pickers::footnote::FootnotePickerExtension;
 use crate::pickers::media::MediaPickerExtension;
 use crate::pickers::table::TablePickerExtension;
@@ -40,6 +41,9 @@ pub(crate) fn configure_document_view(
     let mermaid = MermaidExtension::builtin().with_flowchart_backend(FlowchartBackend);
     if let Err(error) = view.install_mermaid_with(mermaid, view_context) {
         log_registration_error("mermaid extension", &error);
+    }
+    if let Err(error) = view.install_extension(FrontmatterExtension::new(), view_context) {
+        log_registration_error("frontmatter extension", &error);
     }
     if let Err(error) = view.install_extension(TablePickerExtension::new(), view_context) {
         log_registration_error("table picker extension", &error);

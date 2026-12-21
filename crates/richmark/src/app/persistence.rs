@@ -15,6 +15,7 @@ mod worker;
 use super::commands::{LaunchBehavior, SidebarPanel, ThemeSelection};
 use super::presentation::PresentationSettings;
 use crate::document_tab::StatusMetric;
+use crate::frontmatter::{FrontmatterCardView, FrontmatterDisplayMode};
 use gpui_kit::{Bounds, Point, Size, WindowBounds, px};
 #[cfg(not(target_family = "wasm"))]
 pub use native::SessionLock;
@@ -55,6 +56,10 @@ pub struct AppSettings {
     pub hard_break_markers_visible: bool,
     /// Whether headings can be collapsed in Rich mode.
     pub collapsible_headings: bool,
+    /// How YAML/TOML frontmatter is displayed in Rich mode.
+    pub frontmatter_display: FrontmatterDisplayMode,
+    /// Default body view for expanded frontmatter cards.
+    pub frontmatter_view: FrontmatterCardView,
     /// Active document metric shown in the footer status bar.
     pub status_metric: StatusMetric,
     /// Startup behavior when launching a primary session.
@@ -77,6 +82,8 @@ impl Default for AppSettings {
             soft_breaks_visible: false,
             hard_break_markers_visible: false,
             collapsible_headings: true,
+            frontmatter_display: FrontmatterDisplayMode::default(),
+            frontmatter_view: FrontmatterCardView::default(),
             status_metric: StatusMetric::default(),
             launch_behavior: LaunchBehavior::default(),
             launch_targets_override_session: true,
@@ -506,6 +513,8 @@ mod tests {
             soft_breaks_visible: true,
             hard_break_markers_visible: true,
             collapsible_headings: false,
+            frontmatter_display: FrontmatterDisplayMode::Collapsed,
+            frontmatter_view: FrontmatterCardView::Source,
             status_metric: StatusMetric::WordsAndCharacters,
             launch_behavior: LaunchBehavior::NewDocument,
             launch_targets_override_session: false,

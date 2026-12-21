@@ -72,6 +72,8 @@ pub struct RichmarkApp {
     soft_breaks_visible: bool,
     hard_break_markers_visible: bool,
     collapsible_headings: bool,
+    frontmatter_display: crate::frontmatter::FrontmatterDisplayMode,
+    frontmatter_view: crate::frontmatter::FrontmatterCardView,
     status_metric: StatusMetric,
     launch_behavior: LaunchBehavior,
     launch_targets_override_session: bool,
@@ -267,6 +269,8 @@ impl RichmarkApp {
             soft_breaks_visible: false,
             hard_break_markers_visible: false,
             collapsible_headings: true,
+            frontmatter_display: crate::frontmatter::FrontmatterDisplayMode::default(),
+            frontmatter_view: crate::frontmatter::FrontmatterCardView::default(),
             status_metric: StatusMetric::default(),
             launch_behavior: LaunchBehavior::default(),
             launch_targets_override_session: true,
@@ -330,6 +334,8 @@ impl RichmarkApp {
                 | AppCommand::SetSoftBreaksVisible(_)
                 | AppCommand::SetHardBreakMarkersVisible(_)
                 | AppCommand::SetCollapsibleHeadings(_)
+                | AppCommand::SetFrontmatterDisplay(_)
+                | AppCommand::SetFrontmatterView(_)
                 | AppCommand::SetLaunchBehavior(_)
                 | AppCommand::SetLaunchTargetsOverrideSession(_)
                 | AppCommand::SetStatusMetric(_)
@@ -479,6 +485,20 @@ impl RichmarkApp {
                     self.collapsible_headings = defaults.collapsible_headings;
                     for tab in &mut self.tabs {
                         tab.set_collapsible_headings(defaults.collapsible_headings, context);
+                    }
+                    changed = true;
+                }
+                if self.frontmatter_display != defaults.frontmatter_display {
+                    self.frontmatter_display = defaults.frontmatter_display;
+                    for tab in &self.tabs {
+                        tab.set_frontmatter_display(defaults.frontmatter_display, context);
+                    }
+                    changed = true;
+                }
+                if self.frontmatter_view != defaults.frontmatter_view {
+                    self.frontmatter_view = defaults.frontmatter_view;
+                    for tab in &self.tabs {
+                        tab.set_frontmatter_view(defaults.frontmatter_view, context);
                     }
                     changed = true;
                 }
@@ -788,6 +808,28 @@ impl RichmarkApp {
                 context.notify();
                 CommandOutcome::Executed
             }
+            AppCommand::SetFrontmatterDisplay(display) => {
+                if self.frontmatter_display == display {
+                    return CommandOutcome::NoOp;
+                }
+                self.frontmatter_display = display;
+                for tab in &self.tabs {
+                    tab.set_frontmatter_display(display, context);
+                }
+                context.notify();
+                CommandOutcome::Executed
+            }
+            AppCommand::SetFrontmatterView(view_mode) => {
+                if self.frontmatter_view == view_mode {
+                    return CommandOutcome::NoOp;
+                }
+                self.frontmatter_view = view_mode;
+                for tab in &self.tabs {
+                    tab.set_frontmatter_view(view_mode, context);
+                }
+                context.notify();
+                CommandOutcome::Executed
+            }
             AppCommand::SetLaunchBehavior(behavior) => {
                 if self.launch_behavior == behavior {
                     return CommandOutcome::NoOp;
@@ -1066,6 +1108,14 @@ impl RichmarkApp {
         self.collapsible_headings
     }
 
+    pub(crate) fn frontmatter_display(&self) -> crate::frontmatter::FrontmatterDisplayMode {
+        self.frontmatter_display
+    }
+
+    pub(crate) fn frontmatter_view(&self) -> crate::frontmatter::FrontmatterCardView {
+        self.frontmatter_view
+    }
+
     pub(crate) fn status_metric(&self) -> StatusMetric {
         self.status_metric
     }
@@ -1182,6 +1232,8 @@ impl RichmarkApp {
         );
         tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
         tab.set_collapsible_headings(self.collapsible_headings, context);
+        tab.set_frontmatter_display(self.frontmatter_display, context);
+        tab.set_frontmatter_view(self.frontmatter_view, context);
         tab.apply_presentation(&self.presentation, context);
         self.attach_tab_persistence(&mut tab, context);
         tab

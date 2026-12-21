@@ -58,6 +58,11 @@ impl MarkdownSourcePresentation {
         self
     }
 
+    pub(crate) fn with_hidden_frontmatter(mut self, hidden: bool) -> Self {
+        self.presentation = self.presentation.with_hidden_frontmatter(hidden);
+        self
+    }
+
     pub(crate) fn with_hard_break_markers(mut self, visible: Rc<Cell<bool>>) -> Self {
         self.hard_break_markers = visible;
         self

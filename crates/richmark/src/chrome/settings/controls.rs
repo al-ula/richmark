@@ -14,6 +14,7 @@ use crate::app::presentation::{
     MIN_PARAGRAPH_SPACING_PT, MIN_UI_FONT_SIZE_PX, PageSizePreset,
 };
 use crate::document_tab::StatusMetric;
+use crate::frontmatter::{FrontmatterCardView, FrontmatterDisplayMode};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
@@ -530,6 +531,61 @@ pub(super) fn render_setting_control(
                 })
                 .into_any_element()
         }
+        SettingId::FrontmatterDisplay => {
+            let selected_index = match snapshot.frontmatter_display {
+                FrontmatterDisplayMode::Expanded => 0,
+                FrontmatterDisplayMode::Collapsed => 1,
+                FrontmatterDisplayMode::Hidden => 2,
+            };
+            let target_app = app.clone();
+            TabBar::new("settings-frontmatter-display")
+                .segmented()
+                .small()
+                .selected_index(selected_index)
+                .on_click(move |index: &usize, window, application| {
+                    let display = match index {
+                        1 => FrontmatterDisplayMode::Collapsed,
+                        2 => FrontmatterDisplayMode::Hidden,
+                        _ => FrontmatterDisplayMode::Expanded,
+                    };
+                    dispatch_setting(
+                        &target_app,
+                        AppCommand::SetFrontmatterDisplay(display),
+                        window,
+                        application,
+                    );
+                })
+                .child(Tab::new().label("Expanded"))
+                .child(Tab::new().label("Collapsed"))
+                .child(Tab::new().label("Hidden"))
+                .into_any_element()
+        }
+        SettingId::FrontmatterView => {
+            let selected_index = match snapshot.frontmatter_view {
+                FrontmatterCardView::Fields => 0,
+                FrontmatterCardView::Source => 1,
+            };
+            let target_app = app.clone();
+            TabBar::new("settings-frontmatter-view")
+                .segmented()
+                .small()
+                .selected_index(selected_index)
+                .on_click(move |index: &usize, window, application| {
+                    let card_view = match index {
+                        1 => FrontmatterCardView::Source,
+                        _ => FrontmatterCardView::Fields,
+                    };
+                    dispatch_setting(
+                        &target_app,
+                        AppCommand::SetFrontmatterView(card_view),
+                        window,
+                        application,
+                    );
+                })
+                .child(Tab::new().label("Fields"))
+                .child(Tab::new().label("Source"))
+                .into_any_element()
+        }
     }
 }
 
@@ -554,6 +610,8 @@ pub(super) fn dispatch_setting_command(
             AppCommand::SetHardBreakMarkersVisible(*visible)
         }
         AppCommand::SetCollapsibleHeadings(enabled) => AppCommand::SetCollapsibleHeadings(*enabled),
+        AppCommand::SetFrontmatterDisplay(display) => AppCommand::SetFrontmatterDisplay(*display),
+        AppCommand::SetFrontmatterView(card_view) => AppCommand::SetFrontmatterView(*card_view),
         AppCommand::SetLaunchBehavior(behavior) => AppCommand::SetLaunchBehavior(*behavior),
         AppCommand::SetLaunchTargetsOverrideSession(override_session) => {
             AppCommand::SetLaunchTargetsOverrideSession(*override_session)

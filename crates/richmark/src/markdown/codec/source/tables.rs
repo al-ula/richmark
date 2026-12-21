@@ -9,6 +9,7 @@ use super::paragraphs::{
     code_fence_language_range, is_source_paragraph_continuation, is_source_paragraph_line,
     source_paragraph_break, split_table_row_ranges,
 };
+use crate::frontmatter::FrontmatterSpec;
 use gpui_rich::model::block::{
     BlockKind, BlockNode, ColumnSpec, Document, TableBlock, TableBorderStyle, TableCell, TableRow,
 };
@@ -363,6 +364,28 @@ pub(crate) fn serialize_markdown_source_block(
 ) -> Option<Vec<SourceEdit>> {
     if lines.is_empty() || lines.end > source.lines().len() {
         return None;
+    }
+    if let Ok(frontmatter) = block.read_data::<FrontmatterSpec>() {
+        let close_line = lines.end.checked_sub(1)?;
+        if close_line <= lines.start {
+            return None;
+        }
+        let line_break = source.line_break_at(lines.start);
+        let normalized = frontmatter
+            .source
+            .replace("\r\n", "\n")
+            .replace('\n', line_break);
+        let body_start = source.lines().get(lines.start + 1)?.start;
+        let body_end = source.lines().get(close_line)?.start;
+        let replacement = if normalized.is_empty() {
+            String::new()
+        } else {
+            format!("{normalized}{line_break}")
+        };
+        return Some(vec![SourceEdit {
+            range: body_start..body_end,
+            text: replacement,
+        }]);
     }
     for codec in &presentation.custom_fences {
         if let Some(body) = (codec.serialize)(block) {

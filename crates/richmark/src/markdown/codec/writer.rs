@@ -1,3 +1,4 @@
+use crate::frontmatter::{FRONTMATTER_KIND, FrontmatterData};
 use crate::markdown::codec::{MarkdownCodecConfig, decode_wikilink_href, format_wikilink_markdown};
 use gpui_rich::model::anchors::{AnchorId, FOOTNOTE_BODY_KIND, footnote_reference_id_from_payload};
 use gpui_rich::model::block::{
@@ -209,6 +210,18 @@ fn encode_markdown_blocks(
                 if kind.as_ref() == block_kinds::HORIZONTAL_RULE {
                     output.push_str(line_prefix);
                     output.push_str("---");
+                } else if config.frontmatter
+                    && kind.as_ref() == FRONTMATTER_KIND
+                    && let Ok(frontmatter) = data.try_as_typed::<FrontmatterData>()
+                {
+                    let rendered = frontmatter.to_delimited_markdown();
+                    for (line_idx, line) in rendered.split('\n').enumerate() {
+                        if line_idx > 0 {
+                            output.push('\n');
+                        }
+                        output.push_str(line_prefix);
+                        output.push_str(line);
+                    }
                 } else if config.mermaid_fences
                     && kind.as_ref() == MERMAID_KIND
                     && let Ok(mermaid) = data.try_as_typed::<MermaidData>()

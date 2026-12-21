@@ -2,6 +2,7 @@
 
 use crate::RichmarkApp;
 use crate::app::commands::{AppCommand, SidebarPanel, ThemeSelection};
+use crate::frontmatter::{FrontmatterCardView, FrontmatterDisplayMode};
 use crate::slash_commands::InsertCodeBlock;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ThemeMode;
@@ -206,6 +207,8 @@ pub(super) enum LauncherAction {
     SetAlwaysShowTabBar(bool),
     CycleStatusMetric,
     SetCollapsibleHeadings(bool),
+    SetFrontmatterDisplay(FrontmatterDisplayMode),
+    SetFrontmatterView(FrontmatterCardView),
     SetSoftBreaksVisible(bool),
     SetHardBreakMarkersVisible(bool),
     OpenSettings,
@@ -317,6 +320,20 @@ pub(super) fn execute_action(
         LauncherAction::SetCollapsibleHeadings(enabled) => {
             app.dispatch_command_in_window(
                 AppCommand::SetCollapsibleHeadings(enabled),
+                window,
+                app_context,
+            );
+        }
+        LauncherAction::SetFrontmatterDisplay(display) => {
+            app.dispatch_command_in_window(
+                AppCommand::SetFrontmatterDisplay(display),
+                window,
+                app_context,
+            );
+        }
+        LauncherAction::SetFrontmatterView(card_view) => {
+            app.dispatch_command_in_window(
+                AppCommand::SetFrontmatterView(card_view),
                 window,
                 app_context,
             );

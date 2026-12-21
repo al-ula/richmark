@@ -103,6 +103,8 @@ impl RichmarkApp {
         self.soft_breaks_visible = settings.soft_breaks_visible;
         self.hard_break_markers_visible = settings.hard_break_markers_visible;
         self.collapsible_headings = settings.collapsible_headings;
+        self.frontmatter_display = settings.frontmatter_display;
+        self.frontmatter_view = settings.frontmatter_view;
         self.status_metric = settings.status_metric;
         self.launch_behavior = settings.launch_behavior;
         self.launch_targets_override_session = settings.launch_targets_override_session;
@@ -116,6 +118,8 @@ impl RichmarkApp {
             tab.set_soft_breaks_visible(self.soft_breaks_visible, context);
             tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
             tab.set_collapsible_headings(self.collapsible_headings, context);
+            tab.set_frontmatter_display(self.frontmatter_display, context);
+            tab.set_frontmatter_view(self.frontmatter_view, context);
             tab.apply_presentation(&self.presentation, context);
         }
     }
@@ -269,6 +273,8 @@ impl RichmarkApp {
                                 context,
                             );
                             tab.set_collapsible_headings(self.collapsible_headings, context);
+                            tab.set_frontmatter_display(self.frontmatter_display, context);
+                            tab.set_frontmatter_view(self.frontmatter_view, context);
                             tab.apply_presentation(&self.presentation, context);
                             if entry.is_preview {
                                 tab.set_preview(true);
@@ -313,6 +319,8 @@ impl RichmarkApp {
                     tab.set_recovery_id(Some(snapshot.id));
                     tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
                     tab.set_collapsible_headings(self.collapsible_headings, context);
+                    tab.set_frontmatter_display(self.frontmatter_display, context);
+                    tab.set_frontmatter_view(self.frontmatter_view, context);
                     tab.apply_presentation(&self.presentation, context);
                     if entry.source_revealed {
                         tab.set_source_revealed(true, &self.presentation, context);
@@ -382,6 +390,8 @@ impl RichmarkApp {
                 );
                 tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
                 tab.set_collapsible_headings(self.collapsible_headings, context);
+                tab.set_frontmatter_display(self.frontmatter_display, context);
+                tab.set_frontmatter_view(self.frontmatter_view, context);
                 tab.apply_presentation(&self.presentation, context);
                 if entry.source_revealed {
                     tab.set_source_revealed(true, &self.presentation, context);
@@ -464,6 +474,8 @@ impl RichmarkApp {
             soft_breaks_visible: self.soft_breaks_visible,
             hard_break_markers_visible: self.hard_break_markers_visible,
             collapsible_headings: self.collapsible_headings,
+            frontmatter_display: self.frontmatter_display,
+            frontmatter_view: self.frontmatter_view,
             status_metric: self.status_metric,
             launch_behavior: self.launch_behavior,
             launch_targets_override_session: self.launch_targets_override_session,

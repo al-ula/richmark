@@ -2,6 +2,7 @@
 
 use super::metadata::{clamp_to_char_boundary, extract_outline_headings};
 use super::types::{DocumentStats, OutlineHeading};
+use crate::frontmatter::strip_frontmatter_str;
 use gpui_rich::model::source::SourceBuffer;
 use std::cell::RefCell;
 
@@ -37,9 +38,9 @@ impl DocumentTabCache {
                 (words, characters)
             }
             _ => {
-                let text = buffer.text();
-                let words = text.split_whitespace().count();
-                let characters = text.chars().count();
+                let body = strip_frontmatter_str(buffer.text());
+                let words = body.split_whitespace().count();
+                let characters = body.chars().count();
                 self.counts = Some((revision, words, characters));
                 (words, characters)
             }

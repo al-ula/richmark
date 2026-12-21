@@ -2,6 +2,7 @@
 
 use super::super::inline::parse_markdown_inline_math;
 use super::super::source::edits::{is_code_fence_close, parse_code_fence_open};
+use crate::frontmatter::detect_frontmatter_in_str;
 use gpui_rich::model::style::LinkTarget;
 use std::ops::Range;
 
@@ -184,9 +185,10 @@ pub fn scan_wikilinks_in_markdown(source: &str) -> Vec<ScannedWikilink> {
     let mut found = Vec::new();
     let mut active_fence: Option<(char, usize)> = None;
     let mut in_display_math = false;
-    let mut offset = 0usize;
+    let mut offset = detect_frontmatter_in_str(source).map_or(0usize, |span| span.byte_end);
+    let body = source.get(offset..).unwrap_or("");
 
-    for raw_line in source.split_inclusive('\n') {
+    for raw_line in body.split_inclusive('\n') {
         let line = raw_line.trim_end_matches(['\r', '\n']);
         let trimmed = line.trim();
 

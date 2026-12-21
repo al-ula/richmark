@@ -424,6 +424,8 @@ impl RichmarkApp {
         );
         tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
         tab.set_collapsible_headings(self.collapsible_headings, context);
+        tab.set_frontmatter_display(self.frontmatter_display, context);
+        tab.set_frontmatter_view(self.frontmatter_view, context);
         tab.apply_presentation(&self.presentation, context);
         self.attach_tab_persistence(&mut tab, context);
         #[cfg(not(target_family = "wasm"))]

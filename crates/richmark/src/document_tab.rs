@@ -1,6 +1,10 @@
 //! Per-tab document state, editor initialization, and live document statistics.
 
 use crate::book::BookIndexHandle;
+use crate::frontmatter::{
+    FrontmatterCardView, FrontmatterDisplayMode, SetFrontmatterCardDefaults,
+    detect_frontmatter_in_str,
+};
 use crate::markdown::source::MarkdownSourcePresentation;
 use gpui_kit::{App, AppContext as _, Context, Entity, SharedString, Subscription};
 use gpui_rich::gpui::view::{
@@ -32,7 +36,10 @@ struct EditorTabState {
     document_view: Entity<RichDocumentView>,
     document_path: Rc<RefCell<Option<PathBuf>>>,
     book_index: BookIndexHandle,
+    soft_breaks_visible: Cell<bool>,
     hard_break_markers: Rc<Cell<bool>>,
+    frontmatter_display: Cell<FrontmatterDisplayMode>,
+    frontmatter_view: Cell<FrontmatterCardView>,
     cache: cache::CachedTabMetrics,
     _observer: Subscription,
     _change_observer: Option<Subscription>,
@@ -102,6 +109,11 @@ impl DocumentTab {
         let document_path_for_presentation = Rc::clone(&document_path);
         let book_index_for_view = book_index.clone();
         let book_index_for_presentation = book_index.clone();
+        let initial_caret = if open_in_source_mode {
+            0
+        } else {
+            detect_frontmatter_in_str(&source).map_or(0, |span| span.byte_end)
+        };
         let document_view = context.new(|view_context| {
             let mut view = RichDocumentView::new_source(SourceBuffer::new(source), view_context);
             view.configure(
@@ -145,7 +157,7 @@ impl DocumentTab {
                     view_context,
                 );
             }
-            view.select_source(0, 0, view_context);
+            view.select_source(initial_caret, initial_caret, view_context);
             view
         });
 
@@ -209,7 +221,10 @@ impl DocumentTab {
                 document_view,
                 document_path,
                 book_index,
+                soft_breaks_visible: Cell::new(show_soft_breaks),
                 hard_break_markers,
+                frontmatter_display: Cell::new(FrontmatterDisplayMode::default()),
+                frontmatter_view: Cell::new(FrontmatterCardView::default()),
                 cache: cache::CachedTabMetrics::default(),
                 _observer: observer,
                 _change_observer: None,
@@ -451,17 +466,55 @@ impl DocumentTab {
         let Some(state) = self.editor_state() else {
             return;
         };
+        state.soft_breaks_visible.set(visible);
+        rebuild_source_presentation(state, context);
+    }
+
+    pub(crate) fn set_frontmatter_display<V: 'static>(
+        &self,
+        display: FrontmatterDisplayMode,
+        context: &mut Context<V>,
+    ) {
+        let Some(state) = self.editor_state() else {
+            return;
+        };
+        let previous = state.frontmatter_display.replace(display);
+        let was_hidden = previous == FrontmatterDisplayMode::Hidden;
+        let is_hidden = display == FrontmatterDisplayMode::Hidden;
+        if was_hidden != is_hidden {
+            rebuild_source_presentation(state, context);
+        }
+        let default_view = state.frontmatter_view.get();
         state.document_view.update(context, |view, view_context| {
-            view.set_source_presentation(
-                Some(Box::new(
-                    MarkdownSourcePresentation::default()
-                        .with_visible_soft_breaks(visible)
-                        .with_hard_break_markers(Rc::clone(&state.hard_break_markers))
-                        .with_book_context(
-                            state.book_index.clone(),
-                            Rc::clone(&state.document_path),
-                        ),
-                )),
+            view.dispatch_extension_command(
+                SetFrontmatterCardDefaults {
+                    default_collapsed: display == FrontmatterDisplayMode::Collapsed,
+                    default_view,
+                    reset_overrides: true,
+                },
+                view_context,
+            );
+        });
+    }
+
+    pub(crate) fn set_frontmatter_view<V: 'static>(
+        &self,
+        card_view: FrontmatterCardView,
+        context: &mut Context<V>,
+    ) {
+        let Some(state) = self.editor_state() else {
+            return;
+        };
+        state.frontmatter_view.set(card_view);
+        let default_collapsed =
+            state.frontmatter_display.get() == FrontmatterDisplayMode::Collapsed;
+        state.document_view.update(context, |view, view_context| {
+            view.dispatch_extension_command(
+                SetFrontmatterCardDefaults {
+                    default_collapsed,
+                    default_view: card_view,
+                    reset_overrides: true,
+                },
                 view_context,
             );
         });
@@ -888,6 +941,23 @@ fn normalize_tab_path(path: Option<&Path>) -> Option<PathBuf> {
     {
         Some(path.to_path_buf())
     }
+}
+
+fn rebuild_source_presentation<V: 'static>(state: &EditorTabState, context: &mut Context<V>) {
+    let show_soft_breaks = state.soft_breaks_visible.get();
+    let hide_frontmatter = state.frontmatter_display.get() == FrontmatterDisplayMode::Hidden;
+    state.document_view.update(context, |view, view_context| {
+        view.set_source_presentation(
+            Some(Box::new(
+                MarkdownSourcePresentation::default()
+                    .with_visible_soft_breaks(show_soft_breaks)
+                    .with_hidden_frontmatter(hide_frontmatter)
+                    .with_hard_break_markers(Rc::clone(&state.hard_break_markers))
+                    .with_book_context(state.book_index.clone(), Rc::clone(&state.document_path)),
+            )),
+            view_context,
+        );
+    });
 }
 
 fn interaction_policy(read_only: bool, collapsible_headings: bool) -> InteractionPolicy {

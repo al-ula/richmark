@@ -1,11 +1,12 @@
 //! Shared JSON RPC protocol for live Richmark sessions across native IPC and WebAssembly.
 
 use super::commands::{
-    ActiveDocumentStats, ActiveExternalChangePending, ActiveLaunchBehavior, ActiveOutlineHeadings,
-    ActiveSidebarPanel, ActiveStatusMetric, ActiveTabIndex, ActiveTabIsBinary, ActiveTabIsReadOnly,
-    ActiveWindowTitle, AlwaysShowTabBar, AppCommand, CollapsibleHeadings, EditorQuery,
-    FooterVisible, HardBreakMarkersVisible, KeymapSettings, LaunchTargetsOverrideSession,
-    SidebarOpen, SidebarPanel, SoftBreaksVisible, SourceRevealed, TabCount, ThemeSettings,
+    ActiveDocumentStats, ActiveExternalChangePending, ActiveFrontmatterDisplay,
+    ActiveFrontmatterView, ActiveLaunchBehavior, ActiveOutlineHeadings, ActiveSidebarPanel,
+    ActiveStatusMetric, ActiveTabIndex, ActiveTabIsBinary, ActiveTabIsReadOnly, ActiveWindowTitle,
+    AlwaysShowTabBar, AppCommand, CollapsibleHeadings, EditorQuery, FooterVisible,
+    HardBreakMarkersVisible, KeymapSettings, LaunchTargetsOverrideSession, SidebarOpen,
+    SidebarPanel, SoftBreaksVisible, SourceRevealed, TabCount, ThemeSettings,
 };
 #[cfg(not(target_family = "wasm"))]
 use super::commands::{OpenDirectoryPath, RecentDirectories, RecentFiles};
@@ -31,6 +32,8 @@ pub enum RemoteQuery {
     SoftBreaksVisible,
     HardBreakMarkersVisible,
     CollapsibleHeadings,
+    ActiveFrontmatterDisplay,
+    ActiveFrontmatterView,
     ActiveLaunchBehavior,
     LaunchTargetsOverrideSession,
     TabCount,
@@ -130,6 +133,12 @@ pub fn execute_remote_query(
         }
         RemoteQuery::CollapsibleHeadings => {
             serde_json::to_value(app.query(CollapsibleHeadings, context))
+        }
+        RemoteQuery::ActiveFrontmatterDisplay => {
+            serde_json::to_value(app.query(ActiveFrontmatterDisplay, context))
+        }
+        RemoteQuery::ActiveFrontmatterView => {
+            serde_json::to_value(app.query(ActiveFrontmatterView, context))
         }
         RemoteQuery::ActiveLaunchBehavior => {
             serde_json::to_value(app.query(ActiveLaunchBehavior, context))
