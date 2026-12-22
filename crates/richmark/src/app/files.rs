@@ -21,6 +21,9 @@ use std::sync::Arc;
 impl RichmarkApp {
     /// Opens a native file dialog (or browser upload picker on Web) to load a document.
     pub fn prompt_open_document(&mut self, window: &mut Window, context: &mut Context<Self>) {
+        if !self.policy.allows_local_open() {
+            return;
+        }
         #[cfg(not(target_family = "wasm"))]
         {
             let receiver = context.prompt_for_paths(gpui_kit::PathPromptOptions {
@@ -74,27 +77,13 @@ impl RichmarkApp {
         #[cfg(target_family = "wasm")]
         {
             let _ = window;
-            let _ = context;
-            if let Some(browser_window) = web_sys::window() {
-                let host = js_sys::Reflect::get(
-                    browser_window.as_ref(),
-                    &wasm_bindgen::JsValue::from_str("richmark"),
-                );
-                if let Ok(richmark_api) = host
-                    && let Ok(upload_fn) = js_sys::Reflect::get(
-                        &richmark_api,
-                        &wasm_bindgen::JsValue::from_str("uploadDocument"),
-                    )
-                    && let Some(function) =
-                        wasm_bindgen::JsCast::dyn_ref::<js_sys::Function>(&upload_fn)
-                {
-                    if let Err(error) = function.call0(&richmark_api) {
-                        log::error!("richmark: failed to open upload dialog: {error:?}");
-                    }
-                    return;
-                }
+            if let Some(upload) = context
+                .try_global::<crate::web::HostCallbacks>()
+                .and_then(|callbacks| callbacks.upload.as_ref())
+                && let Err(error) = upload.call0(&wasm_bindgen::JsValue::UNDEFINED)
+            {
+                log::error!("richmark: failed to open upload dialog: {error:?}");
             }
-            log::warn!("richmark: upload dialog bridge is not available");
         }
     }
 
@@ -111,7 +100,18 @@ impl RichmarkApp {
             let Some(source) = tab.source(context) else {
                 return CommandOutcome::Unsupported;
             };
-            if let Err(error) = crate::web::download_document(&tab.suggested_save_name(), source) {
+            let Some(download) = context
+                .try_global::<crate::web::HostCallbacks>()
+                .and_then(|callbacks| callbacks.download.as_ref())
+            else {
+                return CommandOutcome::Unsupported;
+            };
+            use wasm_bindgen::JsValue;
+            if let Err(error) = download.call2(
+                &JsValue::UNDEFINED,
+                &JsValue::from_str(&tab.suggested_save_name()),
+                &JsValue::from_str(source),
+            ) {
                 log::error!("richmark: Markdown download failed: {error:?}");
                 self.report_save_error("Could not download the Markdown document.", context);
                 return CommandOutcome::Cancelled;
@@ -160,6 +160,13 @@ impl RichmarkApp {
         window: Option<&mut Window>,
         context: &mut Context<Self>,
     ) -> CommandOutcome {
+        if self
+            .policy
+            .book
+            .is_some_and(|actions| !actions.save || !actions.save_as)
+        {
+            return CommandOutcome::RejectedByPolicy;
+        }
         let Some(tab) = self.tabs.iter().find(|tab| tab.id() == tab_id) else {
             return CommandOutcome::Unsupported;
         };
@@ -305,9 +312,21 @@ impl RichmarkApp {
         check_conflict: bool,
         context: &mut Context<Self>,
     ) -> CommandOutcome {
+        let book = self.policy.book;
+        if book.is_some_and(|actions| !actions.save || (!check_conflict && !actions.save_as)) {
+            return CommandOutcome::RejectedByPolicy;
+        }
+        if book.is_some() && !self.open_directory.as_ref().is_some_and(|directory| {
+            matches!(&location, DocumentLocation::Entry { storage, .. } if storage == directory.location())
+        }) {
+            return CommandOutcome::RejectedByPolicy;
+        }
         let Some(tab) = self.tabs.iter().find(|tab| tab.id() == tab_id) else {
             return CommandOutcome::NoOp;
         };
+        if book.is_some() && tab.is_read_only() {
+            return CommandOutcome::RejectedReadOnly;
+        }
         let Some(source) = tab.source(context).map(str::to_owned) else {
             return CommandOutcome::Unsupported;
         };
@@ -323,7 +342,20 @@ impl RichmarkApp {
             let backend = Arc::clone(directory.backend());
             let storage = directory.location().clone();
             let resolved_location = DocumentLocation::entry(storage, vfs_path.clone());
-            let condition = if check_conflict {
+            let condition = if book.is_some() {
+                if check_conflict {
+                    let Some(revision) = tab.revision().cloned() else {
+                        self.report_save_error(
+                            "The book provider did not supply a file revision.",
+                            context,
+                        );
+                        return CommandOutcome::Cancelled;
+                    };
+                    WriteCondition::IfRevisionMatches(revision)
+                } else {
+                    WriteCondition::CreateNew
+                }
+            } else if check_conflict {
                 WriteCondition::IfContentMatches {
                     saved_bytes: saved_source.into_bytes(),
                     dismissed_external: dismissed_external_source.map(String::into_bytes),
@@ -336,6 +368,7 @@ impl RichmarkApp {
             context
                 .spawn(async move |weak_app, async_app| {
                     if !check_conflict
+                        && book.is_none()
                         && let Some(parent) = vfs_path.parent()
                         && !parent.is_root()
                         && let Err(error) = backend.create_dir(&parent, true).await
@@ -395,7 +428,11 @@ impl RichmarkApp {
                                 context.notify();
                             }
                             app.report_save_error(
-                                "File changed externally. Review the changes or use Save As.",
+                                if book.is_some_and(|actions| !actions.save_as) {
+                                    "File changed externally. Review the changes before saving."
+                                } else {
+                                    "File changed externally. Review the changes or use Save As."
+                                },
                                 context,
                             );
                         }

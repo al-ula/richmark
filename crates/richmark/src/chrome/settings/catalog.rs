@@ -555,11 +555,21 @@ pub(super) fn matches_item(item: &SettingItem, query: &str) -> bool {
         .all(|term| haystack.contains(&term.to_lowercase()))
 }
 
-pub(super) fn count_category_matches(category: SettingsCategory, query: &str) -> usize {
-    SETTING_ITEMS
-        .iter()
-        .filter(|item| item.category == category && matches_item(item, query))
-        .count()
+pub(super) fn setting_is_visible(
+    item: &SettingItem,
+    snapshot: &SettingsSnapshot,
+    policy: &crate::options::SessionPolicy,
+) -> bool {
+    if let Some(command) = snapshot.reset_command(item.id) {
+        return policy.allows_command(&command);
+    }
+    match item.id {
+        #[cfg(target_family = "wasm")]
+        SettingId::ClearWebStorage => policy.allows_command(&AppCommand::ClearWebStorage),
+        #[cfg(not(target_family = "wasm"))]
+        SettingId::ThemeDirectory => policy.allows_command(&AppCommand::OpenThemeDirectory),
+        _ => true,
+    }
 }
 
 pub(super) fn render_setting_item_row(
@@ -703,6 +713,7 @@ fn format_active_storage_subtitle(snapshot: &SettingsSnapshot) -> String {
             None => "Browser Storage".to_owned(),
         },
         Some(StorageLocation::Memory { id }) => format!("Memory ({id})"),
+        Some(StorageLocation::Host { id }) => id.clone(),
         None => "No folder open".to_owned(),
     }
 }

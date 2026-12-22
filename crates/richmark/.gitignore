@@ -1,3 +1,7 @@
 /target
 /web/pkg
 /web/fonts
+/web/session.js
+/web/session.d.ts
+/web/provider.js
+/web/provider.d.ts

@@ -5,6 +5,7 @@
 mod book_links;
 mod close;
 pub mod commands;
+mod configuration;
 pub(crate) mod directory;
 pub(crate) mod files;
 pub mod keymap;
@@ -58,6 +59,7 @@ pub struct RichmarkApp {
     sidebar_open: bool,
     sidebar_panel: SidebarPanel,
     pub(crate) storage_registry: StorageRegistry,
+    pub(crate) policy: crate::options::SessionPolicy,
     pub(crate) active_directory: ActiveDirectoryHandle,
     pub(crate) open_directory: Option<OpenDirectory>,
     pub(crate) directory_edit: Option<directory::DirectoryEditState>,
@@ -125,7 +127,18 @@ impl RichmarkApp {
         window: &mut Window,
         context: &mut Context<Self>,
     ) -> Self {
+        Self::new_persisted_with_policy(settings, state, Default::default(), window, context)
+    }
+
+    fn new_persisted_with_policy(
+        settings: persistence::AppSettings,
+        state: persistence::AppState,
+        policy: crate::options::SessionPolicy,
+        window: &mut Window,
+        context: &mut Context<Self>,
+    ) -> Self {
         let mut app = Self::from_source(String::new(), window, context);
+        app.policy = policy;
         #[cfg(not(target_family = "wasm"))]
         let session_lock = persistence::try_acquire_session_lock();
         #[cfg(not(target_family = "wasm"))]
@@ -244,6 +257,7 @@ impl RichmarkApp {
             sidebar_open: false,
             sidebar_panel: SidebarPanel::default(),
             storage_registry,
+            policy: Default::default(),
             active_directory,
             open_directory: None,
             directory_edit: None,
@@ -309,6 +323,9 @@ impl RichmarkApp {
         command: AppCommand,
         context: &mut Context<Self>,
     ) -> CommandOutcome {
+        if !self.policy.allows_command(&command) {
+            return CommandOutcome::RejectedByPolicy;
+        }
         let persist_settings = matches!(
             command,
             AppCommand::AssignTheme { .. }
@@ -398,7 +415,7 @@ impl RichmarkApp {
     ) -> CommandOutcome {
         match command {
             AppCommand::ImportThemeJson(json) => {
-                let outcome = theme_settings::import(&json, context);
+                let outcome = theme_settings::import(&json, self.persistence_enabled, context);
                 if outcome == CommandOutcome::Executed {
                     context.notify();
                 }
@@ -911,6 +928,9 @@ impl RichmarkApp {
         window: &mut Window,
         context: &mut Context<Self>,
     ) -> CommandOutcome {
+        if !self.policy.allows_command(&command) {
+            return CommandOutcome::RejectedByPolicy;
+        }
         match command {
             AppCommand::CloseTab(tab_id) => {
                 if let Some(outcome) = self.request_close_tab(tab_id, window, context) {
@@ -995,17 +1015,24 @@ impl RichmarkApp {
     pub fn open_settings(&mut self, window: &mut Window, context: &mut Context<Self>) {
         #[cfg(not(target_family = "wasm"))]
         {
-            self.sync_theme_directory_watcher();
-            if theme_settings::reload_directory_themes(context) {
-                context.notify();
+            if self.policy.book.is_none() {
+                self.sync_theme_directory_watcher();
+                if theme_settings::reload_directory_themes(context) {
+                    context.notify();
+                }
             }
         }
-        crate::chrome::open_settings_dialog(context.entity().downgrade(), window, context);
+        let app = context.entity().downgrade();
+        window.defer(context, move |window, context| {
+            crate::chrome::open_settings_dialog(app, window, context);
+        });
     }
 
     /// Opens the modal keymap dialog for viewing and customizing keyboard shortcuts.
     pub fn open_keymap(&mut self, window: &mut Window, context: &mut Context<Self>) {
-        crate::chrome::open_keymap_dialog(context.entity().downgrade(), window, context);
+        if self.policy.allows_setting(crate::EditableSetting::Keymap) {
+            crate::chrome::open_keymap_dialog(context.entity().downgrade(), window, context);
+        }
     }
 
     /// Opens the modal command launcher palette.

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Richmark embed example</title>
+  <style>
+    body { font: 14px system-ui, sans-serif; }
+    body > canvas { position: fixed; inset: 0; }
+    #host { position: fixed; z-index: 1; right: 12px; bottom: 12px; }
+    #markdown { display: block; margin-top: 8px; width: min(360px, 85vw); }
+    #markdown[hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <section id="host">
+    <button id="read" disabled>Read Markdown</button>
+    <button id="dispose" disabled>Dispose editor</button>
+    <output id="status" aria-live="polite">Loading editor…</output>
+    <textarea id="markdown" aria-label="Markdown" rows="8" readonly hidden></textarea>
+  </section>
+  <script type="module">
+    import { fetchDefaultFonts } from "./fonts.js";
+
+    const read = document.getElementById("read");
+    const dispose = document.getElementById("dispose");
+    const status = document.getElementById("status");
+    const output = document.getElementById("markdown");
+
+    try {
+      const [{ createRichmark }, fonts] = await Promise.all([
+        import("./session.js"),
+        fetchDefaultFonts(),
+      ]);
+      const session = await createRichmark({ fonts });
+      session.openMarkdown("# Draft\n\nEdit this post.", "Draft.md");
+
+      read.onclick = () => {
+        output.value = session.getMarkdown();
+        output.hidden = false;
+      };
+      dispose.onclick = () => {
+        session.dispose();
+        read.disabled = dispose.disabled = true;
+        status.textContent = "Editor disposed";
+      };
+      read.disabled = dispose.disabled = false;
+      status.textContent = "";
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  </script>
+</body>
+</html>

@@ -52,6 +52,8 @@ pub enum StorageKind {
     WebStorage,
     /// Ephemeral in-memory virtual filesystem.
     Memory,
+    /// A book mounted by the embedding host.
+    Host,
 }
 
 impl StorageKind {
@@ -61,6 +63,7 @@ impl StorageKind {
             Self::Native => "Local Folder",
             Self::WebStorage => "Browser Storage",
             Self::Memory => "Memory",
+            Self::Host => "Host Book",
         }
     }
 }
@@ -180,6 +183,8 @@ pub enum StorageLocation {
     WebStorage,
     /// Ephemeral in-memory workspace identified by a logical name.
     Memory { id: String },
+    /// A book bound to the host session.
+    Host { id: String },
 }
 
 impl StorageLocation {
@@ -189,6 +194,7 @@ impl StorageLocation {
             Self::Native { .. } => StorageKind::Native,
             Self::WebStorage => StorageKind::WebStorage,
             Self::Memory { .. } => StorageKind::Memory,
+            Self::Host { .. } => StorageKind::Host,
         }
     }
 
@@ -197,6 +203,7 @@ impl StorageLocation {
         match self {
             Self::Native { .. } | Self::Memory { .. } => StorageMultiplicity::MultiRoot,
             Self::WebStorage => StorageMultiplicity::Singular,
+            Self::Host { .. } => StorageMultiplicity::Configured,
         }
     }
 
@@ -209,7 +216,7 @@ impl StorageLocation {
     pub fn native_root(&self) -> Option<&Path> {
         match self {
             Self::Native { path } => Some(path.as_path()),
-            Self::WebStorage | Self::Memory { .. } => None,
+            Self::WebStorage | Self::Memory { .. } | Self::Host { .. } => None,
         }
     }
 
@@ -223,6 +230,7 @@ impl StorageLocation {
                 .unwrap_or_else(|| path.display().to_string())
                 .into(),
             Self::WebStorage => SharedString::from("Browser Storage"),
+            Self::Host { id } => SharedString::from(id.clone()),
             Self::Memory { id } => {
                 if id.is_empty() {
                     SharedString::from("Memory")

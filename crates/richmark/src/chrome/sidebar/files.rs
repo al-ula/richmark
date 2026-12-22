@@ -71,7 +71,9 @@ pub(super) fn render_files_panel(
     };
 
     let capabilities = directory.capabilities();
-    let can_close = capabilities.multiplicity != StorageMultiplicity::Singular;
+    let can_close = capabilities.multiplicity != StorageMultiplicity::Singular
+        && app.policy.allows_command(&AppCommand::CloseDirectory);
+    let book_actions = app.policy.book;
     let folder_name = directory.display_name().clone();
     let active_vfs_path = app.active_tab_vfs_path();
     let rows = directory.visible_rows();
@@ -321,6 +323,7 @@ pub(super) fn render_files_panel(
                                             context_path.clone(),
                                             parent,
                                             row_capabilities,
+                                            book_actions,
                                             context_app.clone(),
                                         )
                                     }
@@ -328,6 +331,7 @@ pub(super) fn render_files_panel(
                                         menu,
                                         context_path.clone(),
                                         row_capabilities,
+                                        book_actions,
                                         context_app.clone(),
                                     ),
                                 });
@@ -381,14 +385,25 @@ pub(super) fn render_files_panel(
                         .flex()
                         .items_center()
                         .gap_0p5()
-                        .child(
-                            Button::new("sidebar-new-file")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::FilePlus)
-                                .on_click(context.listener(|this, _event, window, context| {
-                                    this.begin_new_directory_file(VfsPath::root(), window, context);
-                                })),
+                        .when(
+                            book_actions.is_none_or(|actions| actions.create),
+                            |actions| {
+                                actions.child(
+                                    Button::new("sidebar-new-file")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::FilePlus)
+                                        .on_click(context.listener(
+                                            |this, _event, window, context| {
+                                                this.begin_new_directory_file(
+                                                    VfsPath::root(),
+                                                    window,
+                                                    context,
+                                                );
+                                            },
+                                        )),
+                                )
+                            },
                         )
                         .child(
                             Button::new("sidebar-refresh-dir")
@@ -417,7 +432,7 @@ pub(super) fn render_files_panel(
                         }),
                 )
                 .context_menu(move |menu, _window, _context| {
-                    build_root_context_menu(menu, capabilities, header_app.clone())
+                    build_root_context_menu(menu, capabilities, book_actions, header_app.clone())
                 }),
         )
         .child(
@@ -430,7 +445,7 @@ pub(super) fn render_files_panel(
                 .flex_col()
                 .child(list_body)
                 .context_menu(move |menu, _window, _context| {
-                    build_root_context_menu(menu, capabilities, tree_app.clone())
+                    build_root_context_menu(menu, capabilities, book_actions, tree_app.clone())
                 }),
         )
         .into_any_element()

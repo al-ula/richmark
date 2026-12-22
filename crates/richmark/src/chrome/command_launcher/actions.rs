@@ -243,6 +243,59 @@ pub(super) enum LauncherAction {
     OpenRecentDirectory(PathBuf),
 }
 
+impl LauncherAction {
+    pub(super) fn allowed(&self, app: &RichmarkApp) -> bool {
+        use crate::EditableSetting;
+        use LauncherAction as Action;
+
+        let setting = match self {
+            Action::OpenSubcommand(SubcommandId::SwitchTheme)
+            | Action::SetThemeSelection(_)
+            | Action::ApplyTheme { .. } => EditableSetting::Theme,
+            Action::SetSourceRevealed(_) => EditableSetting::SourceMode,
+            Action::SetFooterVisible(_) => EditableSetting::Footer,
+            Action::SetAlwaysShowTabBar(_) => EditableSetting::TabBar,
+            Action::CycleStatusMetric => EditableSetting::StatusMetric,
+            Action::SetCollapsibleHeadings(_) => EditableSetting::CollapsibleHeadings,
+            Action::SetFrontmatterDisplay(_) => EditableSetting::FrontmatterDisplay,
+            Action::SetFrontmatterView(_) => EditableSetting::FrontmatterView,
+            Action::SetSoftBreaksVisible(_) => EditableSetting::SoftBreaks,
+            Action::SetHardBreakMarkersVisible(_) => EditableSetting::HardBreakMarkers,
+            Action::OpenKeymap => EditableSetting::Keymap,
+            #[cfg(not(target_family = "wasm"))]
+            Action::OpenKeymapFile => EditableSetting::Keymap,
+            #[cfg(not(target_family = "wasm"))]
+            Action::OpenThemeDirectory => EditableSetting::ThemeImport,
+            Action::OpenFile => return app.policy.allows_local_open(),
+            Action::NewTab => return app.policy.allows_command(&AppCommand::NewTab),
+            Action::CloseDirectory => {
+                return app.policy.allows_command(&AppCommand::CloseDirectory);
+            }
+            Action::SaveDocument => return app.policy.allows_command(&AppCommand::SaveDocument),
+            Action::SaveDocumentAs => {
+                return app.policy.allows_command(&AppCommand::SaveDocumentAs);
+            }
+            #[cfg(target_family = "wasm")]
+            Action::ExportDocument => {
+                return app.policy.allows_command(&AppCommand::ExportDocument);
+            }
+            Action::SetReadOnly(value) => {
+                return app.policy.allows_command(&AppCommand::SetReadOnly(*value));
+            }
+            Action::MoveActiveFile(_) => {
+                return app.policy.book.is_none_or(|actions| actions.move_entries);
+            }
+            #[cfg(not(target_family = "wasm"))]
+            Action::OpenDirectory
+            | Action::OpenRecentFile(_)
+            | Action::OpenRecentDirectory(_)
+            | Action::OpenSubcommand(SubcommandId::OpenRecent) => return app.policy.book.is_none(),
+            _ => return true,
+        };
+        app.policy.allows_setting(setting)
+    }
+}
+
 /// Dispatches a confirmed leaf launcher action against `app`.
 pub(super) fn execute_action(
     action: LauncherAction,
@@ -253,6 +306,10 @@ pub(super) fn execute_action(
     let Some(entity) = app.upgrade() else {
         return;
     };
+
+    if !action.allowed(entity.read(context)) {
+        return;
+    }
 
     if let LauncherAction::MoveActiveFile(from) = action {
         let known_directories = entity

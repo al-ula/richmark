@@ -308,7 +308,7 @@ pub(crate) fn follow_appearance(appearance: WindowAppearance, context: &mut App)
     }
 }
 
-pub(crate) fn import(json: &str, context: &mut App) -> CommandOutcome {
+pub(crate) fn import(json: &str, persist: bool, context: &mut App) -> CommandOutcome {
     let themes: ThemeSet = match serde_json::from_str(json) {
         Ok(themes) => themes,
         Err(error) => {
@@ -327,7 +327,9 @@ pub(crate) fn import(json: &str, context: &mut App) -> CommandOutcome {
         .unwrap_or_else(|| "imported-theme".to_owned());
 
     if context.global_mut::<ThemeCatalog>().import(themes) {
-        super::persistence::save_imported_theme(&name_hint, json);
+        if persist {
+            super::persistence::save_imported_theme(&name_hint, json);
+        }
         refresh_theme(context);
         CommandOutcome::Executed
     } else {

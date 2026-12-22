@@ -1,10 +1,10 @@
 //! Capability-aware right-click context menu builders for files, folders, and the directory root.
 
-use crate::RichmarkApp;
 use crate::app::commands::AppCommand;
 use crate::chrome::{open_delete_confirm_dialog, open_move_entry_dialog};
 use crate::directory_tree::DirectoryEntryKind;
 use crate::storage::{DeleteCapability, StorageCapabilities, StorageMultiplicity, VfsPath};
+use crate::{BookActions, RichmarkApp};
 use gpui_kit::WeakEntity;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 
@@ -13,6 +13,7 @@ pub(super) fn build_file_context_menu(
     path: VfsPath,
     parent: VfsPath,
     capabilities: StorageCapabilities,
+    book: Option<BookActions>,
     app_entity: WeakEntity<RichmarkApp>,
 ) -> PopupMenu {
     let open_path = path.clone();
@@ -39,60 +40,78 @@ pub(super) fn build_file_context_menu(
         }))
         .separator()
         .item(
-            PopupMenuItem::new("New File").on_click(move |_, window, application| {
-                if let Some(entity) = new_file_app.upgrade() {
-                    entity.update(application, |app, context| {
-                        app.begin_new_directory_file(new_file_parent.clone(), window, context);
-                    });
-                }
-            }),
+            PopupMenuItem::new("New File")
+                .disabled(book.is_some_and(|actions| !actions.create))
+                .on_click(move |_, window, application| {
+                    if let Some(entity) = new_file_app.upgrade() {
+                        entity.update(application, |app, context| {
+                            app.begin_new_directory_file(new_file_parent.clone(), window, context);
+                        });
+                    }
+                }),
         )
         .item(
-            PopupMenuItem::new("New Folder").on_click(move |_, window, application| {
-                if let Some(entity) = new_folder_app.upgrade() {
-                    entity.update(application, |app, context| {
-                        app.begin_new_directory_folder(new_folder_parent.clone(), window, context);
-                    });
-                }
-            }),
+            PopupMenuItem::new("New Folder")
+                .disabled(book.is_some_and(|actions| !actions.create))
+                .on_click(move |_, window, application| {
+                    if let Some(entity) = new_folder_app.upgrade() {
+                        entity.update(application, |app, context| {
+                            app.begin_new_directory_folder(
+                                new_folder_parent.clone(),
+                                window,
+                                context,
+                            );
+                        });
+                    }
+                }),
         )
         .separator()
         .item(
-            PopupMenuItem::new("Rename").on_click(move |_, window, application| {
-                if let Some(entity) = rename_app.upgrade() {
-                    entity.update(application, |app, context| {
-                        app.begin_rename_directory_entry(
-                            rename_path.clone(),
-                            DirectoryEntryKind::File,
-                            window,
-                            context,
-                        );
-                    });
-                }
-            }),
+            PopupMenuItem::new("Rename")
+                .disabled(book.is_some_and(|actions| !actions.rename))
+                .on_click(move |_, window, application| {
+                    if let Some(entity) = rename_app.upgrade() {
+                        entity.update(application, |app, context| {
+                            app.begin_rename_directory_entry(
+                                rename_path.clone(),
+                                DirectoryEntryKind::File,
+                                window,
+                                context,
+                            );
+                        });
+                    }
+                }),
         )
         .item(
-            PopupMenuItem::new("Move to…").on_click(move |_, window, application| {
-                if let Some(entity) = move_app.upgrade() {
-                    let known_dirs = entity
-                        .read(application)
-                        .open_directory()
-                        .map(|dir| dir.known_directories())
-                        .unwrap_or_default();
-                    open_move_entry_dialog(
-                        move_app.clone(),
-                        move_path.clone(),
-                        known_dirs,
-                        window,
-                        application,
-                    );
-                }
-            }),
+            PopupMenuItem::new("Move to…")
+                .disabled(book.is_some_and(|actions| !actions.move_entries))
+                .on_click(move |_, window, application| {
+                    if let Some(entity) = move_app.upgrade() {
+                        let known_dirs = entity
+                            .read(application)
+                            .open_directory()
+                            .map(|dir| dir.known_directories())
+                            .unwrap_or_default();
+                        open_move_entry_dialog(
+                            move_app.clone(),
+                            move_path.clone(),
+                            known_dirs,
+                            window,
+                            application,
+                        );
+                    }
+                }),
         )
-        .item(command_item("Duplicate", &app_entity, move || {
-            AppCommand::DuplicateDirectoryEntry(duplicate_path.clone())
-        }))
-        .item(delete_item(delete_path, false, capabilities, &app_entity))
+        .item(
+            command_item("Duplicate", &app_entity, move || {
+                AppCommand::DuplicateDirectoryEntry(duplicate_path.clone())
+            })
+            .disabled(book.is_some_and(|actions| !actions.duplicate)),
+        )
+        .item(
+            delete_item(delete_path, false, capabilities, &app_entity)
+                .disabled(book.is_some_and(|actions| !actions.delete)),
+        )
         .separator();
 
     if capabilities.supports_copy_absolute_path {
@@ -165,6 +184,7 @@ pub(super) fn build_folder_context_menu(
     menu: PopupMenu,
     path: VfsPath,
     capabilities: StorageCapabilities,
+    book: Option<BookActions>,
     app_entity: WeakEntity<RichmarkApp>,
 ) -> PopupMenu {
     let new_file_parent = path.clone();
@@ -184,57 +204,72 @@ pub(super) fn build_folder_context_menu(
 
     let mut menu = menu
         .item(
-            PopupMenuItem::new("New File").on_click(move |_, window, application| {
-                if let Some(entity) = new_file_app.upgrade() {
-                    entity.update(application, |app, context| {
-                        app.begin_new_directory_file(new_file_parent.clone(), window, context);
-                    });
-                }
-            }),
+            PopupMenuItem::new("New File")
+                .disabled(book.is_some_and(|actions| !actions.create))
+                .on_click(move |_, window, application| {
+                    if let Some(entity) = new_file_app.upgrade() {
+                        entity.update(application, |app, context| {
+                            app.begin_new_directory_file(new_file_parent.clone(), window, context);
+                        });
+                    }
+                }),
         )
         .item(
-            PopupMenuItem::new("New Folder").on_click(move |_, window, application| {
-                if let Some(entity) = new_folder_app.upgrade() {
-                    entity.update(application, |app, context| {
-                        app.begin_new_directory_folder(new_folder_parent.clone(), window, context);
-                    });
-                }
-            }),
+            PopupMenuItem::new("New Folder")
+                .disabled(book.is_some_and(|actions| !actions.create))
+                .on_click(move |_, window, application| {
+                    if let Some(entity) = new_folder_app.upgrade() {
+                        entity.update(application, |app, context| {
+                            app.begin_new_directory_folder(
+                                new_folder_parent.clone(),
+                                window,
+                                context,
+                            );
+                        });
+                    }
+                }),
         )
         .separator()
         .item(
-            PopupMenuItem::new("Rename").on_click(move |_, window, application| {
-                if let Some(entity) = rename_app.upgrade() {
-                    entity.update(application, |app, context| {
-                        app.begin_rename_directory_entry(
-                            rename_path.clone(),
-                            DirectoryEntryKind::Directory,
-                            window,
-                            context,
-                        );
-                    });
-                }
-            }),
+            PopupMenuItem::new("Rename")
+                .disabled(book.is_some_and(|actions| !actions.rename))
+                .on_click(move |_, window, application| {
+                    if let Some(entity) = rename_app.upgrade() {
+                        entity.update(application, |app, context| {
+                            app.begin_rename_directory_entry(
+                                rename_path.clone(),
+                                DirectoryEntryKind::Directory,
+                                window,
+                                context,
+                            );
+                        });
+                    }
+                }),
         )
         .item(
-            PopupMenuItem::new("Move to…").on_click(move |_, window, application| {
-                if let Some(entity) = move_app.upgrade() {
-                    let known_dirs = entity
-                        .read(application)
-                        .open_directory()
-                        .map(|dir| dir.known_directories())
-                        .unwrap_or_default();
-                    open_move_entry_dialog(
-                        move_app.clone(),
-                        move_path.clone(),
-                        known_dirs,
-                        window,
-                        application,
-                    );
-                }
-            }),
+            PopupMenuItem::new("Move to…")
+                .disabled(book.is_some_and(|actions| !actions.move_entries))
+                .on_click(move |_, window, application| {
+                    if let Some(entity) = move_app.upgrade() {
+                        let known_dirs = entity
+                            .read(application)
+                            .open_directory()
+                            .map(|dir| dir.known_directories())
+                            .unwrap_or_default();
+                        open_move_entry_dialog(
+                            move_app.clone(),
+                            move_path.clone(),
+                            known_dirs,
+                            window,
+                            application,
+                        );
+                    }
+                }),
         )
-        .item(delete_item(delete_path, true, capabilities, &app_entity))
+        .item(
+            delete_item(delete_path, true, capabilities, &app_entity)
+                .disabled(book.is_some_and(|actions| !actions.delete)),
+        )
         .separator();
 
     if capabilities.supports_copy_absolute_path {
@@ -288,6 +323,7 @@ pub(super) fn build_folder_context_menu(
 pub(super) fn build_root_context_menu(
     menu: PopupMenu,
     capabilities: StorageCapabilities,
+    book: Option<BookActions>,
     app_entity: WeakEntity<RichmarkApp>,
 ) -> PopupMenu {
     let new_file_app = app_entity.clone();
@@ -295,22 +331,26 @@ pub(super) fn build_root_context_menu(
 
     let mut menu = menu
         .item(
-            PopupMenuItem::new("New File").on_click(move |_, window, application| {
-                if let Some(entity) = new_file_app.upgrade() {
-                    entity.update(application, |app, context| {
-                        app.begin_new_directory_file(VfsPath::root(), window, context);
-                    });
-                }
-            }),
+            PopupMenuItem::new("New File")
+                .disabled(book.is_some_and(|actions| !actions.create))
+                .on_click(move |_, window, application| {
+                    if let Some(entity) = new_file_app.upgrade() {
+                        entity.update(application, |app, context| {
+                            app.begin_new_directory_file(VfsPath::root(), window, context);
+                        });
+                    }
+                }),
         )
         .item(
-            PopupMenuItem::new("New Folder").on_click(move |_, window, application| {
-                if let Some(entity) = new_folder_app.upgrade() {
-                    entity.update(application, |app, context| {
-                        app.begin_new_directory_folder(VfsPath::root(), window, context);
-                    });
-                }
-            }),
+            PopupMenuItem::new("New Folder")
+                .disabled(book.is_some_and(|actions| !actions.create))
+                .on_click(move |_, window, application| {
+                    if let Some(entity) = new_folder_app.upgrade() {
+                        entity.update(application, |app, context| {
+                            app.begin_new_directory_folder(VfsPath::root(), window, context);
+                        });
+                    }
+                }),
         );
 
     if capabilities.supports_copy_absolute_path || capabilities.supports_native_reveal {
@@ -360,7 +400,7 @@ pub(super) fn build_root_context_menu(
             AppCommand::RefreshDirectory
         }));
 
-    if capabilities.multiplicity != StorageMultiplicity::Singular {
+    if book.is_none() && capabilities.multiplicity != StorageMultiplicity::Singular {
         menu = menu.item(command_item("Close Folder", &app_entity, || {
             AppCommand::CloseDirectory
         }));

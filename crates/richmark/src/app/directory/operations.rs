@@ -516,6 +516,9 @@ impl RichmarkApp {
         bytes: Vec<u8>,
         context: &mut Context<Self>,
     ) -> CommandOutcome {
+        if self.policy.book.is_some_and(|actions| !actions.upload) {
+            return CommandOutcome::RejectedByPolicy;
+        }
         let Some(directory) = self.open_directory.as_ref() else {
             let title = if raw_name.trim().is_empty() {
                 "Untitled".to_owned()

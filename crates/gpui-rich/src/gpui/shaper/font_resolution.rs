@@ -40,6 +40,11 @@ const PREFERRED_MONOSPACE_FONTS: &[&str] = &[
 
 static FONT_RESOLUTION_CACHE: OnceLock<RwLock<HashMap<String, SharedString>>> = OnceLock::new();
 
+thread_local! {
+    static LOCAL_FONT_CACHE: std::cell::RefCell<HashMap<String, SharedString>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
 fn font_cache() -> &'static RwLock<HashMap<String, SharedString>> {
     FONT_RESOLUTION_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
@@ -47,6 +52,7 @@ fn font_cache() -> &'static RwLock<HashMap<String, SharedString>> {
 /// Clears the cached font-family resolution table (call after registering custom fonts via
 /// `text_system().add_fonts(...)`).
 pub fn clear_font_resolution_cache() {
+    LOCAL_FONT_CACHE.with(|cache| cache.borrow_mut().clear());
     if let Ok(mut guard) = font_cache().write() {
         guard.clear();
     }
@@ -209,10 +215,6 @@ fn metric_compatible_substitutes(lower_name: &str) -> Option<&'static [&'static 
 /// font family with metric-compatible cross-OS substitution and bold/italic preservation.
 pub fn resolve_font_family(requested: &str, window: &Window) -> SharedString {
     let trimmed = requested.trim();
-    thread_local! {
-        static LOCAL_FONT_CACHE: std::cell::RefCell<HashMap<String, SharedString>> =
-            std::cell::RefCell::new(HashMap::new());
-    }
     if let Some(cached) = LOCAL_FONT_CACHE.with(|cache| cache.borrow().get(trimmed).cloned()) {
         return cached;
     }

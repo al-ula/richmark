@@ -5,8 +5,8 @@ mod controls;
 mod widgets;
 
 use self::catalog::{
-    SETTING_ITEMS, SettingsCategory, SettingsSection, SettingsSnapshot, count_category_matches,
-    dispatch_setting, matches_item, render_setting_item_row,
+    SETTING_ITEMS, SettingItem, SettingsCategory, SettingsSection, SettingsSnapshot,
+    dispatch_setting, matches_item, render_setting_item_row, setting_is_visible,
 };
 use self::widgets::collect_available_fonts;
 use crate::RichmarkApp;
@@ -32,6 +32,7 @@ const DIALOG_BODY_MIN_HEIGHT: f32 = 180.0;
 const DIALOG_VERTICAL_CHROME_ALLOWANCE: f32 = 140.0;
 
 struct SettingsDialogState {
+    visible_items: Vec<&'static SettingItem>,
     active_category: SettingsCategory,
     active_section: Option<SettingsSection>,
     expanded: [bool; 3],
@@ -61,7 +62,7 @@ impl SettingsDialogState {
             .sections()
             .iter()
             .filter(|&&candidate| {
-                SETTING_ITEMS
+                self.visible_items
                     .iter()
                     .any(|item| item.category == category && item.section == candidate)
             })
@@ -80,6 +81,25 @@ pub fn open_settings_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, c
     if window.has_active_dialog(context) {
         return;
     }
+
+    let Some(app_entity) = app.upgrade() else {
+        return;
+    };
+    let app_view = app_entity.read(context);
+    let snapshot = SettingsSnapshot::read(app_view, context);
+    let visible_items: Vec<_> = SETTING_ITEMS
+        .iter()
+        .filter(|item| setting_is_visible(item, &snapshot, &app_view.policy))
+        .collect();
+    let preferred = visible_items
+        .iter()
+        .find(|item| item.category == SettingsCategory::Appearance)
+        .copied()
+        .or_else(|| visible_items.first().copied());
+    let active_category = preferred.map_or(SettingsCategory::General, |item| item.category);
+    let active_section = preferred.map(|item| item.section);
+    let mut expanded = [false; 3];
+    expanded[active_category.index()] = true;
 
     let search_input = context.new(|input_context| {
         InputState::new(window, input_context).placeholder("Search settings…")
@@ -108,9 +128,10 @@ pub fn open_settings_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, c
             },
         );
         SettingsDialogState {
-            active_category: SettingsCategory::Appearance,
-            active_section: Some(SettingsSection::Theme),
-            expanded: [false, true, false],
+            visible_items,
+            active_category,
+            active_section,
+            expanded,
             available_fonts,
             content_scroll_handle: ScrollHandle::new(),
             search_input: search_input.clone(),
@@ -123,7 +144,9 @@ pub fn open_settings_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, c
             return dialog;
         };
 
-        let snapshot = SettingsSnapshot::read(app_entity.read(context), context);
+        let app_view = app_entity.read(context);
+        let snapshot = SettingsSnapshot::read(app_view, context);
+        let can_reset = app_view.policy.allows_command(&AppCommand::ResetSettings);
         let dialog_state = state.read(context);
         let query = dialog_state.search_input.read(context).value().to_string();
         let searching = !query.trim().is_empty();
@@ -185,21 +208,23 @@ pub fn open_settings_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, c
             .flex()
             .items_center()
             .justify_between()
-            .child(
-                Button::new("settings-reset-all")
-                    .ghost()
-                    .small()
-                    .label("Reset to Default")
-                    .disabled(!has_modifications)
-                    .on_click(move |_, window, application| {
-                        dispatch_setting(
-                            &reset_app,
-                            AppCommand::ResetSettings,
-                            window,
-                            application,
-                        );
-                    }),
-            )
+            .when(can_reset, |footer| {
+                footer.child(
+                    Button::new("settings-reset-all")
+                        .ghost()
+                        .small()
+                        .label("Reset to Default")
+                        .disabled(!has_modifications)
+                        .on_click(move |_, window, application| {
+                            dispatch_setting(
+                                &reset_app,
+                                AppCommand::ResetSettings,
+                                window,
+                                application,
+                            );
+                        }),
+                )
+            })
             .child(
                 Button::new("settings-done")
                     .primary()
@@ -301,7 +326,23 @@ fn render_sidebar(
 
     for category in SettingsCategory::ALL {
         let is_expanded = expanded[category.index()];
-        let match_count = count_category_matches(category, query);
+        let category_items = || {
+            dialog_state
+                .visible_items
+                .iter()
+                .filter(|item| item.category == category)
+        };
+        if category_items().next().is_none() {
+            continue;
+        }
+        let match_count = category_items()
+            .filter(|item| matches_item(item, query))
+            .count();
+        let first_section = category
+            .sections()
+            .iter()
+            .copied()
+            .find(|section| category_items().any(|item| item.section == *section));
         let is_row_active = !searching && active_category == category && !is_expanded;
 
         let chevron_state = state.clone();
@@ -355,7 +396,7 @@ fn render_sidebar(
                 }
                 row_state.update(application, |dialog_state, _| {
                     dialog_state.active_category = category;
-                    dialog_state.active_section = category.sections().first().copied();
+                    dialog_state.active_section = first_section;
                     dialog_state.set_expanded(category, true);
                     dialog_state.scroll_to_top();
                 });
@@ -385,6 +426,9 @@ fn render_sidebar(
 
         if !searching && is_expanded {
             for &section in category.sections() {
+                if !category_items().any(|item| item.section == section) {
+                    continue;
+                }
                 let is_child_active =
                     active_category == category && active_section == Some(section);
                 let child_state = state.clone();
@@ -482,7 +526,8 @@ fn render_content_pane(
 
     for &category in categories {
         for &section in category.sections() {
-            let matched_items: Vec<_> = SETTING_ITEMS
+            let matched_items: Vec<_> = dialog_state
+                .visible_items
                 .iter()
                 .filter(|item| {
                     item.category == category

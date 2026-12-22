@@ -9,7 +9,7 @@ use crate::RichmarkApp;
 use crate::directory_tree::OpenDirectory;
 use crate::document_tab::decode_text_bytes;
 use crate::storage::{
-    DirectoryEvent, DocumentLocation, StorageLocation, StorageMultiplicity, VfsPath,
+    DirectoryEvent, DocumentLocation, StorageLocation, StorageMultiplicity, StorageUsage, VfsPath,
 };
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::{AppContext as _, Window};
@@ -25,6 +25,9 @@ impl RichmarkApp {
     /// selection) and dispatches either [`AppCommand::OpenDirectory`] or [`AppCommand::OpenFilePath`].
     #[cfg(not(target_family = "wasm"))]
     pub fn prompt_open_path(&mut self, window: &mut Window, context: &mut Context<Self>) {
+        if self.policy.book.is_some() {
+            return;
+        }
         let allow_directories = context.can_select_mixed_files_and_dirs();
         let prompt = if allow_directories {
             "Open file or folder"
@@ -84,6 +87,9 @@ impl RichmarkApp {
     /// Opens a native folder picker to set the app-level open directory.
     #[cfg(not(target_family = "wasm"))]
     pub fn prompt_open_directory(&mut self, window: &mut Window, context: &mut Context<Self>) {
+        if self.policy.book.is_some() {
+            return;
+        }
         let receiver = context.prompt_for_paths(gpui_kit::PathPromptOptions {
             files: false,
             directories: true,
@@ -199,33 +205,7 @@ impl RichmarkApp {
                     let mut directory =
                         OpenDirectory::from_root_entries(Arc::clone(&backend), root_entries);
                     directory.apply_expanded_batch(expanded_batches);
-                    let mounted_location = directory.location().clone();
-                    let capabilities = directory.capabilities();
-
-                    app.active_directory.set(Some(Arc::clone(&backend)));
-                    app.storage_usage = usage;
-                    app._directory_watch_task = backend
-                        .subscribe_events()
-                        .map(|receiver| spawn_directory_event_task(receiver, context));
-                    app.open_directory = Some(directory);
-                    app.directory_edit = None;
-
-                    if reveal_sidebar {
-                        app.sidebar_open = true;
-                        app.sidebar_panel = SidebarPanel::Files;
-                    }
-                    #[cfg(not(target_family = "wasm"))]
-                    if capabilities.multiplicity != StorageMultiplicity::Singular
-                        && let Some(root) = mounted_location.native_root()
-                    {
-                        app.record_recent_directory(root.to_path_buf());
-                    }
-                    #[cfg(target_family = "wasm")]
-                    let _ = (mounted_location, capabilities);
-
-                    app.refresh_book_index(context);
-                    app.persist_state_now(context);
-                    context.notify();
+                    app.apply_open_directory(directory, usage, reveal_sidebar, context);
                 }) {
                     log_dir_error("failed to apply opened directory", &error);
                 }
@@ -233,6 +213,49 @@ impl RichmarkApp {
             .detach();
 
         CommandOutcome::Executed
+    }
+
+    pub(super) fn initialize_memory_workspace(&mut self, context: &mut Context<Self>) {
+        let backend = Arc::new(crate::storage::MemoryDirectoryBackend::new(
+            "Richmark".to_owned(),
+        ));
+        self.storage_registry = crate::storage::StorageRegistry::memory_only();
+        self.storage_registry.register_memory(Arc::clone(&backend));
+        let directory = OpenDirectory::from_root_entries(backend, Vec::new());
+        self.apply_open_directory(directory, None, false, context);
+    }
+
+    pub(super) fn apply_open_directory(
+        &mut self,
+        directory: OpenDirectory,
+        usage: Option<StorageUsage>,
+        reveal_sidebar: bool,
+        context: &mut Context<Self>,
+    ) {
+        #[cfg(not(target_family = "wasm"))]
+        if directory.capabilities().multiplicity != StorageMultiplicity::Singular
+            && let Some(root) = directory.location().native_root()
+        {
+            self.record_recent_directory(root.to_path_buf());
+        }
+
+        let backend = directory.backend();
+        self.active_directory.set(Some(Arc::clone(backend)));
+        self.storage_usage = usage;
+        self._directory_watch_task = backend
+            .subscribe_events()
+            .map(|receiver| spawn_directory_event_task(receiver, context));
+        self.open_directory = Some(directory);
+        self.directory_edit = None;
+
+        if reveal_sidebar {
+            self.sidebar_open = true;
+            self.sidebar_panel = SidebarPanel::Files;
+        }
+
+        self.refresh_book_index(context);
+        self.persist_state_now(context);
+        context.notify();
     }
 
     pub(super) fn close_directory(&mut self, context: &mut Context<Self>) -> CommandOutcome {

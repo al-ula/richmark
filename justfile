@@ -75,4 +75,4 @@ check: fmt-check clippy check-native check-web
 # Clean workspace Cargo artifacts and Richmark's generated web bindings
 clean:
     cargo clean
-    rm -rf {{web}}/pkg
+    rm -rf {{web}}/pkg {{web}}/session.js {{web}}/session.d.ts {{web}}/provider.js {{web}}/provider.d.ts

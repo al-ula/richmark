@@ -169,6 +169,10 @@ pub fn render_footer_bar(
         StatusBar::new()
             .left(
                 Button::new("footer-toggle-source")
+                    .disabled(
+                        !app.policy
+                            .allows_setting(crate::EditableSetting::SourceMode),
+                    )
                     .ghost()
                     .xsmall()
                     .icon(IconName::Code)
@@ -380,15 +384,17 @@ pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
                         .children(tabs),
                 ),
             )
-            .child(
-                Button::new("new-tab")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Plus)
-                    .on_click(context.listener(|this, _event, window, context| {
-                        this.dispatch_command_in_window(AppCommand::NewTab, window, context);
-                    })),
-            )
+            .when(app.policy.allows_command(&AppCommand::NewTab), |bar| {
+                bar.child(
+                    Button::new("new-tab")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Plus)
+                        .on_click(context.listener(|this, _event, window, context| {
+                            this.dispatch_command_in_window(AppCommand::NewTab, window, context);
+                        })),
+                )
+            })
             .into_any_element(),
     )
 }

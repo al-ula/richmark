@@ -1,114 +1,162 @@
-//! WebAssembly browser entrypoint for Richmark.
-//!
-//! The hosted page exposes the command API as `window.richmark` once the Wasm
-//! module is loaded. Calls throw until the editor window opens.
-//!
-//! ```js
-//! richmark.dispatchCommand({ SetSourceRevealed: true }); // "executed" or "noOp"
-//! richmark.query("SourceRevealed");                      // true
-//! richmark.dispatchCommand({ Editor: { InsertText: "# Heading" } });
-//! richmark.query({ Editor: "ToolbarState" });
-//! ```
-//!
-//! Theme commands use gpui-kit's theme set format and `light` / `dark` modes:
-//! ```js
-//! richmark.dispatchCommand({ ImportThemeJson: themeFileText });
-//! richmark.dispatchCommand({ AssignTheme: { mode: "dark", name: "Default Dark" } });
-//! richmark.dispatchCommand({ SetThemeSelection: "auto" }); // or "light" / "dark"
-//! richmark.query("ThemeSettings");
-//! ```
-//!
-//! `Editor` takes the serialized form of `gpui-rich`'s `RichCommand`. Rust-only
-//! typed extension invocations cannot be deserialized. Dispatch returns a
-//! camelCase outcome string, including policy rejections; invalid requests throw.
+//! Browser session entry point. The host supplies fonts and optional workspace UI callbacks.
 
-use crate::RichmarkApp;
+mod backend;
+
 use crate::app::commands::AppCommand;
 use crate::app::rpc::{RemoteQuery, command_outcome_name, execute_remote_query};
 use crate::chrome::RichmarkIcons;
+use crate::storage::VfsPath;
+use crate::{
+    BookActions, EditableSetting, PreparedRichmarkOptions, RichmarkApp, RichmarkOptions,
+    WorkspaceOptions,
+};
 use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::{Theme, TitleBar};
 use gpui_kit::web::{CanvasFontFallback, WebBackendPreference, WebPlatform};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Application, AssetSource, AsyncApp, Entity, SharedString,
+    AnyWindowHandle, App, AppContext as _, Application, ApplicationHandle, AssetSource, AsyncApp,
+    Entity, Global, Platform, SharedString, Window, font,
 };
 use gpui_rich::gpui::shaper::clear_font_resolution_cache;
+use js_sys::{Function, Object, Reflect, Uint8Array};
+use serde::Deserialize;
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::prelude::*;
 
-#[wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(catch, js_namespace = ["window", "richmark"], js_name = downloadDocument)]
-    pub(crate) fn download_document(name: &str, source: &str) -> Result<(), JsValue>;
+pub(crate) struct HostCallbacks {
+    pub upload: Option<Function>,
+    pub download: Option<Function>,
 }
 
-type WebApp = (AsyncApp, AnyWindowHandle, Entity<RichmarkApp>);
+impl Global for HostCallbacks {}
 
 thread_local! {
-    static WEB_APP: RefCell<Option<WebApp>> = const { RefCell::new(None) };
+    static SESSION_ACTIVE: Cell<bool> = const { Cell::new(false) };
+}
+
+struct SessionSlot;
+
+impl SessionSlot {
+    fn acquire() -> Result<Self, JsValue> {
+        if SESSION_ACTIVE.with(|active| active.replace(true)) {
+            return Err(js_error(
+                "A Richmark session is already active in this document",
+            ));
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for SessionSlot {
+    fn drop(&mut self) {
+        SESSION_ACTIVE.with(|active| active.set(false));
+    }
 }
 
 fn js_error(error: impl std::fmt::Display) -> JsValue {
     js_sys::Error::new(&error.to_string()).into()
 }
 
-fn web_app() -> Result<WebApp, JsValue> {
-    WEB_APP
-        .with(|app| app.borrow().clone())
-        .ok_or_else(|| js_error("Richmark editor is not ready"))
+struct RunningSession {
+    context: AsyncApp,
+    window: AnyWindowHandle,
+    app: Entity<RichmarkApp>,
+    _application: ApplicationHandle,
+    _slot: SessionSlot,
 }
 
-/// Dispatches a JSON-encoded app command and returns its camelCase outcome name.
 #[wasm_bindgen]
-pub fn dispatch_command_json(command: &str) -> Result<String, JsValue> {
-    let command = serde_json::from_str::<AppCommand>(command).map_err(js_error)?;
-    let (mut context, window, app) = web_app()?;
-    let outcome = context
-        .update_window(window, |_, window, context| {
+pub struct WebSession(Option<RunningSession>);
+
+impl WebSession {
+    fn update<T>(
+        &self,
+        update: impl FnOnce(&Entity<RichmarkApp>, &mut Window, &mut App) -> T,
+    ) -> Result<T, JsValue> {
+        let session = self
+            .0
+            .as_ref()
+            .ok_or_else(|| js_error("Richmark session is disposed"))?;
+        session
+            .context
+            .clone()
+            .update_window(session.window, |_, window, context| {
+                update(&session.app, window, context)
+            })
+            .map_err(js_error)
+    }
+}
+
+#[wasm_bindgen]
+impl WebSession {
+    /// Reads the live Markdown source of the active tab.
+    pub fn get_markdown(&self) -> Result<String, JsValue> {
+        self.update(|app, _, context| {
+            app.read(context)
+                .active_tab()
+                .and_then(|tab| tab.source(context))
+                .map(str::to_owned)
+                .ok_or_else(|| js_error("The active tab has no Markdown source"))
+        })?
+    }
+
+    /// Dispatches a JSON-encoded app command through the window command router.
+    pub fn dispatch(&self, command: &str) -> Result<String, JsValue> {
+        let command = serde_json::from_str::<AppCommand>(command).map_err(js_error)?;
+        let outcome = self.update(|app, window, context| {
             app.update(context, |app, context| {
                 app.dispatch_command_in_window(command, window, context)
             })
-        })
-        .map_err(js_error)?;
+        })?;
+        command_outcome_name(outcome)
+            .map(str::to_owned)
+            .map_err(js_error)
+    }
 
-    command_outcome_name(outcome)
-        .map(str::to_owned)
-        .map_err(js_error)
-}
+    /// Evaluates a JSON-encoded app query.
+    pub fn query(&self, query: &str) -> Result<String, JsValue> {
+        let query = serde_json::from_str::<RemoteQuery>(query).map_err(js_error)?;
+        let value = self
+            .update(|app, _, context| execute_remote_query(query, app.read(context), context))?
+            .map_err(js_error)?;
+        serde_json::to_string(&value).map_err(js_error)
+    }
 
-/// Evaluates a JSON-encoded app query and returns its JSON-encoded result.
-#[wasm_bindgen]
-pub fn query_json(query: &str) -> Result<String, JsValue> {
-    let query = serde_json::from_str::<RemoteQuery>(query).map_err(js_error)?;
-    let (mut context, window, app) = web_app()?;
-    let value = context
-        .update_window(window, |_, _, context| {
-            let app = app.read(context);
-            execute_remote_query(query, app, context)
-        })
-        .map_err(js_error)?
-        .map_err(js_error)?;
-    serde_json::to_string(&value).map_err(js_error)
-}
-
-/// Imports an uploaded file (UTF-8 document or binary image) directly into the active WebStorage VFS.
-#[wasm_bindgen]
-pub fn import_uploaded_file(name: &str, bytes: &[u8]) -> Result<String, JsValue> {
-    let (mut context, window, app) = web_app()?;
-    let outcome = context
-        .update_window(window, |_, _, context| {
+    /// Imports a file into the current workspace using the browser app's import flow.
+    pub fn import_file(&self, name: String, bytes: Vec<u8>) -> Result<String, JsValue> {
+        let outcome = self.update(|app, _, context| {
             app.update(context, |app, context| {
-                app.import_uploaded_file(name.to_owned(), bytes.to_vec(), context)
+                app.import_uploaded_file(name, bytes, context)
             })
+        })?;
+        command_outcome_name(outcome)
+            .map(str::to_owned)
+            .map_err(js_error)
+    }
+
+    /// Flushes pending workspace state. Browser hosts can call this on pagehide.
+    pub fn flush(&self) -> Result<(), JsValue> {
+        self.update(|app, _, context| {
+            app.update(context, |app, context| app.persist_state_now(context));
         })
-        .map_err(js_error)?;
-    command_outcome_name(outcome)
-        .map(str::to_owned)
-        .map_err(js_error)
+    }
+
+    /// Closes the GPUI window and releases the app and its platform resources.
+    pub fn dispose(&mut self) -> Result<(), JsValue> {
+        if self.0.is_some() {
+            let result = self.update(|app, window, context| {
+                app.update(context, |app, context| app.persist_state_now(context));
+                window.remove_window();
+            });
+            self.0.take();
+            result?;
+        }
+        Ok(())
+    }
 }
 
 struct HostFontAssetSource {
@@ -139,117 +187,171 @@ impl AssetSource for HostFontAssetSource {
     }
 }
 
-fn hide_loading_overlay() {
-    if let Some(window) = web_sys::window()
-        && let Some(document) = window.document()
-        && let Some(loading_element) = document.get_element_by_id("loading")
-    {
-        loading_element.remove();
-    }
-}
+fn load_fonts(fonts: &Object) -> Result<(HostFontAssetSource, Vec<Cow<'static, [u8]>>), JsValue> {
+    const SANS: &str = "IBMPlexSans-Regular.ttf";
+    const MONO: &str = "IBMPlexMono-Regular.ttf";
 
-fn show_error_overlay(message: &str) {
-    if let Some(window) = web_sys::window()
-        && let Some(document) = window.document()
-        && let Some(status_element) = document.get_element_by_id("loading-status")
-    {
-        status_element.set_text_content(Some(message));
-    }
-}
-
-fn install_beforeunload_flush() {
-    let Some(browser_window) = web_sys::window() else {
-        return;
-    };
-    let closure = Closure::<dyn FnMut()>::new(|| {
-        if let Ok((mut context, window, app)) = web_app()
-            && let Err(error) = context.update_window(window, |_, _, context| {
-                app.update(context, |app, context| {
-                    app.persist_state_now(context);
-                });
-            })
-        {
-            log::warn!("richmark: failed to flush workspace state before unload: {error}");
+    let mut sans = None;
+    let mut mono = None;
+    let mut blobs = Vec::new();
+    for key in Object::keys(fonts).iter() {
+        let name = key.as_string().unwrap_or_default();
+        let bytes = Reflect::get(fonts, &key)?
+            .dyn_into::<Uint8Array>()
+            .map_err(|_| js_error(format!("Expected Uint8Array for font {name}")))?
+            .to_vec();
+        match name.as_str() {
+            SANS => sans = Some(Arc::from(bytes.as_slice())),
+            MONO => mono = Some(Arc::from(bytes.as_slice())),
+            _ => {}
         }
-    });
-    browser_window.set_onbeforeunload(Some(closure.as_ref().unchecked_ref()));
-    closure.forget();
+        blobs.push(Cow::Owned(bytes));
+    }
+    let sans = sans.ok_or_else(|| js_error(format!("Missing required font {SANS}")))?;
+    let mono = mono.unwrap_or_else(|| Arc::clone(&sans));
+    Ok((HostFontAssetSource { sans, mono }, blobs))
 }
 
-/// Starts the Richmark web application using font binaries fetched by the host page.
-///
-/// The `fonts` array must contain `Uint8Array` entries starting with `IBM Plex Sans`, which
-/// GPUI uses for `.SystemUIFont` fallback on WebAssembly.
+/// Launches GPUI and resolves after Richmark opens its editor window.
 #[wasm_bindgen]
-pub fn start(fonts: js_sys::Array) -> Result<(), JsValue> {
+pub async fn create_session(
+    fonts: Object,
+    config: &str,
+    upload: Option<Function>,
+    download: Option<Function>,
+    provider: Option<Function>,
+) -> Result<WebSession, JsValue> {
+    web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.body())
+        .ok_or_else(|| js_error("Richmark requires a browser document with a body"))?;
+    let (assets, fonts) = load_fonts(&fonts)?;
+    let slot = SessionSlot::acquire()?;
+    let config: BrowserConfig = serde_json::from_str(config).map_err(js_error)?;
+    let options = config
+        .into_options(provider)?
+        .prepare()
+        .await
+        .map_err(js_error)?;
     gpui_kit::platform::web_init();
-
-    let mut font_blobs: Vec<Cow<'static, [u8]>> = Vec::with_capacity(fonts.length() as usize);
-    for index in 0..fonts.length() {
-        let entry = fonts.get(index);
-        let bytes = entry.dyn_into::<js_sys::Uint8Array>().map_err(|_| {
-            JsValue::from_str(&format!(
-                "expected Uint8Array for font entry at index {index}"
-            ))
-        })?;
-        font_blobs.push(Cow::Owned(bytes.to_vec()));
-    }
-
-    let Some(primary_font) = font_blobs.first() else {
-        return Err(JsValue::from_str(
-            "at least one font (IBM Plex Sans) must be loaded before starting GPUI on web",
-        ));
-    };
-
-    let sans_asset: Arc<[u8]> = Arc::from(primary_font.as_ref());
-    // `web/index.html` places IBMPlexMono-Regular at index 9 when available.
-    let mono_asset: Arc<[u8]> = font_blobs
-        .get(9)
-        .map(|blob| Arc::from(blob.as_ref()))
-        .unwrap_or_else(|| Arc::clone(&sans_asset));
-
     let platform = Rc::new(WebPlatform::new_with_backend_and_font_fallback(
         false,
         WebBackendPreference::Auto,
         CanvasFontFallback::EmojiAndCjk,
     ));
-    let application = Application::with_platform(platform).with_assets(HostFontAssetSource {
-        sans: sans_asset,
-        mono: mono_asset,
-    });
+    let text_system = platform.text_system();
+    text_system.add_fonts(fonts).map_err(js_error)?;
+    text_system
+        .font_id(&font("IBM Plex Sans"))
+        .map_err(js_error)?;
+    clear_font_resolution_cache();
 
-    application.run(move |context: &mut App| {
-        gpui_kit::init(context);
-        crate::register_bundled_themes(context);
-        let initial_settings = crate::app::persistence::load_settings();
-        let initial_keymap = crate::app::persistence::load_keymap();
-        let initial_state = crate::app::persistence::load_state();
-        crate::app::persistence::apply_persisted_themes_and_settings(&initial_settings, context);
-        Theme::set_scrollbar_mode(ScrollbarMode::Hover, context);
-        crate::init_keymap(initial_keymap, context);
-
-        if let Err(error) = context.text_system().add_fonts(font_blobs) {
-            log::error!("richmark: failed to register web fonts: {error}");
-        }
-        clear_font_resolution_cache();
-
-        match gpui_kit::open_window(TitleBar::window_options(), context, |window, context| {
-            context.new(|view_context| {
-                RichmarkApp::new_persisted(initial_settings, initial_state, window, view_context)
-            })
-        }) {
-            Ok((window, app)) => {
-                WEB_APP.with(|state| *state.borrow_mut() = Some((context.to_async(), window, app)));
-                install_beforeunload_flush();
-                hide_loading_overlay();
-                context.activate(true);
+    let (ready, launched) = async_channel::bounded(1);
+    let application = Application::with_platform(platform)
+        .with_assets(assets)
+        .run_embedded(move |context| {
+            let result = launch(context, options, HostCallbacks { upload, download });
+            if ready.try_send(result).is_err() {
+                log::warn!("richmark: startup receiver closed");
             }
-            Err(error) => {
-                log::error!("richmark: failed to open window: {error}");
-                show_error_overlay(&format!("Failed to open GPUI window: {error}"));
-            }
-        }
-    });
+        });
+    // GPUI drops its launch callback if both graphics backends fail.
+    let (context, window, app) = launched
+        .recv()
+        .await
+        .map_err(|_| js_error("Could not initialize browser graphics for Richmark"))??;
+    Ok(WebSession(Some(RunningSession {
+        context,
+        window,
+        app,
+        _application: application,
+        _slot: slot,
+    })))
+}
 
-    Ok(())
+fn launch(
+    context: &mut App,
+    options: PreparedRichmarkOptions,
+    callbacks: HostCallbacks,
+) -> Result<(AsyncApp, AnyWindowHandle, Entity<RichmarkApp>), JsValue> {
+    gpui_kit::init(context);
+    crate::register_bundled_themes(context);
+    context.set_global(callbacks);
+    let keymap = if matches!(
+        options.workspace,
+        crate::options::PreparedWorkspace::Standalone
+    ) {
+        crate::app::persistence::load_keymap()
+    } else {
+        Default::default()
+    };
+    Theme::set_scrollbar_mode(ScrollbarMode::Hover, context);
+    crate::init_keymap(keymap, context);
+
+    let (window, app) =
+        gpui_kit::open_window(TitleBar::window_options(), context, |window, context| {
+            context.new(|context| RichmarkApp::new_configured(options, window, context))
+        })
+        .map_err(js_error)?;
+    context.activate(true);
+    Ok((context.to_async(), window, app))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BrowserConfig {
+    workspace: BrowserWorkspace,
+    editable_settings: Option<Vec<EditableSetting>>,
+    #[serde(default)]
+    initial_settings: Vec<AppCommand>,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum BrowserWorkspace {
+    Browser,
+    Memory,
+    Host {
+        name: String,
+        initial_path: Option<VfsPath>,
+        #[serde(default)]
+        actions: BookActions,
+    },
+}
+
+impl BrowserConfig {
+    fn into_options(self, provider: Option<Function>) -> Result<RichmarkOptions, JsValue> {
+        let (workspace, book_actions) = match self.workspace {
+            BrowserWorkspace::Browser => (WorkspaceOptions::Standalone, BookActions::default()),
+            BrowserWorkspace::Memory => (WorkspaceOptions::Memory, BookActions::default()),
+            BrowserWorkspace::Host {
+                name,
+                initial_path,
+                actions,
+            } => {
+                if name.trim().is_empty() {
+                    return Err(js_error("A host book requires a name"));
+                }
+                let provider = provider.ok_or_else(|| js_error("Missing host book provider"))?;
+                let backend = Arc::new(backend::HostBackend::new(name, provider));
+                (
+                    WorkspaceOptions::Bound {
+                        backend,
+                        initial_path,
+                    },
+                    actions,
+                )
+            }
+        };
+        Ok(RichmarkOptions {
+            workspace,
+            book_actions,
+            editable_settings: self.editable_settings,
+            initial_settings: self.initial_settings,
+        })
+    }
 }

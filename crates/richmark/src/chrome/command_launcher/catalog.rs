@@ -101,11 +101,11 @@ impl RootGroupBuilder {
         });
     }
 
-    fn finish(self, query: &str, catalog: &mut LauncherCatalog) {
+    fn finish(self, app: &RichmarkApp, query: &str, catalog: &mut LauncherCatalog) {
         let mut group = CommandGroup::new().label(self.label);
         let mut actions = Vec::new();
         for entry in self.items {
-            if matches_all_tokens(query, &entry.label, &entry.terms) {
+            if entry.action.allowed(app) && matches_all_tokens(query, &entry.label, &entry.terms) {
                 group = group.item(entry.item);
                 actions.push(entry.action);
             }
@@ -142,18 +142,18 @@ fn build_root_catalog(app: &RichmarkApp, query: &str, context: &App) -> Launcher
 
     if !trimmed.is_empty() {
         let inline_args = resolve_inline_argument_entries(app, trimmed, context);
-        append_resolved_group("Quick Actions", inline_args, &mut catalog);
+        append_resolved_group("Quick Actions", inline_args, app, &mut catalog);
     }
 
     append_file_group(&mut catalog, app, trimmed, context);
     append_view_group(&mut catalog, app, trimmed, context);
-    append_appearance_group(&mut catalog, trimmed);
+    append_appearance_group(&mut catalog, app, trimmed);
     append_edit_format_group(&mut catalog, app, trimmed, context);
     append_navigation_group(&mut catalog, app, trimmed, context);
 
     if !trimmed.is_empty() {
         let children = resolve_subcommand_children_for_root(app, trimmed, context);
-        append_resolved_group("Matching Subcommands", children, &mut catalog);
+        append_resolved_group("Matching Subcommands", children, app, &mut catalog);
     }
 
     catalog
@@ -162,6 +162,7 @@ fn build_root_catalog(app: &RichmarkApp, query: &str, context: &App) -> Launcher
 fn append_resolved_group(
     heading: &'static str,
     entries: Vec<(SubcommandId, super::subcommands::SubcommandEntry)>,
+    app: &RichmarkApp,
     catalog: &mut LauncherCatalog,
 ) {
     if entries.is_empty() {
@@ -170,11 +171,15 @@ fn append_resolved_group(
     let mut group = CommandGroup::new().label(heading);
     let mut actions = Vec::with_capacity(entries.len());
     for (subcommand, entry) in entries {
-        group = group.item(entry.to_command_item(Some(subcommand.title())));
-        actions.push(entry.action);
+        if entry.action.allowed(app) {
+            group = group.item(entry.to_command_item(Some(subcommand.title())));
+            actions.push(entry.action);
+        }
     }
-    catalog.groups.push(group);
-    catalog.actions.push(actions);
+    if !actions.is_empty() {
+        catalog.groups.push(group);
+        catalog.actions.push(actions);
+    }
 }
 
 fn append_file_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &str, context: &App) {
@@ -342,7 +347,7 @@ fn append_file_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &s
         );
     }
 
-    group.finish(query, catalog);
+    group.finish(app, query, catalog);
 }
 
 fn append_view_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &str, context: &App) {
@@ -530,10 +535,10 @@ fn append_view_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &s
         LauncherAction::Editor(RichCommand::ResetZoom),
     );
 
-    group.finish(query, catalog);
+    group.finish(app, query, catalog);
 }
 
-fn append_appearance_group(catalog: &mut LauncherCatalog, query: &str) {
+fn append_appearance_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &str) {
     let mut group = RootGroupBuilder::new("Appearance");
 
     group.push_subcommand(SubcommandId::SwitchTheme, IconName::Palette, false, &[]);
@@ -585,7 +590,7 @@ fn append_appearance_group(catalog: &mut LauncherCatalog, query: &str) {
         LauncherAction::OpenThemeDirectory,
     );
 
-    group.finish(query, catalog);
+    group.finish(app, query, catalog);
 }
 
 fn append_edit_format_group(
@@ -632,7 +637,7 @@ fn append_edit_format_group(
             LauncherAction::Editor((entry.command)()),
         );
     }
-    group.finish(query, catalog);
+    group.finish(app, query, catalog);
 }
 
 fn append_navigation_group(
@@ -673,5 +678,5 @@ fn append_navigation_group(
         );
     }
 
-    group.finish(query, catalog);
+    group.finish(app, query, catalog);
 }

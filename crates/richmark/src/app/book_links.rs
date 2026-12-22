@@ -253,6 +253,13 @@ impl RichmarkApp {
                 planned: Some(planned),
                 ..
             }) => {
+                if self.policy.book.is_some_and(|actions| !actions.create) {
+                    self.report_wikilink_error(
+                        format!("Wikilink target \"{raw_target}\" was not found."),
+                        context,
+                    );
+                    return CommandOutcome::RejectedByPolicy;
+                }
                 self.prompt_create_book_note(planned.path, planned.relative_path, context);
                 CommandOutcome::Executed
             }

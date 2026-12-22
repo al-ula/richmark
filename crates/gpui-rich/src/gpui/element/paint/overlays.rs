@@ -1,4 +1,5 @@
 use super::*;
+use std::rc::{Rc, Weak};
 
 pub(in super::super) fn paint_selected_image_handles(
     selected: &SelectedImageOverlay,
@@ -386,6 +387,7 @@ struct ChromeLabelKey {
 }
 
 struct ChromeLabelCache {
+    text_system: Weak<gpui_kit::WindowTextSystem>,
     entries: HashMap<ChromeLabelKey, Arc<gpui_kit::ShapedLine>>,
     order: std::collections::VecDeque<ChromeLabelKey>,
 }
@@ -395,8 +397,19 @@ impl ChromeLabelCache {
 
     fn new() -> Self {
         Self {
+            text_system: Weak::new(),
             entries: HashMap::with_capacity(128),
             order: std::collections::VecDeque::with_capacity(128),
+        }
+    }
+
+    fn use_text_system(&mut self, text_system: &Rc<gpui_kit::WindowTextSystem>) {
+        let current = Rc::downgrade(text_system);
+        if !Weak::ptr_eq(&self.text_system, &current) {
+            // Shaped lines carry font IDs owned by the text system that shaped them.
+            self.entries.clear();
+            self.order.clear();
+            self.text_system = current;
         }
     }
 
@@ -447,7 +460,11 @@ pub(in super::super) fn shape_small_label(
         scale_centi: (window.scale_factor() * 100.0).round() as u32,
     };
 
-    if let Some(cached) = LABEL_CACHE.with(|cache| cache.borrow_mut().get(&key)) {
+    if let Some(cached) = LABEL_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.use_text_system(window.text_system());
+        cache.get(&key)
+    }) {
         return cached;
     }
 

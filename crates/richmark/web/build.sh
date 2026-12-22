@@ -59,6 +59,11 @@ if ! command -v wasm-bindgen >/dev/null 2>&1; then
   exit 1
 fi
 
+if ! command -v tsc >/dev/null 2>&1; then
+  echo "error: TypeScript (tsc) is required to build the browser session API." >&2
+  exit 1
+fi
+
 if ! rustup target list --installed --toolchain "$TOOLCHAIN" 2>/dev/null | grep -qx "wasm32-unknown-unknown"; then
   echo "error: wasm32-unknown-unknown target is not installed for toolchain '$TOOLCHAIN'." >&2
   echo "Install with: rustup toolchain install $TOOLCHAIN --target wasm32-unknown-unknown" >&2
@@ -108,8 +113,10 @@ mkdir -p "$SCRIPT_DIR/pkg"
 echo "Generating JavaScript bindings in web/pkg/..."
 wasm-bindgen "$WASM_PATH" \
   --out-dir "$SCRIPT_DIR/pkg" \
-  --target web \
-  --no-typescript
+  --target web
+
+tsc --strict --target ES2022 --lib ES2022,ESNext.Disposable,DOM --module ES2022 --moduleResolution bundler \
+  --declaration --noEmitOnError "$SCRIPT_DIR/session.ts"
 
 echo "Built web bundle in $SCRIPT_DIR"
 

@@ -1,0 +1,299 @@
+//! Startup configuration shared by native and browser hosts.
+
+use crate::app::commands::AppCommand;
+use crate::document_tab::decode_text_bytes;
+use crate::storage::{DirEntry, DirectoryBackend, Revision, StorageError, VfsPath};
+use gpui_rich::model::command::RichCommand;
+use serde::Deserialize;
+use std::sync::Arc;
+
+/// The storage available to a Richmark window.
+#[derive(Default)]
+pub enum WorkspaceOptions {
+    #[default]
+    Standalone,
+    Memory,
+    /// The session can only open entries within this backend.
+    Bound {
+        backend: Arc<dyn DirectoryBackend>,
+        initial_path: Option<VfsPath>,
+    },
+}
+
+/// Optional operations on a bound workspace.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct BookActions {
+    pub save: bool,
+    pub save_as: bool,
+    pub create: bool,
+    pub rename: bool,
+    pub move_entries: bool,
+    pub duplicate: bool,
+    pub delete: bool,
+    pub upload: bool,
+    pub export: bool,
+}
+
+impl Default for BookActions {
+    fn default() -> Self {
+        Self {
+            save: true,
+            save_as: false,
+            create: false,
+            rename: false,
+            move_entries: false,
+            duplicate: false,
+            delete: false,
+            upload: false,
+            export: false,
+        }
+    }
+}
+
+/// A user-editable setting. An omitted allowlist uses standalone defaults for
+/// standalone and memory workspaces, and locks settings for bound workspaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EditableSetting {
+    SourceMode,
+    LaunchBehavior,
+    LaunchTargetsOverrideSession,
+    Theme,
+    ThemeImport,
+    Keymap,
+    Footer,
+    StatusMetric,
+    TabBar,
+    UiFontFamily,
+    UiFontSize,
+    Layout,
+    PageSize,
+    Margins,
+    EditorFontFamily,
+    ParagraphFontSize,
+    LineSpacing,
+    ParagraphSpacing,
+    ParagraphAlign,
+    HeadingFontSize,
+    SoftBreaks,
+    HardBreakMarkers,
+    CollapsibleHeadings,
+    FrontmatterDisplay,
+    FrontmatterView,
+}
+
+impl EditableSetting {
+    pub(crate) fn for_command(command: &AppCommand) -> Option<Self> {
+        use AppCommand as Command;
+
+        Some(match command {
+            Command::SetSourceRevealed(_) => Self::SourceMode,
+            Command::SetLaunchBehavior(_) => Self::LaunchBehavior,
+            Command::SetLaunchTargetsOverrideSession(_) => Self::LaunchTargetsOverrideSession,
+            Command::AssignTheme { .. } | Command::SetThemeSelection(_) => Self::Theme,
+            Command::ImportThemeJson(_) => Self::ThemeImport,
+            Command::SetKeybinding { .. } | Command::ResetKeybinding(_) | Command::ResetKeymap => {
+                Self::Keymap
+            }
+            Command::SetFooterVisible(_) => Self::Footer,
+            Command::SetStatusMetric(_) | Command::CycleStatusMetric => Self::StatusMetric,
+            Command::SetAlwaysShowTabBar(_) => Self::TabBar,
+            Command::SetUiFontFamily(_) => Self::UiFontFamily,
+            Command::SetUiFontSize(_) => Self::UiFontSize,
+            Command::SetLayoutMode(_) | Command::Editor(RichCommand::SetHorizontalLayout(_)) => {
+                Self::Layout
+            }
+            Command::SetPageSize(_) => Self::PageSize,
+            Command::SetMargins(_) | Command::Editor(RichCommand::SetMargins(_)) => Self::Margins,
+            Command::SetEditorFontFamily(_) => Self::EditorFontFamily,
+            Command::SetParagraphFontSize(_) => Self::ParagraphFontSize,
+            Command::SetLineSpacing(_) => Self::LineSpacing,
+            Command::SetParagraphSpacing(_) => Self::ParagraphSpacing,
+            Command::SetParagraphAlign(_) => Self::ParagraphAlign,
+            Command::SetHeadingFontSize { .. } => Self::HeadingFontSize,
+            Command::SetSoftBreaksVisible(_) => Self::SoftBreaks,
+            Command::SetHardBreakMarkersVisible(_) => Self::HardBreakMarkers,
+            Command::SetCollapsibleHeadings(_) => Self::CollapsibleHeadings,
+            Command::SetFrontmatterDisplay(_) => Self::FrontmatterDisplay,
+            Command::SetFrontmatterView(_) => Self::FrontmatterView,
+            #[cfg(not(target_family = "wasm"))]
+            Command::OpenThemeDirectory => Self::ThemeImport,
+            #[cfg(not(target_family = "wasm"))]
+            Command::OpenKeymapFile => Self::Keymap,
+            _ => return None,
+        })
+    }
+}
+
+/// Configuration applied before a Richmark window is shown.
+#[derive(Default)]
+pub struct RichmarkOptions {
+    pub workspace: WorkspaceOptions,
+    pub book_actions: BookActions,
+    pub editable_settings: Option<Vec<EditableSetting>>,
+    /// Setting commands applied in order. These can set host-controlled values.
+    pub initial_settings: Vec<AppCommand>,
+}
+
+pub struct PreparedRichmarkOptions {
+    pub(crate) workspace: PreparedWorkspace,
+    pub(crate) policy: SessionPolicy,
+    pub(crate) initial_settings: Vec<AppCommand>,
+}
+
+pub(crate) enum PreparedWorkspace {
+    Standalone,
+    Memory,
+    Bound {
+        backend: Arc<dyn DirectoryBackend>,
+        entries: Vec<DirEntry>,
+        initial_document: Option<InitialDocument>,
+    },
+}
+
+pub(crate) struct InitialDocument {
+    pub path: VfsPath,
+    pub source: String,
+    pub revision: Option<Revision>,
+    pub read_only: bool,
+}
+
+impl RichmarkOptions {
+    /// Loads the bound root and initial document before creating the window.
+    pub async fn prepare(self) -> Result<PreparedRichmarkOptions, StorageError> {
+        for command in &self.initial_settings {
+            if EditableSetting::for_command(command).is_none()
+                || matches!(command, AppCommand::Editor(_))
+                || is_platform_dialog(command)
+            {
+                return Err(StorageError::Unsupported("non-setting startup command"));
+            }
+        }
+
+        let bound = matches!(self.workspace, WorkspaceOptions::Bound { .. });
+        let workspace = match self.workspace {
+            WorkspaceOptions::Standalone => PreparedWorkspace::Standalone,
+            WorkspaceOptions::Memory => PreparedWorkspace::Memory,
+            WorkspaceOptions::Bound {
+                backend,
+                initial_path,
+            } => {
+                let entries = backend.list_dir(&VfsPath::root()).await?;
+                let initial_document = if let Some(path) = initial_path {
+                    if path.is_root() {
+                        return Err(StorageError::IsADirectory(path));
+                    }
+                    let loaded = backend.read_file(&path).await?;
+                    let source = decode_text_bytes(loaded.bytes)
+                        .ok_or(StorageError::Unsupported("initial document is not text"))?;
+                    Some(InitialDocument {
+                        path,
+                        source,
+                        revision: loaded.metadata.revision,
+                        read_only: loaded.metadata.read_only,
+                    })
+                } else {
+                    None
+                };
+                PreparedWorkspace::Bound {
+                    backend,
+                    entries,
+                    initial_document,
+                }
+            }
+        };
+        Ok(PreparedRichmarkOptions {
+            workspace,
+            initial_settings: self.initial_settings,
+            policy: SessionPolicy {
+                book: bound.then_some(self.book_actions),
+                editable_settings: self.editable_settings.or_else(|| bound.then(Vec::new)),
+            },
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct SessionPolicy {
+    pub book: Option<BookActions>,
+    editable_settings: Option<Vec<EditableSetting>>,
+}
+
+impl SessionPolicy {
+    pub fn allows_local_open(&self) -> bool {
+        #[cfg(target_family = "wasm")]
+        {
+            self.book.is_none_or(|book| book.upload)
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.book.is_none()
+        }
+    }
+
+    pub fn allows_setting(&self, setting: EditableSetting) -> bool {
+        self.editable_settings
+            .as_ref()
+            .is_none_or(|settings| settings.contains(&setting))
+    }
+
+    pub fn allows_command(&self, command: &AppCommand) -> bool {
+        use AppCommand as Command;
+
+        if let Some(setting) = EditableSetting::for_command(command)
+            && !self.allows_setting(setting)
+        {
+            return false;
+        }
+        if matches!(command, Command::ResetSettings) && self.editable_settings.is_some() {
+            return false;
+        }
+        let Some(book) = self.book else {
+            return true;
+        };
+        match command {
+            Command::OpenDirectory(_)
+            | Command::CloseDirectory
+            | Command::OpenDocument { .. }
+            | Command::OpenBinaryNotice { .. }
+            | Command::NewTab
+            | Command::ClearWebStorage
+            | Command::ExternalFileChanged { .. }
+            | Command::SetReadOnly(_)
+            | Command::SetLaunchBehavior(_)
+            | Command::SetLaunchTargetsOverrideSession(_) => false,
+            #[cfg(not(target_family = "wasm"))]
+            Command::OpenFilePath { .. }
+            | Command::OpenInDefaultApp(_)
+            | Command::RevealInFileManager(_) => false,
+            Command::SaveDocument | Command::SaveAndClose { .. } => book.save,
+            Command::SaveDocumentAs => book.save && book.save_as,
+            Command::CreateDirectoryFile { .. }
+            | Command::CreateDirectoryFolder { .. }
+            | Command::CreateBookNote { .. } => book.create,
+            Command::RenameDirectoryEntry { .. } => book.rename,
+            Command::MoveDirectoryEntry { .. } => book.move_entries,
+            Command::DuplicateDirectoryEntry(_) => book.duplicate,
+            Command::DeleteDirectoryEntry(_) => book.delete,
+            Command::ExportDocument => book.export,
+            _ => true,
+        }
+    }
+}
+
+// These are useful user actions but cannot apply a startup value.
+fn is_platform_dialog(command: &AppCommand) -> bool {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        matches!(
+            command,
+            AppCommand::OpenThemeDirectory | AppCommand::OpenKeymapFile
+        )
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = command;
+        false
+    }
+}

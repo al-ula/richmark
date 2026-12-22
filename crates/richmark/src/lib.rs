@@ -14,6 +14,7 @@ pub mod frontmatter;
 #[cfg(not(target_family = "wasm"))]
 pub mod ipc;
 pub mod markdown;
+mod options;
 pub mod pickers;
 pub mod slash_commands;
 pub mod storage;
@@ -25,3 +26,7 @@ pub use app::RichmarkApp;
 pub use app::commands::register_keybindings;
 pub use app::keymap::init_keymap;
 pub use app::theme_settings::register_bundled_themes;
+
+pub use options::{
+    BookActions, EditableSetting, PreparedRichmarkOptions, RichmarkOptions, WorkspaceOptions,
+};

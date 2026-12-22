@@ -359,6 +359,22 @@ fn registry_mounts_and_reuses_memory_workspaces() {
 }
 
 #[test]
+fn bound_registry_only_resolves_the_supplied_root() {
+    let backend: Arc<dyn DirectoryBackend> = Arc::new(MemoryDirectoryBackend::new("book"));
+    let registry = StorageRegistry::bound(Arc::clone(&backend));
+
+    let mounted = block_on(registry.open(backend.location().clone())).expect("bound mount");
+    assert!(Arc::ptr_eq(&backend, &mounted));
+    assert!(block_on(registry.open(StorageLocation::WebStorage)).is_err());
+    assert!(
+        block_on(registry.open(StorageLocation::Memory {
+            id: "other".to_owned()
+        }))
+        .is_err()
+    );
+}
+
+#[test]
 fn vfs_path_validation_prefix_and_relative_resolution() {
     assert!(VfsPath::parse("").expect("root").is_root());
     assert!(VfsPath::parse("/abs").is_err());
