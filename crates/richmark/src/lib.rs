@@ -28,5 +28,8 @@ pub use app::keymap::init_keymap;
 pub use app::theme_settings::register_bundled_themes;
 
 pub use options::{
-    BookActions, EditableSetting, PreparedRichmarkOptions, RichmarkOptions, WorkspaceOptions,
+    BookActions, DialogsUi, DialogsUiFields, DialogsUiPatch, EditableSetting, FooterUi,
+    FooterUiFields, FooterUiPatch, PreparedRichmarkOptions, RichmarkOptions, SidebarUi,
+    SidebarUiFields, SidebarUiPatch, TabBarMode, TitleBarUi, TitleBarUiFields, TitleBarUiPatch,
+    UiOptions, UiPatch, WorkspaceOptions,
 };

@@ -14,7 +14,7 @@ type TextAlign = "Left" | "Center" | "Right" | "Justify";
 type FrontmatterDisplay = "expanded" | "collapsed" | "hidden";
 type FrontmatterView = "fields" | "source";
 type LaunchBehavior = "restore_session" | "new_document";
-type SidebarPanel = "outline" | "files";
+export type SidebarPanel = "outline" | "files";
 type StatusMetric = "words" | "characters" | "words_and_characters";
 type ThemeMode = "light" | "dark";
 

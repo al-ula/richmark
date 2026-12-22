@@ -1,7 +1,7 @@
 use crate::RichmarkApp;
 use crate::app::{commands::AppCommand, persistence};
 use crate::directory_tree::OpenDirectory;
-use crate::options::{PreparedRichmarkOptions, PreparedWorkspace};
+use crate::options::{PreparedRichmarkOptions, PreparedWorkspace, UiPatch, UiStateUpdate};
 use crate::storage::{DocumentLocation, StorageRegistry};
 use gpui_kit::{Context, Window};
 use std::sync::Arc;
@@ -63,10 +63,42 @@ impl RichmarkApp {
                 }
             }
         }
+        app.apply_ui_state(options.initial_ui_state);
         for command in options.initial_settings {
             app.execute_command(command, context);
         }
+        app.reconcile_ui_state();
         app.focus_active_editor(window, context);
         app
+    }
+
+    /// Updates chrome visibility and feature customization at runtime.
+    pub fn update_ui(&mut self, patch: UiPatch, context: &mut Context<Self>) {
+        let state = self.policy.ui.apply_patch(patch);
+        self.apply_ui_state(state);
+        self.reconcile_ui_state();
+        context.notify();
+    }
+
+    fn apply_ui_state(&mut self, state: UiStateUpdate) {
+        if let Some(panel) = state.sidebar_panel
+            && self.policy.ui.sidebar.allows_panel(panel)
+        {
+            self.sidebar_panel = panel;
+        }
+        if let Some(open) = state.sidebar_open {
+            self.sidebar_open = open && self.policy.ui.sidebar.is_available();
+        }
+        if state.footer_visible == Some(true) {
+            self.footer_visible = true;
+        }
+    }
+
+    fn reconcile_ui_state(&mut self) {
+        if !self.policy.ui.sidebar.is_available() {
+            self.sidebar_open = false;
+        } else if let Some(resolved) = self.policy.ui.sidebar.resolve_panel(self.sidebar_panel) {
+            self.sidebar_panel = resolved;
+        }
     }
 }

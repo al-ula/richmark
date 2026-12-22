@@ -15,7 +15,7 @@ use crate::frontmatter::FrontmatterDisplayMode;
 #[cfg(not(target_family = "wasm"))]
 use crate::storage::StorageLocation;
 use crate::storage::StorageMultiplicity;
-use crate::{EditableSetting, RichmarkApp};
+use crate::{EditableSetting, RichmarkApp, TabBarMode};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -65,7 +65,11 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
             let file_focus = app_focus.clone();
             let file_policy = policy.clone();
             let view_policy = policy.clone();
-            let can_edit_keymap = policy.allows_setting(EditableSetting::Keymap);
+            let show_command_palette = policy.ui.dialogs.command_palette;
+            let show_settings = policy.ui.dialogs.settings;
+            let show_keymap =
+                policy.ui.dialogs.keymap && policy.allows_setting(EditableSetting::Keymap);
+            let show_dialog_section = show_command_palette || show_settings || show_keymap;
             let view_app = app_entity.clone();
             let view_focus = app_focus.clone();
             #[cfg(not(target_family = "wasm"))]
@@ -284,32 +288,58 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
                                 })
                         }
                     })
-                    .separator()
-                    .item(
-                        PopupMenuItem::new("Sidebar")
-                            .action(Box::new(ToggleSidebar))
-                            .checked(sidebar_open),
-                    )
-                    .item(
-                        command_item("Status Bar", &view_app, move || {
-                            AppCommand::SetFooterVisible(!footer_visible)
-                        })
-                        .checked(footer_visible)
-                        .disabled(!view_policy.allows_setting(EditableSetting::Footer)),
-                    )
-                    .item(
-                        command_item("Always Show Tab Bar", &view_app, move || {
-                            AppCommand::SetAlwaysShowTabBar(!always_show_tab_bar)
-                        })
-                        .checked(always_show_tab_bar)
-                        .disabled(!view_policy.allows_setting(EditableSetting::TabBar)),
+                    .when(
+                        view_policy.ui.sidebar.is_available()
+                            || view_policy.ui.footer.visible
+                            || view_policy.ui.tab_bar == TabBarMode::Auto,
+                        |menu| {
+                            menu.separator()
+                                .when(view_policy.ui.sidebar.is_available(), |menu| {
+                                    menu.item(
+                                        PopupMenuItem::new("Sidebar")
+                                            .action(Box::new(ToggleSidebar))
+                                            .checked(sidebar_open),
+                                    )
+                                })
+                                .when(view_policy.ui.footer.visible, |menu| {
+                                    menu.item(
+                                        command_item("Status Bar", &view_app, move || {
+                                            AppCommand::SetFooterVisible(!footer_visible)
+                                        })
+                                        .checked(footer_visible)
+                                        .disabled(
+                                            !view_policy.allows_setting(EditableSetting::Footer),
+                                        ),
+                                    )
+                                })
+                                .when(view_policy.ui.tab_bar == TabBarMode::Auto, |menu| {
+                                    menu.item(
+                                        command_item("Always Show Tab Bar", &view_app, move || {
+                                            AppCommand::SetAlwaysShowTabBar(!always_show_tab_bar)
+                                        })
+                                        .checked(always_show_tab_bar)
+                                        .disabled(
+                                            !view_policy.allows_setting(EditableSetting::TabBar),
+                                        ),
+                                    )
+                                })
+                        },
                     )
             })
-            .separator()
-            .item(PopupMenuItem::new("Command Palette…").action(Box::new(OpenCommandLauncher)))
-            .item(PopupMenuItem::new("Settings…").action(Box::new(OpenSettings)))
-            .when(can_edit_keymap, |menu| {
-                menu.item(PopupMenuItem::new("Keymap…").action(Box::new(OpenKeymap)))
+            .when(show_dialog_section, |menu| {
+                menu.separator()
+                    .when(show_command_palette, |menu| {
+                        menu.item(
+                            PopupMenuItem::new("Command Palette…")
+                                .action(Box::new(OpenCommandLauncher)),
+                        )
+                    })
+                    .when(show_settings, |menu| {
+                        menu.item(PopupMenuItem::new("Settings…").action(Box::new(OpenSettings)))
+                    })
+                    .when(show_keymap, |menu| {
+                        menu.item(PopupMenuItem::new("Keymap…").action(Box::new(OpenKeymap)))
+                    })
             })
         })
         .into_any_element()

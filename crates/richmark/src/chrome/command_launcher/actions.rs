@@ -261,7 +261,13 @@ impl LauncherAction {
             Action::SetFrontmatterView(_) => EditableSetting::FrontmatterView,
             Action::SetSoftBreaksVisible(_) => EditableSetting::SoftBreaks,
             Action::SetHardBreakMarkersVisible(_) => EditableSetting::HardBreakMarkers,
-            Action::OpenKeymap => EditableSetting::Keymap,
+            Action::OpenSettings => return app.policy.ui.dialogs.settings,
+            Action::OpenKeymap => {
+                return app.policy.ui.dialogs.keymap
+                    && app.policy.allows_setting(EditableSetting::Keymap);
+            }
+            Action::SetSidebarOpen(_) => return app.policy.ui.sidebar.is_available(),
+            Action::ShowSidebarPanel(panel) => return app.policy.ui.sidebar.allows_panel(*panel),
             #[cfg(not(target_family = "wasm"))]
             Action::OpenKeymapFile => EditableSetting::Keymap,
             #[cfg(not(target_family = "wasm"))]

@@ -21,43 +21,46 @@ use std::rc::Rc;
 
 /// Renders the collapsible sidebar when open, remembering the last active panel.
 pub fn render_sidebar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> Option<AnyElement> {
-    if !app.query(SidebarOpen, context) {
+    let sidebar_ui = app.policy.ui.sidebar;
+    if !sidebar_ui.is_available() || !app.query(SidebarOpen, context) {
         return None;
     }
 
     let border_color = context.theme().border;
     let sidebar_bg = context.theme().sidebar;
-    let active_panel = app.query(ActiveSidebarPanel, context);
+    let active_panel = sidebar_ui.resolve_panel(app.query(ActiveSidebarPanel, context))?;
 
-    let selected_index = match active_panel {
-        SidebarPanel::Files => 0,
-        SidebarPanel::Outline => 1,
-    };
-    let header = div()
-        .flex_shrink_0()
-        .px_2()
-        .pt_2()
-        .pb_2()
-        .border_b_1()
-        .border_color(border_color)
-        .child(
-            TabBar::new("sidebar-panel-switcher")
-                .segmented()
-                .xsmall()
-                .w_full()
-                .selected_index(selected_index)
-                .on_click(context.listener(|this, index: &usize, _window, context| {
-                    let panel = if *index == 0 {
-                        SidebarPanel::Files
-                    } else {
-                        SidebarPanel::Outline
-                    };
-                    this.dispatch_command(AppCommand::SetSidebarPanel(panel), context);
-                }))
-                .child(Tab::new().label("Files").flex_1())
-                .child(Tab::new().label("Outline").flex_1()),
-        )
-        .into_any_element();
+    let header = sidebar_ui.has_multiple_panels().then(|| {
+        let selected_index = match active_panel {
+            SidebarPanel::Files => 0,
+            SidebarPanel::Outline => 1,
+        };
+        div()
+            .flex_shrink_0()
+            .px_2()
+            .pt_2()
+            .pb_2()
+            .border_b_1()
+            .border_color(border_color)
+            .child(
+                TabBar::new("sidebar-panel-switcher")
+                    .segmented()
+                    .xsmall()
+                    .w_full()
+                    .selected_index(selected_index)
+                    .on_click(context.listener(|this, index: &usize, _window, context| {
+                        let panel = if *index == 0 {
+                            SidebarPanel::Files
+                        } else {
+                            SidebarPanel::Outline
+                        };
+                        this.dispatch_command(AppCommand::SetSidebarPanel(panel), context);
+                    }))
+                    .child(Tab::new().label("Files").flex_1())
+                    .child(Tab::new().label("Outline").flex_1()),
+            )
+            .into_any_element()
+    });
 
     let body = match active_panel {
         SidebarPanel::Files => files::render_files_panel(app, context),
@@ -76,7 +79,7 @@ pub fn render_sidebar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
             .bg(sidebar_bg)
             .border_r_1()
             .border_color(border_color)
-            .child(header)
+            .when_some(header, |container, switcher| container.child(switcher))
             .child(body)
             .into_any_element(),
     )

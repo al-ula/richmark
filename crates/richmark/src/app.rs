@@ -1013,6 +1013,9 @@ impl RichmarkApp {
 
     /// Opens the modal settings dialog for configuring application preferences.
     pub fn open_settings(&mut self, window: &mut Window, context: &mut Context<Self>) {
+        if !self.policy.ui.dialogs.settings {
+            return;
+        }
         #[cfg(not(target_family = "wasm"))]
         {
             if self.policy.book.is_none() {
@@ -1030,13 +1033,18 @@ impl RichmarkApp {
 
     /// Opens the modal keymap dialog for viewing and customizing keyboard shortcuts.
     pub fn open_keymap(&mut self, window: &mut Window, context: &mut Context<Self>) {
-        if self.policy.allows_setting(crate::EditableSetting::Keymap) {
+        if self.policy.ui.dialogs.keymap
+            && self.policy.allows_setting(crate::EditableSetting::Keymap)
+        {
             crate::chrome::open_keymap_dialog(context.entity().downgrade(), window, context);
         }
     }
 
     /// Opens the modal command launcher palette.
     pub fn open_command_launcher(&mut self, window: &mut Window, context: &mut Context<Self>) {
+        if !self.policy.ui.dialogs.command_palette {
+            return;
+        }
         crate::chrome::open_command_launcher(context.entity().downgrade(), window, context);
     }
 
@@ -1081,11 +1089,20 @@ impl RichmarkApp {
     }
 
     pub(crate) fn sidebar_open(&self) -> bool {
-        self.sidebar_open
+        self.policy.ui.sidebar.is_available() && self.sidebar_open
     }
 
     pub(crate) fn sidebar_panel(&self) -> SidebarPanel {
-        self.sidebar_panel
+        self.policy
+            .ui
+            .sidebar
+            .resolve_panel(self.sidebar_panel)
+            .unwrap_or(self.sidebar_panel)
+    }
+
+    /// Returns the resolved chrome customization configuration for this window.
+    pub fn ui_options(&self) -> crate::UiOptions {
+        self.policy.ui
     }
 
     pub(crate) fn open_directory(&self) -> Option<&OpenDirectory> {
@@ -1106,11 +1123,15 @@ impl RichmarkApp {
     }
 
     pub(crate) fn footer_visible(&self) -> bool {
-        self.footer_visible
+        self.policy.ui.footer.visible && self.footer_visible
     }
 
     pub(crate) fn always_show_tab_bar(&self) -> bool {
-        self.always_show_tab_bar
+        match self.policy.ui.tab_bar {
+            crate::TabBarMode::Auto => self.always_show_tab_bar,
+            crate::TabBarMode::Always => true,
+            crate::TabBarMode::Hidden => false,
+        }
     }
 
     pub(crate) fn soft_breaks_visible(&self) -> bool {

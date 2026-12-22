@@ -510,6 +510,17 @@ impl AppQuery for AlwaysShowTabBar {
     }
 }
 
+/// Active chrome visibility and feature customization options.
+pub struct ActiveUiOptions;
+
+impl AppQuery for ActiveUiOptions {
+    type Output = crate::UiOptions;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.ui_options()
+    }
+}
+
 /// Document metric currently shown in the footer status bar.
 pub struct ActiveStatusMetric;
 

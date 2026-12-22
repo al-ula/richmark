@@ -34,14 +34,19 @@ impl Render for RichmarkApp {
         let footer_bar = render_footer_bar(self, context);
         let active_pane: Option<AnyElement> = self.active_tab().map(|tab| {
             if let Some(view) = tab.document_view() {
-                let menu_view = view.clone();
-                div()
+                let editor = div()
                     .size_full()
-                    .child(RichEditor::new(view).focus_ring(false))
-                    .context_menu(move |menu, window, application| {
-                        build_editor_context_menu(menu, &menu_view, window, application)
-                    })
-                    .into_any_element()
+                    .child(RichEditor::new(view).focus_ring(false));
+                if self.policy.ui.context_menu {
+                    let menu_view = view.clone();
+                    editor
+                        .context_menu(move |menu, window, application| {
+                            build_editor_context_menu(menu, &menu_view, window, application)
+                        })
+                        .into_any_element()
+                } else {
+                    editor.into_any_element()
+                }
             } else {
                 render_binary_notice(tab, context)
             }
@@ -116,7 +121,7 @@ impl Render for RichmarkApp {
             .text_color(foreground)
             .font_family(font_family)
             .text_size(font_size)
-            .child(title_bar)
+            .when_some(title_bar, |container, bar| container.child(bar))
             .child(
                 div()
                     .flex_1()

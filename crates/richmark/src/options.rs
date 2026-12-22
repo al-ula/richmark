@@ -1,5 +1,14 @@
 //! Startup configuration shared by native and browser hosts.
 
+mod ui;
+
+pub(crate) use ui::UiStateUpdate;
+pub use ui::{
+    DialogsUi, DialogsUiFields, DialogsUiPatch, FooterUi, FooterUiFields, FooterUiPatch, SidebarUi,
+    SidebarUiFields, SidebarUiPatch, TabBarMode, TitleBarUi, TitleBarUiFields, TitleBarUiPatch,
+    UiOptions, UiPatch,
+};
+
 use crate::app::commands::AppCommand;
 use crate::document_tab::decode_text_bytes;
 use crate::storage::{DirEntry, DirectoryBackend, Revision, StorageError, VfsPath};
@@ -134,12 +143,15 @@ pub struct RichmarkOptions {
     pub editable_settings: Option<Vec<EditableSetting>>,
     /// Setting commands applied in order. These can set host-controlled values.
     pub initial_settings: Vec<AppCommand>,
+    /// Visibility and feature customization for built-in application chrome.
+    pub ui: UiPatch,
 }
 
 pub struct PreparedRichmarkOptions {
     pub(crate) workspace: PreparedWorkspace,
     pub(crate) policy: SessionPolicy,
     pub(crate) initial_settings: Vec<AppCommand>,
+    pub(crate) initial_ui_state: UiStateUpdate,
 }
 
 pub(crate) enum PreparedWorkspace {
@@ -203,12 +215,16 @@ impl RichmarkOptions {
                 }
             }
         };
+        let mut ui = UiOptions::default();
+        let initial_ui_state = ui.apply_patch(self.ui);
         Ok(PreparedRichmarkOptions {
             workspace,
             initial_settings: self.initial_settings,
+            initial_ui_state,
             policy: SessionPolicy {
                 book: bound.then_some(self.book_actions),
                 editable_settings: self.editable_settings.or_else(|| bound.then(Vec::new)),
+                ui,
             },
         })
     }
@@ -218,6 +234,7 @@ impl RichmarkOptions {
 pub(crate) struct SessionPolicy {
     pub book: Option<BookActions>,
     editable_settings: Option<Vec<EditableSetting>>,
+    pub ui: UiOptions,
 }
 
 impl SessionPolicy {
@@ -233,14 +250,29 @@ impl SessionPolicy {
     }
 
     pub fn allows_setting(&self, setting: EditableSetting) -> bool {
-        self.editable_settings
-            .as_ref()
-            .is_none_or(|settings| settings.contains(&setting))
+        let ui_allows = match setting {
+            EditableSetting::Footer => self.ui.footer.visible,
+            EditableSetting::StatusMetric => self.ui.footer.visible && self.ui.footer.status_metric,
+            EditableSetting::TabBar => self.ui.tab_bar == TabBarMode::Auto,
+            _ => true,
+        };
+        ui_allows
+            && self
+                .editable_settings
+                .as_ref()
+                .is_none_or(|settings| settings.contains(&setting))
     }
 
     pub fn allows_command(&self, command: &AppCommand) -> bool {
         use AppCommand as Command;
 
+        match command {
+            Command::SetSidebarOpen(true) if !self.ui.sidebar.is_available() => return false,
+            Command::SetSidebarPanel(panel) if !self.ui.sidebar.allows_panel(*panel) => {
+                return false;
+            }
+            _ => {}
+        }
         if let Some(setting) = EditableSetting::for_command(command)
             && !self.allows_setting(setting)
         {
@@ -295,5 +327,39 @@ fn is_platform_dialog(command: &AppCommand) -> bool {
     {
         let _ = command;
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::commands::SidebarPanel;
+
+    #[test]
+    fn ui_options_enforce_chrome_command_policy() {
+        let mut policy = SessionPolicy::default();
+        policy.ui.apply_patch(
+            serde_json::from_str(
+                r#"{
+                    "sidebar": { "files": false, "outline": true },
+                    "tabBar": "hidden",
+                    "footer": false
+                }"#,
+            )
+            .expect("valid ui patch"),
+        );
+
+        assert!(policy.allows_command(&AppCommand::SetSidebarOpen(true)));
+        assert!(policy.allows_command(&AppCommand::SetSidebarPanel(SidebarPanel::Outline)));
+        assert!(!policy.allows_command(&AppCommand::SetSidebarPanel(SidebarPanel::Files)));
+        assert!(!policy.allows_command(&AppCommand::SetAlwaysShowTabBar(true)));
+        assert!(!policy.allows_command(&AppCommand::SetFooterVisible(true)));
+        assert!(!policy.allows_command(&AppCommand::CycleStatusMetric));
+
+        policy.ui.apply_patch(
+            serde_json::from_str(r#"{ "sidebar": false }"#).expect("valid sidebar disable patch"),
+        );
+        assert!(!policy.allows_command(&AppCommand::SetSidebarOpen(true)));
+        assert!(policy.allows_command(&AppCommand::SetSidebarOpen(false)));
     }
 }

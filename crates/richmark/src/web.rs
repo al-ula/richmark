@@ -7,7 +7,7 @@ use crate::app::rpc::{RemoteQuery, command_outcome_name, execute_remote_query};
 use crate::chrome::RichmarkIcons;
 use crate::storage::VfsPath;
 use crate::{
-    BookActions, EditableSetting, PreparedRichmarkOptions, RichmarkApp, RichmarkOptions,
+    BookActions, EditableSetting, PreparedRichmarkOptions, RichmarkApp, RichmarkOptions, UiPatch,
     WorkspaceOptions,
 };
 use gpui_kit::component::scroll::ScrollbarMode;
@@ -124,6 +124,14 @@ impl WebSession {
             .update(|app, _, context| execute_remote_query(query, app.read(context), context))?
             .map_err(js_error)?;
         serde_json::to_string(&value).map_err(js_error)
+    }
+
+    /// Updates built-in chrome visibility and feature customization at runtime.
+    pub fn set_ui(&self, ui: &str) -> Result<(), JsValue> {
+        let patch = serde_json::from_str::<UiPatch>(ui).map_err(js_error)?;
+        self.update(|app, _, context| {
+            app.update(context, |app, context| app.update_ui(patch, context));
+        })
     }
 
     /// Imports a file into the current workspace using the browser app's import flow.
@@ -301,6 +309,8 @@ fn launch(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BrowserConfig {
     workspace: BrowserWorkspace,
+    #[serde(default)]
+    ui: UiPatch,
     editable_settings: Option<Vec<EditableSetting>>,
     #[serde(default)]
     initial_settings: Vec<AppCommand>,
@@ -352,6 +362,7 @@ impl BrowserConfig {
             book_actions,
             editable_settings: self.editable_settings,
             initial_settings: self.initial_settings,
+            ui: self.ui,
         })
     }
 }

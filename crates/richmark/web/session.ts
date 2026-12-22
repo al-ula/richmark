@@ -2,9 +2,13 @@ import init, { create_session } from "./pkg/richmark.js";
 import { bindCustomProvider } from "./provider.js";
 import type { Workspace } from "./provider.js";
 
-import type { AppCommand, AppCommandPayloads, BrowserStorageLocation, JsonValue } from "./commands.js";
+import type {
+  AppCommand, AppCommandPayloads, BrowserStorageLocation, JsonValue, SidebarPanel,
+} from "./commands.js";
 
-export type { AppCommand, BrowserStorageLocation, EditorCommand, JsonValue } from "./commands.js";
+export type {
+  AppCommand, BrowserStorageLocation, EditorCommand, JsonValue, SidebarPanel,
+} from "./commands.js";
 
 export type {
   BookActions, BookEntry, BookFile, BookMetadata, CustomProvider, BookWriteCondition, BookWriteResult, Workspace,
@@ -26,6 +30,57 @@ export type StartupSetting = {
     { [Key in Name]: AppCommandPayloads[Key] };
 }[Exclude<SettingCommandName, "SetReadOnly" | "SetSidebarOpen" | "SetSidebarPanel">] | "ResetKeymap" | "CycleStatusMetric";
 
+export type TabBarMode = "auto" | "always" | "hidden";
+
+export interface TitleBarUiOptions {
+  visible?: boolean;
+  sidebarToggle?: boolean;
+  appMenu?: boolean;
+  saveButton?: boolean;
+  title?: boolean;
+}
+
+export interface SidebarUiOptions {
+  enabled?: boolean;
+  files?: boolean;
+  outline?: boolean;
+  open?: boolean;
+  panel?: SidebarPanel;
+}
+
+export interface FooterUiOptions {
+  visible?: boolean;
+  sourceToggle?: boolean;
+  cursorPosition?: boolean;
+  statusMetric?: boolean;
+  encoding?: boolean;
+  zoom?: boolean;
+}
+
+export interface DialogsUiOptions {
+  settings?: boolean;
+  keymap?: boolean;
+  commandPalette?: boolean;
+}
+
+export interface UiOptions {
+  titleBar?: boolean | TitleBarUiOptions;
+  sidebar?: boolean | SidebarUiOptions;
+  tabBar?: TabBarMode;
+  footer?: boolean | FooterUiOptions;
+  dialogs?: boolean | DialogsUiOptions;
+  contextMenu?: boolean;
+}
+
+export interface UiOptionsSnapshot {
+  titleBar: Required<TitleBarUiOptions>;
+  sidebar: { enabled: boolean; files: boolean; outline: boolean };
+  tabBar: TabBarMode;
+  footer: Required<FooterUiOptions>;
+  dialogs: Required<DialogsUiOptions>;
+  contextMenu: boolean;
+}
+
 type QueryResults = {
   SourceRevealed: boolean | null;
   SoftBreaksVisible: boolean;
@@ -44,6 +99,7 @@ type QueryResults = {
   ActiveSidebarPanel: AppCommandPayloads["SetSidebarPanel"];
   FooterVisible: boolean;
   AlwaysShowTabBar: boolean;
+  UiOptions: UiOptionsSnapshot;
   ActiveStatusMetric: AppCommandPayloads["SetStatusMetric"];
   ActiveDocumentStats: JsonValue;
   ActiveOutlineHeadings: JsonValue;
@@ -65,6 +121,8 @@ export interface RichmarkOptions {
   fonts: Readonly<Record<string, Uint8Array>>;
   /** Selects the session workspace. Defaults to memory. */
   workspace?: Workspace;
+  /** Customizes built-in chrome visibility and available panels or dialogs. */
+  ui?: UiOptions;
   /** Applies settings in order before the editor is shown. */
   initialSettings?: readonly StartupSetting[];
   /** Controls which settings users can change. Book workspaces default to an empty allowlist. */
@@ -88,6 +146,8 @@ export interface RichmarkSession {
   dispatch(command: AppCommand): CommandOutcome;
   query<Query extends keyof QueryResults>(query: Query): QueryResults[Query];
   query(query: { Editor: "ToolbarState" }): JsonValue;
+  /** Updates built-in chrome visibility and available panels or dialogs at runtime. */
+  setUi(ui: UiOptions): void;
   /** Queues the same file import used by the standalone picker. */
   importFile(name: string, bytes: Uint8Array): CommandOutcome;
   flush(): void;
@@ -114,6 +174,7 @@ export async function createRichmark(options: RichmarkOptions): Promise<Richmark
     : workspace;
   const config = JSON.stringify({
     workspace: workspaceConfig,
+    ui: options.ui,
     initialSettings: options.initialSettings,
     editableSettings: options.editableSettings,
   });
@@ -147,6 +208,9 @@ export async function createRichmark(options: RichmarkOptions): Promise<Richmark
     dispatch,
     query: (query: keyof QueryResults | { Editor: "ToolbarState" }) =>
       JSON.parse(activeSession().query(JSON.stringify(query))),
+    setUi(ui: UiOptions) {
+      activeSession().set_ui(JSON.stringify(ui));
+    },
     importFile: (name: string, bytes: Uint8Array) =>
       activeSession().import_file(name, bytes) as CommandOutcome,
     flush: () => activeSession().flush(),

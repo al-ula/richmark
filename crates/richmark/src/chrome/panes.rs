@@ -151,6 +151,7 @@ pub fn render_footer_bar(
         return Some(StatusBar::new().right("Binary").into_any_element());
     }
 
+    let footer_ui = app.policy.ui.footer;
     let theme = context.theme();
     let source_revealed = app.query(SourceRevealed, context).unwrap_or(false);
     let read_only = app.query(ActiveTabIsReadOnly, context);
@@ -165,124 +166,156 @@ pub fn render_footer_bar(
     let metric_label = app.status_metric().format(stats);
     let cursor_label = format!("Ln {}, Col {}", stats.line, stats.column);
 
-    Some(
-        StatusBar::new()
-            .left(
-                Button::new("footer-toggle-source")
-                    .disabled(
-                        !app.policy
-                            .allows_setting(crate::EditableSetting::SourceMode),
-                    )
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Code)
-                    .label(if source_revealed { "Source" } else { "Rich" })
-                    .when(source_revealed, |button| {
-                        button
-                            .bg(theme.secondary)
-                            .text_color(theme.secondary_foreground)
-                    })
-                    .on_click(context.listener(move |this, _event, _window, context| {
-                        this.dispatch_command(
-                            AppCommand::SetSourceRevealed(!source_revealed),
-                            context,
-                        );
-                    })),
-            )
-            .left(Separator::vertical().h(px(12.0)))
-            .left(cursor_label)
-            .when_some(status_notice, |bar, notice| {
-                bar.left(Separator::vertical().h(px(12.0))).left(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.0))
-                        .text_color(theme.muted_foreground)
-                        .child(Spinner::new().xsmall().color(theme.muted_foreground))
-                        .child(notice.label),
+    let mut left_items: Vec<AnyElement> = Vec::new();
+    if footer_ui.source_toggle {
+        left_items.push(
+            Button::new("footer-toggle-source")
+                .disabled(
+                    !app.policy
+                        .allows_setting(crate::EditableSetting::SourceMode),
                 )
-            })
-            .right(
-                Button::new("footer-stats")
-                    .ghost()
-                    .xsmall()
-                    .label(metric_label)
-                    .tooltip("Switch metric")
-                    .on_click(context.listener(|this, _event, _window, context| {
-                        this.dispatch_command(AppCommand::CycleStatusMetric, context);
-                    })),
-            )
-            .when(read_only, |bar| {
-                bar.right(Separator::vertical().h(px(12.0))).right(
-                    Button::new("footer-read-only")
+                .ghost()
+                .xsmall()
+                .icon(IconName::Code)
+                .label(if source_revealed { "Source" } else { "Rich" })
+                .when(source_revealed, |button| {
+                    button
+                        .bg(theme.secondary)
+                        .text_color(theme.secondary_foreground)
+                })
+                .on_click(context.listener(move |this, _event, _window, context| {
+                    this.dispatch_command(AppCommand::SetSourceRevealed(!source_revealed), context);
+                }))
+                .into_any_element(),
+        );
+    }
+    if footer_ui.cursor_position {
+        left_items.push(div().child(cursor_label).into_any_element());
+    }
+    if let Some(notice) = status_notice {
+        left_items.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .text_color(theme.muted_foreground)
+                .child(Spinner::new().xsmall().color(theme.muted_foreground))
+                .child(notice.label)
+                .into_any_element(),
+        );
+    }
+
+    let mut right_items: Vec<AnyElement> = Vec::new();
+    if footer_ui.status_metric {
+        right_items.push(
+            Button::new("footer-stats")
+                .ghost()
+                .xsmall()
+                .label(metric_label)
+                .tooltip("Switch metric")
+                .on_click(context.listener(|this, _event, _window, context| {
+                    this.dispatch_command(AppCommand::CycleStatusMetric, context);
+                }))
+                .into_any_element(),
+        );
+    }
+    if read_only {
+        right_items.push(
+            Button::new("footer-read-only")
+                .ghost()
+                .xsmall()
+                .icon(IconName::Lock)
+                .label("Read-only")
+                .tooltip("Unlock")
+                .on_click(context.listener(|this, _event, _window, context| {
+                    this.dispatch_command(AppCommand::SetReadOnly(false), context);
+                }))
+                .into_any_element(),
+        );
+    }
+    if footer_ui.encoding {
+        right_items.push(div().child("UTF-8").into_any_element());
+    }
+    if footer_ui.zoom {
+        right_items.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .child(
+                    Button::new("footer-zoom-out")
                         .ghost()
                         .xsmall()
-                        .icon(IconName::Lock)
-                        .label("Read-only")
-                        .tooltip("Unlock")
+                        .icon(IconName::Minus)
+                        .disabled(zoom <= ZOOM_MIN + ZOOM_EPSILON)
                         .on_click(context.listener(|this, _event, _window, context| {
-                            this.dispatch_command(AppCommand::SetReadOnly(false), context);
+                            this.dispatch_command(
+                                AppCommand::Editor(RichCommand::AdjustZoom(-ZOOM_STEP)),
+                                context,
+                            );
                         })),
                 )
-            })
-            .right(Separator::vertical().h(px(12.0)))
-            .right("UTF-8")
-            .right(Separator::vertical().h(px(12.0)))
-            .right(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.0))
-                    .child(
-                        Button::new("footer-zoom-out")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Minus)
-                            .disabled(zoom <= ZOOM_MIN + ZOOM_EPSILON)
-                            .on_click(context.listener(|this, _event, _window, context| {
-                                this.dispatch_command(
-                                    AppCommand::Editor(RichCommand::AdjustZoom(-ZOOM_STEP)),
-                                    context,
-                                );
-                            })),
-                    )
-                    .child(
-                        Button::new("footer-zoom-reset")
-                            .ghost()
-                            .xsmall()
-                            .min_w(px(40.0))
-                            .label(zoom_label)
-                            .when(!is_default_zoom, |button| button.tooltip("Reset zoom"))
-                            .on_click(context.listener(|this, _event, _window, context| {
-                                this.dispatch_command(
-                                    AppCommand::Editor(RichCommand::ResetZoom),
-                                    context,
-                                );
-                            })),
-                    )
-                    .child(
-                        Button::new("footer-zoom-in")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Plus)
-                            .disabled(zoom >= ZOOM_MAX - ZOOM_EPSILON)
-                            .on_click(context.listener(|this, _event, _window, context| {
-                                this.dispatch_command(
-                                    AppCommand::Editor(RichCommand::AdjustZoom(ZOOM_STEP)),
-                                    context,
-                                );
-                            })),
-                    ),
-            )
-            .into_any_element(),
-    )
+                .child(
+                    Button::new("footer-zoom-reset")
+                        .ghost()
+                        .xsmall()
+                        .min_w(px(40.0))
+                        .label(zoom_label)
+                        .when(!is_default_zoom, |button| button.tooltip("Reset zoom"))
+                        .on_click(context.listener(|this, _event, _window, context| {
+                            this.dispatch_command(
+                                AppCommand::Editor(RichCommand::ResetZoom),
+                                context,
+                            );
+                        })),
+                )
+                .child(
+                    Button::new("footer-zoom-in")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Plus)
+                        .disabled(zoom >= ZOOM_MAX - ZOOM_EPSILON)
+                        .on_click(context.listener(|this, _event, _window, context| {
+                            this.dispatch_command(
+                                AppCommand::Editor(RichCommand::AdjustZoom(ZOOM_STEP)),
+                                context,
+                            );
+                        })),
+                )
+                .into_any_element(),
+        );
+    }
+
+    let mut status_bar = StatusBar::new();
+    for (index, item) in left_items.into_iter().enumerate() {
+        if index > 0 {
+            status_bar = status_bar.left(Separator::vertical().h(px(12.0)));
+        }
+        status_bar = status_bar.left(item);
+    }
+    for (index, item) in right_items.into_iter().enumerate() {
+        if index > 0 {
+            status_bar = status_bar.right(Separator::vertical().h(px(12.0)));
+        }
+        status_bar = status_bar.right(item);
+    }
+    Some(status_bar.into_any_element())
 }
 
 /// Renders the document tab strip and new-tab button when multiple tabs are open or the tab bar is
 /// configured to stay visible with a single tab.
 pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> Option<AnyElement> {
-    if app.tabs().is_empty() || (app.tabs().len() <= 1 && !app.query(AlwaysShowTabBar, context)) {
+    if app.tabs().is_empty() {
         return None;
+    }
+    match app.policy.ui.tab_bar {
+        crate::TabBarMode::Hidden => return None,
+        crate::TabBarMode::Auto
+            if app.tabs().len() <= 1 && !app.query(AlwaysShowTabBar, context) =>
+        {
+            return None;
+        }
+        crate::TabBarMode::Auto | crate::TabBarMode::Always => {}
     }
 
     let theme = context.theme();

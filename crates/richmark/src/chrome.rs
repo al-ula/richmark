@@ -89,8 +89,20 @@ icon_assets!(
 );
 
 /// Renders the title bar with the app menu, sidebar toggle, and centered document title.
-pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> AnyElement {
-    let app_menu = render_app_menu(app, context);
+pub fn render_title_bar(
+    app: &RichmarkApp,
+    context: &mut Context<RichmarkApp>,
+) -> Option<AnyElement> {
+    let ui = app.policy.ui;
+    if !ui.title_bar.visible {
+        return None;
+    }
+
+    let show_sidebar_toggle = ui.title_bar.sidebar_toggle && ui.sidebar.is_available();
+    let show_app_menu = ui.title_bar.app_menu;
+    let show_save_button = ui.title_bar.save_button;
+    let show_title = ui.title_bar.title;
+    let app_menu = show_app_menu.then(|| render_app_menu(app, context));
     let theme = context.theme();
     let sidebar_open = app.query(SidebarOpen, context);
     let can_save = app.query(ActiveTabCanSave, context);
@@ -105,112 +117,122 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
 
     let close_app = context.entity().downgrade();
 
-    div()
-        .relative()
-        .w_full()
-        .child(
-            TitleBar::new()
-                .on_close_window(move |_, window, application| {
-                    if let Some(entity) = close_app.upgrade() {
-                        entity.update(application, |app, context| {
-                            app.dispatch_command_in_window(
-                                AppCommand::RequestCloseWindow,
-                                window,
-                                context,
-                            );
-                        });
-                    } else {
-                        window.remove_window();
-                    }
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .on_mouse_down(MouseButton::Left, |_event, _window, application| {
-                            application.stop_propagation();
-                        })
-                        .on_mouse_up(MouseButton::Left, |_event, _window, application| {
-                            application.stop_propagation();
-                        })
-                        .child(
-                            Button::new("toggle-sidebar")
-                                .ghost()
-                                .small()
-                                .icon(sidebar_icon)
-                                .when(sidebar_open, |button| {
-                                    button
-                                        .bg(theme.secondary)
-                                        .text_color(theme.secondary_foreground)
-                                })
-                                .on_click(context.listener(
-                                    move |this, _event, _window, context| {
-                                        this.dispatch_command(
-                                            AppCommand::SetSidebarOpen(!sidebar_open),
-                                            context,
-                                        );
-                                    },
-                                )),
-                        )
-                        .child(app_menu)
-                        .child(
-                            Button::new("titlebar-save")
-                                .ghost()
-                                .small()
-                                .icon(IconName::Save)
-                                .disabled(!can_save)
-                                .on_click(context.listener(|this, _event, window, context| {
-                                    this.dispatch_command_in_window(
-                                        AppCommand::SaveDocument,
-                                        window,
-                                        context,
-                                    );
-                                })),
-                        ),
-                ),
-        )
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap_1()
-                .px(px(220.0))
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.foreground)
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .child(window_title),
-                )
-                .when(active_read_only, |bar| {
-                    bar.child(
+    Some(
+        div()
+            .relative()
+            .w_full()
+            .child(
+                TitleBar::new()
+                    .on_close_window(move |_, window, application| {
+                        if let Some(entity) = close_app.upgrade() {
+                            entity.update(application, |app, context| {
+                                app.dispatch_command_in_window(
+                                    AppCommand::RequestCloseWindow,
+                                    window,
+                                    context,
+                                );
+                            });
+                        } else {
+                            window.remove_window();
+                        }
+                    })
+                    .child(
                         div()
-                            .on_mouse_down(MouseButton::Left, |_, _, application| {
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .on_mouse_down(MouseButton::Left, |_event, _window, application| {
                                 application.stop_propagation();
                             })
-                            .child(
-                                Button::new("title-read-only")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Lock)
-                                    .label("Read-only")
-                                    .tooltip("Unlock")
-                                    .on_click(context.listener(|this, _, _, context| {
-                                        this.dispatch_command(
-                                            AppCommand::SetReadOnly(false),
-                                            context,
-                                        );
-                                    })),
-                            ),
-                    )
-                }),
-        )
-        .into_any_element()
+                            .on_mouse_up(MouseButton::Left, |_event, _window, application| {
+                                application.stop_propagation();
+                            })
+                            .when(show_sidebar_toggle, |row| {
+                                row.child(
+                                    Button::new("toggle-sidebar")
+                                        .ghost()
+                                        .small()
+                                        .icon(sidebar_icon)
+                                        .when(sidebar_open, |button| {
+                                            button
+                                                .bg(theme.secondary)
+                                                .text_color(theme.secondary_foreground)
+                                        })
+                                        .on_click(context.listener(
+                                            move |this, _event, _window, context| {
+                                                this.dispatch_command(
+                                                    AppCommand::SetSidebarOpen(!sidebar_open),
+                                                    context,
+                                                );
+                                            },
+                                        )),
+                                )
+                            })
+                            .when_some(app_menu, |row, menu| row.child(menu))
+                            .when(show_save_button, |row| {
+                                row.child(
+                                    Button::new("titlebar-save")
+                                        .ghost()
+                                        .small()
+                                        .icon(IconName::Save)
+                                        .disabled(!can_save)
+                                        .on_click(context.listener(
+                                            |this, _event, window, context| {
+                                                this.dispatch_command_in_window(
+                                                    AppCommand::SaveDocument,
+                                                    window,
+                                                    context,
+                                                );
+                                            },
+                                        )),
+                                )
+                            }),
+                    ),
+            )
+            .when(show_title, |bar| {
+                bar.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap_1()
+                        .px(px(220.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.foreground)
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(window_title),
+                        )
+                        .when(active_read_only, |bar| {
+                            bar.child(
+                                div()
+                                    .on_mouse_down(MouseButton::Left, |_, _, application| {
+                                        application.stop_propagation();
+                                    })
+                                    .child(
+                                        Button::new("title-read-only")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Lock)
+                                            .label("Read-only")
+                                            .tooltip("Unlock")
+                                            .on_click(context.listener(|this, _, _, context| {
+                                                this.dispatch_command(
+                                                    AppCommand::SetReadOnly(false),
+                                                    context,
+                                                );
+                                            })),
+                                    ),
+                            )
+                        }),
+                )
+            })
+            .into_any_element(),
+    )
 }

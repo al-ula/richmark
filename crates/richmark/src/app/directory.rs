@@ -248,7 +248,7 @@ impl RichmarkApp {
         self.open_directory = Some(directory);
         self.directory_edit = None;
 
-        if reveal_sidebar {
+        if reveal_sidebar && self.policy.ui.sidebar.allows_panel(SidebarPanel::Files) {
             self.sidebar_open = true;
             self.sidebar_panel = SidebarPanel::Files;
         }
