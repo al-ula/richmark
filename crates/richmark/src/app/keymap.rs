@@ -4,11 +4,13 @@
 //! (`RichDocument` context), persisting only sparse user overrides in `keymap.json`
 //! (or `localStorage` on web).
 
+#[cfg(target_family = "wasm")]
+use super::commands::ExportDocument;
 #[cfg(not(target_family = "wasm"))]
-use super::commands::SaveAs;
+use super::commands::OpenFolder;
 use super::commands::{
     CloseTab, NewTab, OpenCommandLauncher, OpenFile, OpenKeymap, OpenSettings,
-    RICHMARK_KEY_CONTEXT, Save, ToggleSidebar, ToggleSourceMode,
+    RICHMARK_KEY_CONTEXT, RefreshDirectory, Save, SaveAs, ToggleSidebar, ToggleSourceMode,
 };
 use super::persistence::KeymapConfig;
 use gpui_kit::{
@@ -84,8 +86,9 @@ fn app_keybinding_specs(is_mac: bool) -> Vec<ManagedBindingSpec> {
             &["cmd-o"],
             &["ctrl-o"]
         ),
-        app_spec!(Save, "Save", "File & Tabs", &["cmd-s"], &["ctrl-s"]),
         #[cfg(not(target_family = "wasm"))]
+        app_spec!(OpenFolder, "Open Folder", "File & Tabs", &[], &[]),
+        app_spec!(Save, "Save", "File & Tabs", &["cmd-s"], &["ctrl-s"]),
         app_spec!(
             SaveAs,
             "Save As",
@@ -93,6 +96,9 @@ fn app_keybinding_specs(is_mac: bool) -> Vec<ManagedBindingSpec> {
             &["cmd-shift-s"],
             &["ctrl-shift-s"]
         ),
+        #[cfg(target_family = "wasm")]
+        app_spec!(ExportDocument, "Download Markdown", "File & Tabs", &[], &[]),
+        app_spec!(RefreshDirectory, "Refresh Folder", "File & Tabs", &[], &[]),
         app_spec!(
             CloseTab,
             "Close Tab",

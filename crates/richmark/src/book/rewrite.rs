@@ -1,45 +1,36 @@
-//! Automatic wikilink rewriting when renaming Markdown files or folders inside a book.
+//! Automatic wikilink rewriting when renaming or moving Markdown files or folders inside a book.
 
-use super::{BookIndex, WikilinkResolution, canonical_target_from_relative, path_to_posix};
+use super::{BookIndex, WikilinkResolution, canonical_target_from_vfs};
 use crate::markdown::codec::{
     scan_wikilink_images_in_markdown, scan_wikilinks_in_markdown, split_wikilink_target,
 };
+use crate::storage::VfsPath;
 use gpui_rich::model::source::SourceEdit;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 
-/// Mapping from a pre-rename Markdown note path to its post-rename path and canonical target.
+/// Mapping from a pre-rename Markdown note or image path to its post-rename path and canonical target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenameMapping {
-    pub old_path: PathBuf,
-    pub new_path: PathBuf,
+    pub old_path: VfsPath,
+    pub new_path: VfsPath,
     pub new_canonical_target: String,
 }
 
-/// Computes the list of affected Markdown note rename mappings when `old_path` is renamed to
-/// `new_path` (supporting both single Markdown file renames and folder renames).
+/// Computes the list of affected Markdown note and image rename mappings when `old_path` is
+/// renamed or moved to `new_path` (supporting both single files and folders).
 pub fn compute_rename_mappings(
     index: &BookIndex,
-    old_path: &Path,
-    new_path: &Path,
+    old_path: &VfsPath,
+    new_path: &VfsPath,
 ) -> Vec<RenameMapping> {
     let mut mappings = Vec::new();
 
     for note in index.notes() {
-        let mapped_path = if note.absolute_path == old_path {
-            Some(new_path.to_path_buf())
-        } else if let Ok(suffix) = note.absolute_path.strip_prefix(old_path) {
-            Some(new_path.join(suffix))
-        } else {
-            None
-        };
-
-        if let Some(target_path) = mapped_path
-            && let Some(new_canonical_target) =
-                canonical_target_from_relative(index.root(), &target_path)
+        if let Some(target_path) = note.path.remap_prefix(old_path, new_path)
+            && let Some(new_canonical_target) = canonical_target_from_vfs(&target_path)
         {
             mappings.push(RenameMapping {
-                old_path: note.absolute_path.clone(),
+                old_path: note.path.clone(),
                 new_path: target_path,
                 new_canonical_target,
             });
@@ -47,25 +38,15 @@ pub fn compute_rename_mappings(
     }
 
     for image in index.images() {
-        let mapped_path = if image.absolute_path == old_path {
-            Some(new_path.to_path_buf())
-        } else if let Ok(suffix) = image.absolute_path.strip_prefix(old_path) {
-            Some(new_path.join(suffix))
-        } else {
-            None
-        };
-
-        if let Some(target_path) = mapped_path
-            && let Ok(relative) = target_path.strip_prefix(index.root())
+        if let Some(target_path) = image.path.remap_prefix(old_path, new_path)
+            && !target_path.is_root()
         {
-            let new_relative = path_to_posix(relative);
-            if !new_relative.is_empty() {
-                mappings.push(RenameMapping {
-                    old_path: image.absolute_path.clone(),
-                    new_path: target_path,
-                    new_canonical_target: new_relative,
-                });
-            }
+            let new_canonical_target = target_path.as_str().to_owned();
+            mappings.push(RenameMapping {
+                old_path: image.path.clone(),
+                new_path: target_path,
+                new_canonical_target,
+            });
         }
     }
 
@@ -79,7 +60,7 @@ pub fn compute_rename_mappings(
 /// any `#heading` fragment and `|alias` / `\|alias` text.
 pub fn plan_wikilink_rewrites_in_source(
     source: &str,
-    source_path: &Path,
+    source_path: &VfsPath,
     index: &BookIndex,
     mappings: &[RenameMapping],
 ) -> Option<(Vec<SourceEdit>, String, usize)> {
@@ -87,9 +68,9 @@ pub fn plan_wikilink_rewrites_in_source(
         return None;
     }
 
-    let map_by_old: HashMap<&Path, &RenameMapping> = mappings
+    let map_by_old: HashMap<&VfsPath, &RenameMapping> = mappings
         .iter()
-        .map(|mapping| (mapping.old_path.as_path(), mapping))
+        .map(|mapping| (&mapping.old_path, mapping))
         .collect();
 
     let scanned = scan_wikilinks_in_markdown(source);
@@ -104,7 +85,7 @@ pub fn plan_wikilink_rewrites_in_source(
             continue;
         };
 
-        let Some(mapping) = map_by_old.get(resolved_path.as_path()) else {
+        let Some(mapping) = map_by_old.get(&resolved_path) else {
             continue;
         };
 
@@ -124,19 +105,18 @@ pub fn plan_wikilink_rewrites_in_source(
         });
     }
 
-    for image_embed in scan_wikilink_images_in_markdown(source) {
-        let Some(resolved) = index.resolve_wikilink_image(&image_embed.target, Some(source_path))
-        else {
+    for image in scan_wikilink_images_in_markdown(source) {
+        let Some(resolved) = index.resolve_wikilink_image(&image.target, Some(source_path)) else {
             continue;
         };
-        let Some(mapping) = map_by_old.get(resolved.absolute_path.as_path()) else {
+        let Some(mapping) = map_by_old.get(&resolved.path) else {
             continue;
         };
-        if mapping.new_canonical_target == image_embed.target {
+        if mapping.new_canonical_target == image.target {
             continue;
         }
         edits.push(SourceEdit {
-            range: image_embed.target_range,
+            range: image.target_range,
             text: mapping.new_canonical_target.clone(),
         });
     }
@@ -146,18 +126,23 @@ pub fn plan_wikilink_rewrites_in_source(
     }
 
     edits.sort_by_key(|edit| edit.range.start);
-
-    let link_count = edits.len();
-    let mut updated = source.to_owned();
-    for edit in edits.iter().rev() {
-        if updated.is_char_boundary(edit.range.start)
-            && updated.is_char_boundary(edit.range.end)
-            && edit.range.start <= edit.range.end
-            && edit.range.end <= updated.len()
-        {
-            updated.replace_range(edit.range.clone(), &edit.text);
+    let mut updated = String::with_capacity(source.len());
+    let mut cursor = 0usize;
+    let mut count = 0usize;
+    for edit in &edits {
+        if edit.range.start < cursor || edit.range.end > source.len() {
+            continue;
         }
+        updated.push_str(&source[cursor..edit.range.start]);
+        updated.push_str(&edit.text);
+        cursor = edit.range.end;
+        count += 1;
+    }
+    updated.push_str(&source[cursor..]);
+
+    if count == 0 {
+        return None;
     }
 
-    Some((edits, updated, link_count))
+    Some((edits, updated, count))
 }

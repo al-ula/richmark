@@ -5,6 +5,7 @@ use super::chrome::{
 use super::{HeadingAnchorCandidate, LINK_PICKER_OVERLAY_ID, commit_link};
 use crate::book::{BookIndexHandle, WikilinkResolution};
 use crate::markdown::codec::decode_wikilink_href;
+use crate::storage::DocumentLocation;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Theme as BaseTheme;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -39,7 +40,7 @@ pub(super) struct LinkPickerView {
     headings: Vec<HeadingAnchorCandidate>,
     base_dir: Option<PathBuf>,
     book_index: BookIndexHandle,
-    document_path: Rc<RefCell<Option<PathBuf>>>,
+    document_location: Rc<RefCell<Option<DocumentLocation>>>,
     is_wikilink: bool,
     url_input: Entity<InputState>,
     label_input: Entity<InputState>,
@@ -64,7 +65,7 @@ impl LinkPickerView {
         headings: Vec<HeadingAnchorCandidate>,
         base_dir: Option<PathBuf>,
         book_index: BookIndexHandle,
-        document_path: Rc<RefCell<Option<PathBuf>>>,
+        document_location: Rc<RefCell<Option<DocumentLocation>>>,
         edit_target: Option<LinkEditRequest>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -146,7 +147,7 @@ impl LinkPickerView {
             headings,
             base_dir,
             book_index,
-            document_path,
+            document_location,
             is_wikilink,
             url_input,
             label_input,
@@ -256,12 +257,16 @@ impl LinkPickerView {
             let Some(index) = self.book_index.get() else {
                 return Vec::new();
             };
-            let active_path_guard = self.document_path.borrow();
+            let active_vfs = self
+                .document_location
+                .borrow()
+                .as_ref()
+                .and_then(|loc| index.relative_path_for(loc));
             let WikilinkResolution::ResolvedNote {
                 path,
                 canonical_target,
                 ..
-            } = index.resolve_wikilink(note_part, active_path_guard.as_deref())
+            } = index.resolve_wikilink(note_part, active_vfs.as_ref())
             else {
                 return Vec::new();
             };

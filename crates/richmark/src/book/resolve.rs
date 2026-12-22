@@ -1,15 +1,16 @@
-//! Wikilink and local Markdown link resolution against the open directory book root.
+//! Wikilink and local Markdown link resolution against the active directory book root.
 
-use super::{BookIndex, BookLookupTables, BookNoteEntry, path_to_posix, strip_markdown_extension};
+use super::{BookIndex, BookLookupTables, BookNoteEntry, strip_markdown_extension};
 use crate::document_tab::is_markdown_extension;
 use crate::markdown::codec::{decode_wikilink_href, split_wikilink_target};
+use crate::storage::VfsPath;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Target path planned when creating a missing note inside the book root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlannedNoteCreation {
-    pub absolute_path: PathBuf,
+    pub path: VfsPath,
     pub relative_path: String,
     pub canonical_target: String,
 }
@@ -21,7 +22,7 @@ pub enum WikilinkResolution {
     SameDocumentHeading { heading: String },
     /// Resolved to an existing note in the book.
     ResolvedNote {
-        path: PathBuf,
+        path: VfsPath,
         relative_path: String,
         canonical_target: String,
         heading: Option<String>,
@@ -41,7 +42,7 @@ pub enum LocalLinkResolution {
     SameDocumentAnchor(String),
     /// Existing local note in the book (or relative to the active document for standard links).
     Note {
-        path: PathBuf,
+        path: VfsPath,
         heading: Option<String>,
     },
     /// Unresolved wikilink target that may be created inside the book root.
@@ -57,7 +58,7 @@ impl BookIndex {
     pub fn resolve_wikilink(
         &self,
         raw_target: &str,
-        active_document_path: Option<&Path>,
+        active_document: Option<&VfsPath>,
     ) -> WikilinkResolution {
         let (note_part, heading_part) = split_wikilink_target(raw_target);
         let heading = heading_part.map(str::to_owned);
@@ -79,21 +80,21 @@ impl BookIndex {
         let is_path_qualified = normalized_input.contains('/');
 
         let matched = if is_path_qualified {
-            self.resolve_path_qualified(&normalized_input, active_document_path)
+            self.resolve_path_qualified(&normalized_input, active_document)
         } else {
-            self.resolve_bare_name(&normalized_input, active_document_path)
+            self.resolve_bare_name(&normalized_input, active_document)
         };
 
         if let Some(note) = matched {
             return WikilinkResolution::ResolvedNote {
-                path: note.absolute_path.clone(),
+                path: note.path.clone(),
                 relative_path: note.relative_path.clone(),
                 canonical_target: note.canonical_target.clone(),
                 heading,
             };
         }
 
-        let planned = self.plan_create_path(raw_target, active_document_path);
+        let planned = self.plan_create_path(raw_target, active_document);
         WikilinkResolution::MissingNote {
             planned,
             raw_target: raw_target.trim().to_owned(),
@@ -105,31 +106,29 @@ impl BookIndex {
     pub fn resolve_local_href(
         &self,
         href: &str,
-        active_document_path: Option<&Path>,
+        active_document: Option<&VfsPath>,
     ) -> Option<LocalLinkResolution> {
         let trimmed = href.trim();
         if trimmed.is_empty() {
             return None;
         }
         if let Some(wiki_target) = decode_wikilink_href(trimmed) {
-            return Some(
-                match self.resolve_wikilink(wiki_target, active_document_path) {
-                    WikilinkResolution::SameDocumentHeading { heading } => {
-                        LocalLinkResolution::SameDocumentAnchor(format!("#{heading}"))
-                    }
-                    WikilinkResolution::ResolvedNote { path, heading, .. } => {
-                        LocalLinkResolution::Note { path, heading }
-                    }
-                    WikilinkResolution::MissingNote {
-                        planned,
-                        raw_target,
-                        ..
-                    } => LocalLinkResolution::MissingWikilink {
-                        raw_target,
-                        planned,
-                    },
+            return Some(match self.resolve_wikilink(wiki_target, active_document) {
+                WikilinkResolution::SameDocumentHeading { heading } => {
+                    LocalLinkResolution::SameDocumentAnchor(format!("#{heading}"))
+                }
+                WikilinkResolution::ResolvedNote { path, heading, .. } => {
+                    LocalLinkResolution::Note { path, heading }
+                }
+                WikilinkResolution::MissingNote {
+                    planned,
+                    raw_target,
+                    ..
+                } => LocalLinkResolution::MissingWikilink {
+                    raw_target,
+                    planned,
                 },
-            );
+            });
         }
         if trimmed.starts_with('#') {
             return Some(LocalLinkResolution::SameDocumentAnchor(trimmed.to_owned()));
@@ -151,7 +150,7 @@ impl BookIndex {
         }
 
         let decoded_path = percent_decode_path(path_part);
-        let active_dir_rel = active_dir_relative(self.root(), active_document_path);
+        let active_dir_rel = active_dir_relative(active_document);
         let normalized_rel = if let Some(stripped) = decoded_path.strip_prefix('/') {
             normalize_relative_posix(stripped, "")?
         } else {
@@ -160,18 +159,18 @@ impl BookIndex {
         };
         let note = self.match_relative_candidate(&normalized_rel)?;
         Some(LocalLinkResolution::Note {
-            path: note.absolute_path.clone(),
+            path: note.path.clone(),
             heading: fragment.map(str::to_owned),
         })
     }
 
-    /// Computes the target path under `book_root` for creating a missing note from `raw_target`.
+    /// Computes the target path inside the book for creating a missing note from `raw_target`.
     ///
-    /// Returns `None` when the target is empty, invalid, or attempts to escape `book_root`.
+    /// Returns `None` when the target is empty, invalid, or attempts to escape the book root.
     pub fn plan_create_path(
         &self,
         raw_target: &str,
-        active_document_path: Option<&Path>,
+        active_document: Option<&VfsPath>,
     ) -> Option<PlannedNoteCreation> {
         let (note_part, _) = split_wikilink_target(raw_target);
         if note_part.is_empty() {
@@ -180,7 +179,7 @@ impl BookIndex {
         let normalized_input = note_part.replace('\\', "/");
         let base_dir = if normalized_input.starts_with("./") || normalized_input.starts_with("../")
         {
-            active_dir_relative(self.root(), active_document_path)?
+            active_dir_relative(active_document)?
         } else {
             String::new()
         };
@@ -188,11 +187,6 @@ impl BookIndex {
         let normalized = normalize_relative_posix(without_leading_slash, &base_dir)?;
         if normalized.is_empty() {
             return None;
-        }
-        for segment in normalized.split('/') {
-            if segment.is_empty() || segment == "." || segment == ".." || segment.contains('\0') {
-                return None;
-            }
         }
 
         let has_markdown_ext = Path::new(&normalized)
@@ -204,11 +198,11 @@ impl BookIndex {
         } else {
             format!("{normalized}.md")
         };
+        let path = VfsPath::parse(&relative_path).ok()?;
         let canonical_target = strip_markdown_extension(&relative_path).to_owned();
-        let absolute_path = join_posix(self.root(), &relative_path);
 
         Some(PlannedNoteCreation {
-            absolute_path,
+            path,
             relative_path,
             canonical_target,
         })
@@ -217,12 +211,12 @@ impl BookIndex {
     fn resolve_path_qualified(
         &self,
         normalized_input: &str,
-        active_document_path: Option<&Path>,
+        active_document: Option<&VfsPath>,
     ) -> Option<&BookNoteEntry> {
         let is_explicit_relative =
             normalized_input.starts_with("./") || normalized_input.starts_with("../");
         let relative = if is_explicit_relative {
-            let base = active_dir_relative(self.root(), active_document_path)?;
+            let base = active_dir_relative(active_document)?;
             normalize_relative_posix(normalized_input, &base)?
         } else {
             normalize_relative_posix(normalized_input.trim_start_matches('/'), "")?
@@ -233,15 +227,13 @@ impl BookIndex {
     fn resolve_bare_name(
         &self,
         name: &str,
-        active_document_path: Option<&Path>,
+        active_document: Option<&VfsPath>,
     ) -> Option<&BookNoteEntry> {
-        // 1. Check book root directly (exact file, markdown extension, or folder index).
         if let Some(root_match) = self.match_relative_candidate(name) {
             return Some(root_match);
         }
 
-        // 2. Check active document's folder.
-        if let Some(active_dir) = active_dir_relative(self.root(), active_document_path)
+        if let Some(active_dir) = active_dir_relative(active_document)
             && !active_dir.is_empty()
         {
             let scoped = format!("{active_dir}/{name}");
@@ -250,7 +242,6 @@ impl BookIndex {
             }
         }
 
-        // 3. Match by stem/filename/folder-index anywhere in the book (exact case before fallback).
         if let Some(exact) = self.match_stem_anywhere(name, false) {
             return Some(exact);
         }
@@ -285,12 +276,10 @@ impl BookIndex {
             candidate
         };
 
-        // 1. Exact relative path match.
         if let Some(&idx) = rel_map.get(key) {
             return self.notes.get(idx);
         }
 
-        // 2. Prefer `.md`, then any other Markdown extension.
         let md_candidate = format!("{key}.md");
         if let Some(&idx) = rel_map.get(&md_candidate) {
             return self.notes.get(idx);
@@ -299,7 +288,6 @@ impl BookIndex {
             return self.notes.get(idx);
         }
 
-        // 3. Folder index fallback (`<candidate>/index.md`, then `<candidate>/README.md`).
         let index_md = format!("{key}/index.md");
         if let Some(&idx) = rel_map.get(&index_md) {
             return self.notes.get(idx);
@@ -458,11 +446,9 @@ impl BookIndex {
     }
 }
 
-fn active_dir_relative(root: &Path, active_document_path: Option<&Path>) -> Option<String> {
-    let active_path = active_document_path?;
-    let parent = active_path.parent()?;
-    let relative = parent.strip_prefix(root).ok()?;
-    Some(path_to_posix(relative))
+fn active_dir_relative(active_document: Option<&VfsPath>) -> Option<String> {
+    let parent = active_document?.parent()?;
+    Some(parent.as_str().to_owned())
 }
 
 fn normalize_relative_posix(path: &str, base_dir: &str) -> Option<String> {
@@ -482,16 +468,6 @@ fn normalize_relative_posix(path: &str, base_dir: &str) -> Option<String> {
     }
 
     Some(segments.join("/"))
-}
-
-fn join_posix(root: &Path, posix_relative: &str) -> PathBuf {
-    let mut full = root.to_path_buf();
-    for segment in posix_relative.split('/') {
-        if !segment.is_empty() {
-            full.push(segment);
-        }
-    }
-    full
 }
 
 fn has_uri_scheme(href: &str) -> bool {

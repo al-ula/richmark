@@ -8,6 +8,7 @@ use crate::pickers::media::MediaPickerExtension;
 use crate::pickers::table::TablePickerExtension;
 use crate::pickers::wikilink::WikilinkExtension;
 use crate::slash_commands::RichmarkSlashExtension;
+use crate::storage::DocumentLocation;
 use gpui_kit::Context;
 use gpui_rich::gpui::{
     extension::ExtensionRegistrationError,
@@ -15,7 +16,6 @@ use gpui_rich::gpui::{
     view::RichDocumentView,
 };
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 fn log_registration_error(feature: &str, error: &ExtensionRegistrationError) {
@@ -28,7 +28,7 @@ fn log_registration_error(feature: &str, error: &ExtensionRegistrationError) {
 pub(crate) fn configure_document_view(
     view: &mut RichDocumentView,
     source_language: &str,
-    document_path: Rc<RefCell<Option<PathBuf>>>,
+    document_location: Rc<RefCell<Option<DocumentLocation>>>,
     book_index: BookIndexHandle,
     view_context: &mut Context<RichDocumentView>,
 ) {
@@ -52,13 +52,13 @@ pub(crate) fn configure_document_view(
         log_registration_error("footnote picker extension", &error);
     }
     if let Err(error) = view.install_extension(
-        MediaPickerExtension::with_context(Rc::clone(&document_path), book_index.clone()),
+        MediaPickerExtension::with_context(Rc::clone(&document_location), book_index.clone()),
         view_context,
     ) {
         log_registration_error("media picker extension", &error);
     }
     if let Err(error) = view.install_extension(
-        WikilinkExtension::new(document_path, book_index),
+        WikilinkExtension::new(document_location, book_index),
         view_context,
     ) {
         log_registration_error("wikilink extension", &error);

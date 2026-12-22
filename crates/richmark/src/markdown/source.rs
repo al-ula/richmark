@@ -7,6 +7,7 @@ use crate::markdown::codec::{
     MarkdownSourcePresentation as RichMarkdownPresentation, decode_wikilink_href,
     split_wikilink_target,
 };
+use crate::storage::DocumentLocation;
 use gpui_rich::model::{
     block::BlockNode,
     command::RichCommand,
@@ -19,7 +20,6 @@ use gpui_rich::model::{
     style::RgbaColor,
 };
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::{
     cell::{Cell, RefCell},
     ops::Range,
@@ -34,7 +34,7 @@ pub struct MarkdownSourcePresentation {
     presentation: RichMarkdownPresentation,
     hard_break_markers: Rc<Cell<bool>>,
     book_index: BookIndexHandle,
-    document_path: Rc<RefCell<Option<PathBuf>>>,
+    document_location: Rc<RefCell<Option<DocumentLocation>>>,
     cached_heading_keys: CachedHeadingKeys,
 }
 
@@ -46,7 +46,7 @@ impl Default for MarkdownSourcePresentation {
                 .with_fence_codec(fence_codec()),
             hard_break_markers: Rc::default(),
             book_index: BookIndexHandle::new(),
-            document_path: Rc::default(),
+            document_location: Rc::default(),
             cached_heading_keys: Rc::default(),
         }
     }
@@ -71,10 +71,10 @@ impl MarkdownSourcePresentation {
     pub(crate) fn with_book_context(
         mut self,
         book_index: BookIndexHandle,
-        document_path: Rc<RefCell<Option<PathBuf>>>,
+        document_location: Rc<RefCell<Option<DocumentLocation>>>,
     ) -> Self {
         self.book_index = book_index;
-        self.document_path = document_path;
+        self.document_location = document_location;
         self
     }
 
@@ -95,8 +95,8 @@ impl MarkdownSourcePresentation {
         }
 
         let index = self.book_index.get();
-        let active_path_guard = self.document_path.borrow();
-        let active_path = active_path_guard.as_deref();
+        let active_location_guard = self.document_location.borrow();
+        let active_location = active_location_guard.as_ref();
 
         for span in &inline.spans {
             let Some(link) = span.style.link.as_ref() else {
@@ -110,7 +110,7 @@ impl MarkdownSourcePresentation {
                 source,
                 &self.cached_heading_keys,
                 index.as_deref(),
-                active_path,
+                active_location,
             ) {
                 continue;
             }
@@ -159,7 +159,7 @@ fn is_wikilink_resolved(
     source: &SourceBuffer,
     heading_cache: &RefCell<Option<(u64, HashSet<String>)>>,
     index: Option<&crate::book::BookIndex>,
-    active_document_path: Option<&std::path::Path>,
+    active_document: Option<&DocumentLocation>,
 ) -> bool {
     let (note_part, heading_part) = split_wikilink_target(raw_target);
     if note_part.is_empty() {
@@ -169,7 +169,8 @@ fn is_wikilink_resolved(
     let Some(index) = index else {
         return false;
     };
-    match index.resolve_wikilink(raw_target, active_document_path) {
+    let active_vfs = active_document.and_then(|loc| index.relative_path_for(loc));
+    match index.resolve_wikilink(raw_target, active_vfs.as_ref()) {
         WikilinkResolution::SameDocumentHeading { heading } => {
             has_local_heading(source, heading_cache, &heading)
         }

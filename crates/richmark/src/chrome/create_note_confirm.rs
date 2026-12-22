@@ -2,6 +2,7 @@
 
 use crate::RichmarkApp;
 use crate::app::commands::AppCommand;
+use crate::storage::VfsPath;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
@@ -10,14 +11,13 @@ use gpui_kit::{
     App, FontWeight, ParentElement as _, Pixels, SharedString, Styled as _, WeakEntity, Window,
     div, px,
 };
-use std::path::PathBuf;
 
 const DIALOG_WIDTH: Pixels = px(420.0);
 
-/// Opens a confirmation dialog asking whether to create a missing note at `absolute_path`.
+/// Opens a confirmation dialog asking whether to create a missing note at `path`.
 pub fn open_create_note_dialog(
     app: WeakEntity<RichmarkApp>,
-    absolute_path: PathBuf,
+    path: VfsPath,
     relative_path: String,
     window: &mut Window,
     context: &mut App,
@@ -31,7 +31,7 @@ pub fn open_create_note_dialog(
     window.open_dialog(context, move |dialog, _window, context| {
         let theme = context.theme();
         let create_app = app.clone();
-        let create_path = absolute_path.clone();
+        let create_path = path.clone();
         let create_relative = relative_path.clone();
 
         dialog

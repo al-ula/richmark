@@ -9,18 +9,18 @@ use super::super::theme_settings;
 use super::WebWorkspaceTab;
 #[cfg(target_family = "wasm")]
 use super::save_state;
-use super::{AppSettings, AppState, SCHEMA_VERSION, SidebarState, save_settings_async};
+use super::{
+    AppSettings, AppState, DirectoryState, SCHEMA_VERSION, SidebarState, save_settings_async,
+};
 #[cfg(not(target_family = "wasm"))]
 use super::{
-    DirectoryState, NativeRestorePlan, PersistedTab, RecoverySnapshot, SessionLock, WindowState,
-    record_recent_path,
+    NativeRestorePlan, PersistedTab, RecoverySnapshot, SessionLock, WindowState, record_recent_path,
 };
 use crate::RichmarkApp;
-#[cfg(not(target_family = "wasm"))]
-use crate::directory_tree::OpenDirectory;
 use crate::document_tab::DocumentTab;
-#[cfg(not(target_family = "wasm"))]
 use crate::document_tab::decode_text_bytes;
+#[cfg(target_family = "wasm")]
+use crate::storage::{DocumentLocation, StorageLocation};
 use gpui_kit::{App, Context, Window};
 #[cfg(not(target_family = "wasm"))]
 use std::collections::HashSet;
@@ -143,6 +143,14 @@ impl RichmarkApp {
             self.recent_directories = state.recent_directories;
         }
 
+        #[cfg(target_family = "wasm")]
+        let web_expanded = state
+            .directory
+            .as_ref()
+            .filter(|dir| dir.location == StorageLocation::WebStorage)
+            .map(|dir| dir.expanded.clone())
+            .unwrap_or_default();
+
         if should_restore_session {
             self.sidebar_open = state.sidebar.open;
             self.sidebar_panel = state.sidebar.panel;
@@ -168,6 +176,12 @@ impl RichmarkApp {
             }
         }
 
+        // Singular WebStorage is always mounted on Web startup regardless of LaunchBehavior.
+        #[cfg(target_family = "wasm")]
+        {
+            self.open_directory_location(StorageLocation::WebStorage, false, web_expanded, context);
+        }
+
         let observe_changes = self.owns_session();
         for tab in &mut self.tabs {
             tab.set_link_activated_handler(context, |app, href, context| {
@@ -188,15 +202,12 @@ impl RichmarkApp {
         directory_state: DirectoryState,
         context: &mut Context<Self>,
     ) {
-        let Ok(mut directory) = OpenDirectory::open(directory_state.root) else {
-            return;
-        };
-        directory.expand_directories(&directory_state.expanded);
-        if let Some(watcher) = self.directory_watcher.as_mut() {
-            watcher.sync_directories(&directory.watched_directories());
-        }
-        self.open_directory = Some(directory);
-        self.refresh_book_index(context);
+        self.open_directory_location(
+            directory_state.location,
+            false,
+            directory_state.expanded,
+            context,
+        );
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -243,28 +254,31 @@ impl RichmarkApp {
                     let tab = match decode_text_bytes(bytes) {
                         Some(disk_source) => {
                             let file_read_only = is_path_read_only(&path);
+                            let doc_location = self.location_for_native_path(path.clone());
                             let mut tab = if let Some(snapshot) = snapshot {
                                 let mut tab = DocumentTab::new_restored(
                                     id,
                                     title,
-                                    Some(path.clone()),
+                                    Some(doc_location),
                                     snapshot.source,
                                     disk_source,
                                     false,
                                     self.soft_breaks_visible,
                                     self.book_index.clone(),
+                                    self.active_directory.clone(),
                                     context,
                                 );
                                 tab.set_recovery_id(Some(snapshot.id));
                                 tab
                             } else {
-                                DocumentTab::new_with_book(
+                                DocumentTab::new_with_context(
                                     id,
                                     title,
-                                    Some(path.clone()),
+                                    Some(doc_location),
                                     disk_source,
                                     self.soft_breaks_visible,
                                     self.book_index.clone(),
+                                    self.active_directory.clone(),
                                     context,
                                 )
                             };
@@ -293,7 +307,8 @@ impl RichmarkApp {
                             tab
                         }
                         None => {
-                            let tab = DocumentTab::new_binary(id, title, Some(path));
+                            let doc_location = self.location_for_native_path(path);
+                            let tab = DocumentTab::new_binary(id, title, Some(doc_location));
                             if entry.is_preview {
                                 tab.set_preview(true);
                             }
@@ -314,6 +329,7 @@ impl RichmarkApp {
                         true,
                         self.soft_breaks_visible,
                         self.book_index.clone(),
+                        self.active_directory.clone(),
                         context,
                     );
                     tab.set_recovery_id(Some(snapshot.id));
@@ -341,6 +357,7 @@ impl RichmarkApp {
                 snapshot.is_untitled,
                 self.soft_breaks_visible,
                 self.book_index.clone(),
+                self.active_directory.clone(),
                 context,
             );
             tab.set_recovery_id(Some(snapshot.id));
@@ -366,7 +383,10 @@ impl RichmarkApp {
             return;
         }
 
+        let vfs_backend = crate::storage::web_storage::open_browser_web_storage().ok();
         let mut restored_tabs = Vec::with_capacity(workspace_tabs.len());
+        let mut pending_vfs_reloads: Vec<(u64, crate::storage::VfsPath, bool, String)> = Vec::new();
+
         for entry in workspace_tabs {
             let id = self.allocate_tab_id();
             let title = if entry.title.trim().is_empty() {
@@ -374,18 +394,40 @@ impl RichmarkApp {
             } else {
                 entry.title
             };
+            let location = entry.location.clone();
             let tab = if entry.is_binary {
-                DocumentTab::new_binary(id, title, None)
+                let tab = DocumentTab::new_binary(id, title, location);
+                if entry.is_preview {
+                    tab.set_preview(true);
+                }
+                tab
             } else {
+                if let Some(DocumentLocation::Entry {
+                    storage: StorageLocation::WebStorage,
+                    path: ref vfs_path,
+                }) = location
+                {
+                    if entry.dirty {
+                        pending_vfs_reloads.push((
+                            id,
+                            vfs_path.clone(),
+                            true,
+                            entry.source.clone(),
+                        ));
+                    } else {
+                        pending_vfs_reloads.push((id, vfs_path.clone(), false, String::new()));
+                    }
+                }
                 let mut tab = DocumentTab::new_restored(
                     id,
                     title,
-                    None,
+                    location,
                     entry.source,
                     entry.saved_source,
                     entry.is_untitled,
                     self.soft_breaks_visible,
                     self.book_index.clone(),
+                    self.active_directory.clone(),
                     context,
                 );
                 tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
@@ -393,6 +435,9 @@ impl RichmarkApp {
                 tab.set_frontmatter_display(self.frontmatter_display, context);
                 tab.set_frontmatter_view(self.frontmatter_view, context);
                 tab.apply_presentation(&self.presentation, context);
+                if entry.is_preview {
+                    tab.set_preview(true);
+                }
                 if entry.source_revealed {
                     tab.set_source_revealed(true, &self.presentation, context);
                 }
@@ -408,6 +453,47 @@ impl RichmarkApp {
         self.sync_next_untitled_number();
         self.active_tab_index = saved_active_index.min(self.tabs.len().saturating_sub(1));
         self.focus_active_editor(window, context);
+
+        if let Some(backend) = vfs_backend
+            && !pending_vfs_reloads.is_empty()
+        {
+            use crate::storage::DirectoryBackend as _;
+            context
+                .spawn(async move |weak_app, async_app| {
+                    let mut loaded_results = Vec::new();
+                    for (tab_id, vfs_path, is_dirty, unsaved_source) in pending_vfs_reloads {
+                        if let Ok(read) = backend.read_file(&vfs_path).await
+                            && let Some(disk_source) = decode_text_bytes(read.bytes)
+                        {
+                            loaded_results.push((
+                                tab_id,
+                                disk_source,
+                                read.metadata.revision,
+                                is_dirty,
+                                unsaved_source,
+                            ));
+                        }
+                    }
+                    let _ = weak_app.update(async_app, |app, context| {
+                        for (tab_id, disk_source, revision, is_dirty, _unsaved) in loaded_results {
+                            if let Some(tab) = app.tabs.iter_mut().find(|tab| tab.id() == tab_id) {
+                                if !is_dirty {
+                                    tab.apply_reloaded_source(
+                                        disk_source,
+                                        false,
+                                        revision,
+                                        context,
+                                    );
+                                } else {
+                                    tab.set_revision(revision);
+                                }
+                            }
+                        }
+                        context.notify();
+                    });
+                })
+                .detach();
+        }
     }
 
     fn sync_next_untitled_number(&mut self) {
@@ -580,7 +666,7 @@ impl RichmarkApp {
                     save_snapshots.push(RecoverySnapshot {
                         version: SCHEMA_VERSION,
                         id: id.clone(),
-                        path: tab.path().map(Path::to_path_buf),
+                        path: tab.native_path(),
                         title: tab.title().to_string(),
                         source: source.to_owned(),
                         is_untitled: tab.is_untitled(),
@@ -598,17 +684,18 @@ impl RichmarkApp {
                 None
             };
 
-            if tab.path().is_some() || recovery_id.is_some() {
+            let native_path = tab.native_path();
+            if native_path.is_some() || recovery_id.is_some() {
                 if index == self.active_tab_index {
                     persisted_active_index = persisted_tabs.len();
                 }
                 persisted_tabs.push(PersistedTab {
-                    path: tab.path().map(Path::to_path_buf),
-                    title: if tab.path().is_none() {
+                    title: if native_path.is_none() {
                         Some(tab.title().to_string())
                     } else {
                         None
                     },
+                    path: native_path,
                     is_preview: tab.is_preview(context),
                     source_revealed: tab.is_source_revealed(context),
                     recovery_id,
@@ -617,7 +704,7 @@ impl RichmarkApp {
         }
 
         let directory = self.open_directory.as_ref().map(|open_dir| DirectoryState {
-            root: open_dir.root().to_path_buf(),
+            location: open_dir.location().clone(),
             expanded: open_dir.expanded_directories(),
         });
 
@@ -649,16 +736,44 @@ impl RichmarkApp {
         let workspace_tabs = self
             .tabs
             .iter()
-            .map(|tab| WebWorkspaceTab {
-                title: tab.title().to_string(),
-                source: tab.source(context).unwrap_or_default().to_owned(),
-                saved_source: tab.saved_source().unwrap_or_default().to_owned(),
-                is_untitled: tab.is_untitled(),
-                source_revealed: tab.is_source_revealed(context),
-                read_only: tab.is_read_only(),
-                is_binary: tab.is_binary(),
+            .map(|tab| {
+                let location = tab.location().cloned();
+                let is_vfs_backed = matches!(
+                    location,
+                    Some(DocumentLocation::Entry {
+                        storage: StorageLocation::WebStorage,
+                        ..
+                    })
+                );
+                let dirty = tab.is_dirty(context);
+                // Clean WebStorage tabs reload directly from VFS blobs to avoid doubling quota usage.
+                let (source, saved_source) = if is_vfs_backed && !dirty {
+                    (String::new(), String::new())
+                } else {
+                    (
+                        tab.source(context).unwrap_or_default().to_owned(),
+                        tab.saved_source().unwrap_or_default().to_owned(),
+                    )
+                };
+                WebWorkspaceTab {
+                    title: tab.title().to_string(),
+                    location,
+                    dirty,
+                    source,
+                    saved_source,
+                    is_untitled: tab.is_untitled(),
+                    is_preview: tab.is_preview(context),
+                    source_revealed: tab.is_source_revealed(context),
+                    read_only: tab.is_read_only(),
+                    is_binary: tab.is_binary(),
+                }
             })
             .collect();
+
+        let directory = self.open_directory.as_ref().map(|open_dir| DirectoryState {
+            location: open_dir.location().clone(),
+            expanded: open_dir.expanded_directories(),
+        });
 
         AppState {
             version: SCHEMA_VERSION,
@@ -667,7 +782,7 @@ impl RichmarkApp {
                 open: self.sidebar_open,
                 panel: self.sidebar_panel,
             },
-            directory: None,
+            directory,
             tabs: Vec::new(),
             workspace_tabs,
             active_tab_index: self.active_tab_index,

@@ -7,6 +7,7 @@ use crate::RichmarkApp;
 use crate::book::BacklinkEntry;
 use crate::document_tab::{DocumentStats, OutlineHeading, StatusMetric};
 use crate::frontmatter::{FrontmatterCardView, FrontmatterDisplayMode};
+use crate::storage::{StorageCapabilities, StorageLocation, StorageUsage, VfsPath};
 use gpui_kit::component::ThemeMode;
 use gpui_kit::{App, SharedString};
 use gpui_rich::gpui::view::{ExtensionRequest, ViewQuery};
@@ -25,6 +26,8 @@ gpui_kit::actions!(
         OpenFile,
         CloseTab,
         Save,
+        SaveAs,
+        RefreshDirectory,
         ToggleSourceMode,
         ToggleSidebar,
         OpenSettings,
@@ -33,7 +36,9 @@ gpui_kit::actions!(
     ]
 );
 #[cfg(not(target_family = "wasm"))]
-gpui_kit::actions!(richmark, [SaveAs]);
+gpui_kit::actions!(richmark, [OpenFolder]);
+#[cfg(target_family = "wasm")]
+gpui_kit::actions!(richmark, [ExportDocument]);
 
 /// Registers default Richmark and `gpui-rich` keybindings.
 pub fn register_keybindings(context: &mut App) {
@@ -106,12 +111,14 @@ pub enum AppCommand {
     /// Launch the operating system's default application for `path`.
     #[cfg(not(target_family = "wasm"))]
     OpenInDefaultApp(PathBuf),
-    /// Save the active document to its associated path, or choose one for an untitled tab.
-    /// In the browser, download the Markdown instead.
+    /// Save the active document to its associated storage location, or prompt for a target path.
     SaveDocument,
-    /// Choose a new path for the active document and save it there.
-    #[cfg(not(target_family = "wasm"))]
+    /// Choose a new location or path for the active document and save it there.
     SaveDocumentAs,
+    /// Download the active Markdown document to the user's machine (WebAssembly export).
+    ExportDocument,
+    /// Clear all files and folders stored in the singular browser `WebStorage` VFS.
+    ClearWebStorage,
     /// Apply an externally detected disk change to the tab with `tab_id`.
     ExternalFileChanged {
         /// Identifier of the affected tab.
@@ -151,45 +158,45 @@ pub enum AppCommand {
     /// Switch the active sidebar panel while remembering the selection across toggles.
     SetSidebarPanel(SidebarPanel),
     /// Open a directory at the app level without modifying open document tabs.
-    #[cfg(not(target_family = "wasm"))]
-    OpenDirectory(PathBuf),
+    OpenDirectory(
+        #[serde(deserialize_with = "deserialize_storage_location_compat")] StorageLocation,
+    ),
     /// Close the app-level open directory while keeping all open document tabs intact.
-    #[cfg(not(target_family = "wasm"))]
     CloseDirectory,
-    /// Refresh the open directory tree from disk.
-    #[cfg(not(target_family = "wasm"))]
+    /// Refresh the open directory tree and book index from the active storage backend.
     RefreshDirectory,
     /// Expand or collapse a subdirectory inside the open directory tree.
-    #[cfg(not(target_family = "wasm"))]
-    ToggleDirectoryEntry(PathBuf),
+    ToggleDirectoryEntry(VfsPath),
     /// Create a new empty file named `name` inside `parent` and open it in a permanent tab.
-    #[cfg(not(target_family = "wasm"))]
-    CreateDirectoryFile { parent: PathBuf, name: String },
+    CreateDirectoryFile { parent: VfsPath, name: String },
     /// Create a new subfolder named `name` inside `parent`.
-    #[cfg(not(target_family = "wasm"))]
-    CreateDirectoryFolder { parent: PathBuf, name: String },
+    CreateDirectoryFolder { parent: VfsPath, name: String },
     /// Rename a file or folder at `path` to `new_name` within the same parent directory.
-    #[cfg(not(target_family = "wasm"))]
-    RenameDirectoryEntry { path: PathBuf, new_name: String },
+    RenameDirectoryEntry { path: VfsPath, new_name: String },
+    /// Move a file or folder from `from` into destination folder `to_parent`.
+    MoveDirectoryEntry { from: VfsPath, to_parent: VfsPath },
     /// Duplicate a file at `path` alongside the original using a non-colliding sibling name.
-    #[cfg(not(target_family = "wasm"))]
-    DuplicateDirectoryEntry(PathBuf),
-    /// Move a file or folder at `path` to the operating system trash.
-    #[cfg(not(target_family = "wasm"))]
-    TrashDirectoryEntry(PathBuf),
-    /// Reveal `path` in the operating system file manager.
+    DuplicateDirectoryEntry(VfsPath),
+    /// Delete a file or folder using the active backend's delete mode (Trash on Native, permanent on VFS).
+    #[serde(alias = "TrashDirectoryEntry")]
+    DeleteDirectoryEntry(VfsPath),
+    /// Reveal `path` in the operating system file manager (native only).
     #[cfg(not(target_family = "wasm"))]
     RevealInFileManager(PathBuf),
     /// Copy `path` (or its path relative to the open directory root) to the system clipboard.
-    #[cfg(not(target_family = "wasm"))]
-    CopyPathToClipboard { path: PathBuf, relative: bool },
+    CopyPathToClipboard { path: VfsPath, relative: bool },
     /// Recursively expand subdirectories under `path`.
-    #[cfg(not(target_family = "wasm"))]
-    ExpandAllDirectories(PathBuf),
+    ExpandAllDirectories(VfsPath),
     /// Collapse `path` (if a subdirectory) and all expanded descendants under it.
-    #[cfg(not(target_family = "wasm"))]
-    CollapseAllDirectories(PathBuf),
-    /// Open a filesystem path into a tab (or focus it if already open).
+    CollapseAllDirectories(VfsPath),
+    /// Open a relative entry inside the active directory into a tab (or focus it if already open).
+    OpenEntry {
+        /// Normalized relative path inside the active directory.
+        path: VfsPath,
+        /// When true, open or reuse a preview tab; when false, open or promote a permanent tab.
+        preview: bool,
+    },
+    /// Open a standalone native filesystem path into a tab (or focus it if already open).
     #[cfg(not(target_family = "wasm"))]
     OpenFilePath {
         /// Filesystem path to open.
@@ -255,9 +262,8 @@ pub enum AppCommand {
     #[cfg(not(target_family = "wasm"))]
     OpenKeymapFile,
     /// Create a missing book note inside the open directory root and open it in a permanent tab.
-    #[cfg(not(target_family = "wasm"))]
     CreateBookNote {
-        path: PathBuf,
+        path: VfsPath,
         relative_path: String,
     },
     /// Jump to the previous recorded link navigation location.
@@ -421,7 +427,51 @@ impl AppQuery for ActiveSidebarPanel {
     }
 }
 
-/// Root path of the app-level open directory, if one is open.
+/// Root location of the app-level open directory, if one is open.
+pub struct ActiveDirectoryLocation;
+
+impl AppQuery for ActiveDirectoryLocation {
+    type Output = Option<StorageLocation>;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.open_directory().map(|dir| dir.location().clone())
+    }
+}
+
+/// Capabilities of the currently mounted directory backend, if any.
+pub struct ActiveDirectoryCapabilities;
+
+impl AppQuery for ActiveDirectoryCapabilities {
+    type Output = Option<StorageCapabilities>;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.open_directory().map(|dir| dir.capabilities())
+    }
+}
+
+/// Cached storage usage summary for quota-aware backends such as `WebStorage`.
+pub struct ActiveStorageUsage;
+
+impl AppQuery for ActiveStorageUsage {
+    type Output = Option<StorageUsage>;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.storage_usage()
+    }
+}
+
+/// Whether the Save control should be enabled for the active document tab.
+pub struct ActiveTabCanSave;
+
+impl AppQuery for ActiveTabCanSave {
+    type Output = bool;
+
+    fn execute(self, app: &RichmarkApp, context: &App) -> Self::Output {
+        app.active_tab().is_some_and(|tab| tab.can_save(context))
+    }
+}
+
+/// Native OS root path of the app-level open directory, if a native folder is open.
 #[cfg(not(target_family = "wasm"))]
 pub struct OpenDirectoryPath;
 
@@ -430,7 +480,11 @@ impl AppQuery for OpenDirectoryPath {
     type Output = Option<PathBuf>;
 
     fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
-        app.open_directory().map(|dir| dir.root().to_path_buf())
+        app.open_directory().and_then(|dir| {
+            dir.location()
+                .native_root()
+                .map(std::path::Path::to_path_buf)
+        })
     }
 }
 
@@ -693,5 +747,25 @@ impl<Q: ViewQuery> AppQuery for EditorQuery<Q> {
 
     fn execute(self, app: &RichmarkApp, context: &App) -> Self::Output {
         app.editor(context).map(|editor| editor.query(self.0))
+    }
+}
+
+/// Deserializes either a structured [`StorageLocation`] or a legacy plain native path string.
+pub(crate) fn deserialize_storage_location_compat<'de, D>(
+    deserializer: D,
+) -> Result<StorageLocation, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Compat {
+        Location(StorageLocation),
+        LegacyPath(PathBuf),
+    }
+
+    match <Compat as serde::Deserialize>::deserialize(deserializer)? {
+        Compat::Location(location) => Ok(location),
+        Compat::LegacyPath(path) => Ok(StorageLocation::Native { path }),
     }
 }

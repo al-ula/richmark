@@ -123,8 +123,7 @@ impl RichmarkApp {
     }
 
     /// Cancels any active save-then-close sequence after a save failure or Save As cancel.
-    #[cfg(not(target_family = "wasm"))]
-    pub(super) fn abort_pending_close(&mut self) {
+    pub(crate) fn abort_pending_close(&mut self) {
         self.pending_close = None;
     }
 
@@ -174,25 +173,14 @@ impl RichmarkApp {
                 continue;
             }
 
-            #[cfg(target_family = "wasm")]
-            {
-                if self.save_tab_wasm(tab_id, context) != CommandOutcome::Executed {
-                    self.pending_close = None;
-                    return;
-                }
+            let outcome = match tab.location().cloned() {
+                Some(location) => self.save_to_location(tab_id, location, true, context),
+                None => self.prompt_save_tab(tab_id, None, context),
+            };
+            if outcome != CommandOutcome::Executed {
+                self.pending_close = None;
             }
-
-            #[cfg(not(target_family = "wasm"))]
-            {
-                let outcome = match tab.path().map(std::path::Path::to_path_buf) {
-                    Some(path) => self.save_to_path(tab_id, path, true, context),
-                    None => self.prompt_save_tab(tab_id, context),
-                };
-                if outcome != CommandOutcome::Executed {
-                    self.pending_close = None;
-                }
-                return;
-            }
+            return;
         }
     }
 
@@ -251,7 +239,7 @@ impl RichmarkApp {
     }
 
     fn build_unsaved_entry(&self, tab: &DocumentTab, context: &App) -> UnsavedDocumentEntry {
-        let title = if tab.path().is_some() {
+        let title = if tab.location().is_some() {
             tab.title().clone()
         } else {
             format_untitled_title(
@@ -260,17 +248,15 @@ impl RichmarkApp {
             )
         };
 
-        let location = match tab.path() {
-            Some(path) => {
-                #[cfg(not(target_family = "wasm"))]
-                let display_path = self
+        let location = match tab.location() {
+            Some(doc_location) => {
+                let display = self
                     .open_directory
                     .as_ref()
-                    .and_then(|directory| path.strip_prefix(directory.root()).ok())
-                    .unwrap_or(path);
-                #[cfg(target_family = "wasm")]
-                let display_path = path;
-                SharedString::from(display_path.display().to_string())
+                    .and_then(|directory| doc_location.relative_to(directory.location()))
+                    .map(|rel| rel.as_str().to_owned())
+                    .unwrap_or_else(|| doc_location.display_path());
+                SharedString::from(display)
             }
             None => SharedString::from("Unsaved"),
         };

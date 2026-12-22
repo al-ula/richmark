@@ -16,6 +16,7 @@ use super::commands::{LaunchBehavior, SidebarPanel, ThemeSelection};
 use super::presentation::PresentationSettings;
 use crate::document_tab::StatusMetric;
 use crate::frontmatter::{FrontmatterCardView, FrontmatterDisplayMode};
+use crate::storage::{DocumentLocation, StorageLocation, VfsPath};
 use gpui_kit::{Bounds, Point, Size, WindowBounds, px};
 #[cfg(not(target_family = "wasm"))]
 pub use native::SessionLock;
@@ -185,12 +186,53 @@ pub struct SidebarState {
     pub panel: SidebarPanel,
 }
 
-/// Persisted open directory root and expanded subdirectories.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Persisted open directory location and expanded subdirectories.
+///
+/// Deserializes both the unified `{ location, expanded }` schema and the legacy desktop
+/// `{ root, expanded }` format transparently.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DirectoryState {
-    pub root: PathBuf,
+    pub location: StorageLocation,
     #[serde(default)]
-    pub expanded: Vec<PathBuf>,
+    pub expanded: Vec<VfsPath>,
+}
+
+impl<'de> Deserialize<'de> for DirectoryState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum CompatDirectoryState {
+            Unified {
+                location: StorageLocation,
+                #[serde(default)]
+                expanded: Vec<VfsPath>,
+            },
+            LegacyNative {
+                root: PathBuf,
+                #[serde(default)]
+                expanded: Vec<PathBuf>,
+            },
+        }
+
+        match CompatDirectoryState::deserialize(deserializer)? {
+            CompatDirectoryState::Unified { location, expanded } => Ok(Self { location, expanded }),
+            CompatDirectoryState::LegacyNative { root, expanded } => {
+                let expanded_vfs = expanded
+                    .into_iter()
+                    .filter_map(|path| {
+                        let stripped = path.strip_prefix(&root).ok()?;
+                        VfsPath::from_relative_os_path(stripped)
+                            .ok()
+                            .filter(|vfs| !vfs.is_root())
+                    })
+                    .collect();
+                Ok(Self {
+                    location: StorageLocation::Native { path: root },
+                    expanded: expanded_vfs,
+                })
+            }
+        }
+    }
 }
 
 /// Persisted native desktop tab reference.
@@ -204,14 +246,23 @@ pub struct PersistedTab {
     pub recovery_id: Option<String>,
 }
 
-/// Persisted WebAssembly workspace tab containing full document text.
+/// Persisted WebAssembly workspace tab.
+///
+/// Tabs backed by `WebStorage` omit `source` and `saved_source` when clean so document contents
+/// are not duplicated against `localStorage`'s quota.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WebWorkspaceTab {
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<DocumentLocation>,
+    pub dirty: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub source: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub saved_source: String,
     pub is_untitled: bool,
+    pub is_preview: bool,
     pub source_revealed: bool,
     pub read_only: bool,
     pub is_binary: bool,

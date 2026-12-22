@@ -28,6 +28,12 @@ pub(crate) fn is_path_read_only(path: &Path) -> bool {
 /// Writes `source` to `path`, enforcing write permissions, preserving symlinks, hard links,
 /// ownership, and permissions, and using atomic temp-file replacement when safe.
 pub(crate) fn write_markdown(path: &Path, source: &str) -> Result<()> {
+    write_bytes(path, source.as_bytes())
+}
+
+/// Writes raw `bytes` to `path`, enforcing write permissions, preserving symlinks, hard links,
+/// ownership, and permissions, and using atomic temp-file replacement when safe.
+pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     // Replace the target, not a symlink the user opened to reach it.
     let resolved_path = match path.canonicalize() {
         Ok(resolved) => Some(resolved),
@@ -46,7 +52,7 @@ pub(crate) fn write_markdown(path: &Path, source: &str) -> Result<()> {
             .write(true)
             .create_new(true)
             .open(target)?;
-        file.write_all(source.as_bytes())?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         return Ok(());
     }
@@ -64,7 +70,7 @@ pub(crate) fn write_markdown(path: &Path, source: &str) -> Result<()> {
     {
         use std::os::unix::fs::MetadataExt as _;
         if metadata.nlink() > 1 {
-            return write_in_place(&mut existing_file, source);
+            return write_in_place(&mut existing_file, bytes);
         }
     }
 
@@ -76,7 +82,7 @@ pub(crate) fn write_markdown(path: &Path, source: &str) -> Result<()> {
     let mut temp_file = match tempfile::NamedTempFile::new_in(directory) {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::PermissionDenied => {
-            return write_in_place(&mut existing_file, source);
+            return write_in_place(&mut existing_file, bytes);
         }
         Err(error) => return Err(error),
     };
@@ -86,24 +92,24 @@ pub(crate) fn write_markdown(path: &Path, source: &str) -> Result<()> {
         use std::os::unix::fs::MetadataExt as _;
         if temp_file.as_file().metadata()?.uid() != metadata.uid() {
             drop(temp_file);
-            return write_in_place(&mut existing_file, source);
+            return write_in_place(&mut existing_file, bytes);
         }
     }
 
     // Release the existing file handle before persist so Windows does not reject the rename.
     drop(existing_file);
 
-    temp_file.write_all(source.as_bytes())?;
+    temp_file.write_all(bytes)?;
     temp_file.as_file().set_permissions(existing_permissions)?;
     temp_file.as_file().sync_all()?;
     temp_file.persist(target)?;
     Ok(())
 }
 
-fn write_in_place(file: &mut File, source: &str) -> Result<()> {
+fn write_in_place(file: &mut File, bytes: &[u8]) -> Result<()> {
     file.set_len(0)?;
     file.seek(SeekFrom::Start(0))?;
-    file.write_all(source.as_bytes())?;
+    file.write_all(bytes)?;
     file.sync_all()?;
     Ok(())
 }

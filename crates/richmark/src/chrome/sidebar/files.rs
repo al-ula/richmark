@@ -1,4 +1,5 @@
-//! Native Files panel tree, inline create/rename input, and right-click context menus.
+//! Files panel tree, inline create/rename input, and capability-aware context menus across
+//! native desktop, browser WebStorage VFS, and future storage backends.
 
 use super::context_menu::{
     build_file_context_menu, build_folder_context_menu, build_root_context_menu,
@@ -7,6 +8,7 @@ use crate::RichmarkApp;
 use crate::app::commands::AppCommand;
 use crate::app::directory::DirectoryEditKind;
 use crate::directory_tree::DirectoryEntryKind;
+use crate::storage::{StorageMultiplicity, VfsPath};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -22,8 +24,8 @@ use gpui_kit::{
 };
 use std::ops::Range;
 
-/// Renders the native Files sidebar panel with root header, directory rows, inline edit input,
-/// and right-click context menus.
+/// Renders the Files sidebar panel with root header, directory rows, inline edit input,
+/// and right-click context menus driven by the active backend's [`crate::storage::StorageCapabilities`].
 pub(super) fn render_files_panel(
     app: &RichmarkApp,
     context: &mut Context<RichmarkApp>,
@@ -32,7 +34,22 @@ pub(super) fn render_files_panel(
     let muted_foreground = context.theme().muted_foreground;
     let secondary_foreground = context.theme().secondary_foreground;
     let radius = context.theme().radius;
+
     let Some(directory) = app.open_directory() else {
+        #[cfg(not(target_family = "wasm"))]
+        let action_button = Some(
+            Button::new("sidebar-open-folder")
+                .outline()
+                .small()
+                .icon(IconName::FolderOpen)
+                .label("Open Folder…")
+                .on_click(context.listener(|this, _event, window, context| {
+                    this.prompt_open_directory(window, context);
+                })),
+        );
+        #[cfg(target_family = "wasm")]
+        let action_button: Option<Button> = None;
+
         return div()
             .flex_1()
             .min_h_0()
@@ -49,22 +66,14 @@ pub(super) fn render_files_panel(
                     .text_color(muted_foreground)
                     .child("No folder open"),
             )
-            .child(
-                Button::new("sidebar-open-folder")
-                    .outline()
-                    .small()
-                    .icon(IconName::FolderOpen)
-                    .label("Open Folder…")
-                    .on_click(context.listener(|this, _event, window, context| {
-                        this.prompt_open_directory(window, context);
-                    })),
-            )
+            .when_some(action_button, |container, button| container.child(button))
             .into_any_element();
     };
 
-    let root_path = directory.root().to_path_buf();
+    let capabilities = directory.capabilities();
+    let can_close = capabilities.multiplicity != StorageMultiplicity::Singular;
     let folder_name = directory.display_name().clone();
-    let active_canonical_path = app.active_tab_canonical_path();
+    let active_vfs_path = app.active_tab_vfs_path();
     let rows = directory.visible_rows();
     let row_count = rows.len();
     let app_entity = context.entity().downgrade();
@@ -82,7 +91,7 @@ pub(super) fn render_files_panel(
                 Some(DirectoryEditKind::NewFolder { .. }) => IconName::Folder,
                 _ => IconName::File,
             };
-            if *parent == root_path {
+            if parent.is_root() {
                 Some((0usize, 0usize, icon, input.clone()))
             } else {
                 rows.iter()
@@ -98,9 +107,7 @@ pub(super) fn render_files_panel(
 
     let total_items = row_count + usize::from(inline_insert.is_some());
     let scroll_handle = app.files_scroll_handle.clone();
-    let header_root = root_path.clone();
     let header_app = app_entity.clone();
-    let tree_root = root_path.clone();
     let tree_app = app_entity.clone();
 
     let list_body: AnyElement = if total_items == 0 {
@@ -121,9 +128,8 @@ pub(super) fn render_files_panel(
             )
             .into_any_element()
     } else {
-        let list_root = root_path;
         let list_app = app_entity;
-        let list_active_path = active_canonical_path;
+        let list_active_path = active_vfs_path;
         let list_active_edit = active_edit;
         div()
             .relative()
@@ -139,6 +145,7 @@ pub(super) fn render_files_panel(
                             return Vec::new();
                         };
                         let rows = directory.visible_rows();
+                        let row_capabilities = directory.capabilities();
                         let mut rendered = Vec::with_capacity(range.len());
                         for item_index in range {
                             if let Some((insert_at, depth, icon, ref input)) = inline_insert
@@ -172,7 +179,7 @@ pub(super) fn render_files_panel(
 
                             let row_path = row.path.clone();
                             let is_selected = row.kind == DirectoryEntryKind::File
-                                && list_active_path.as_deref() == Some(row.path.as_path());
+                                && list_active_path.as_ref() == Some(&row.path);
                             let indent = px(6.0 + row.depth as f32 * 14.0);
                             let text_color = if is_selected {
                                 secondary_foreground
@@ -254,7 +261,6 @@ pub(super) fn render_files_panel(
                             let context_path = row_path.clone();
                             let context_kind = row.kind;
                             let context_app = list_app.clone();
-                            let fallback_parent = list_root.clone();
 
                             match row.kind {
                                 DirectoryEntryKind::Directory => {
@@ -274,7 +280,7 @@ pub(super) fn render_files_panel(
                                             move |this, event: &ClickEvent, window, context| {
                                                 let preview = event.click_count() < 2;
                                                 this.dispatch_command_in_window(
-                                                    AppCommand::OpenFilePath {
+                                                    AppCommand::OpenEntry {
                                                         path: row_path.clone(),
                                                         preview,
                                                     },
@@ -288,7 +294,7 @@ pub(super) fn render_files_panel(
                                             context.listener(
                                                 move |this, _event, window, context| {
                                                     this.dispatch_command_in_window(
-                                                        AppCommand::OpenFilePath {
+                                                        AppCommand::OpenEntry {
                                                             path: middle_path.clone(),
                                                             preview: false,
                                                         },
@@ -308,20 +314,20 @@ pub(super) fn render_files_panel(
                                 .child(item)
                                 .context_menu(move |menu, _window, _context| match context_kind {
                                     DirectoryEntryKind::File => {
-                                        let parent = context_path
-                                            .parent()
-                                            .map(std::path::Path::to_path_buf)
-                                            .unwrap_or_else(|| fallback_parent.clone());
+                                        let parent =
+                                            context_path.parent().unwrap_or_else(VfsPath::root);
                                         build_file_context_menu(
                                             menu,
                                             context_path.clone(),
                                             parent,
+                                            row_capabilities,
                                             context_app.clone(),
                                         )
                                     }
                                     DirectoryEntryKind::Directory => build_folder_context_menu(
                                         menu,
                                         context_path.clone(),
+                                        row_capabilities,
                                         context_app.clone(),
                                     ),
                                 });
@@ -376,6 +382,15 @@ pub(super) fn render_files_panel(
                         .items_center()
                         .gap_0p5()
                         .child(
+                            Button::new("sidebar-new-file")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::FilePlus)
+                                .on_click(context.listener(|this, _event, window, context| {
+                                    this.begin_new_directory_file(VfsPath::root(), window, context);
+                                })),
+                        )
+                        .child(
                             Button::new("sidebar-refresh-dir")
                                 .ghost()
                                 .xsmall()
@@ -384,18 +399,25 @@ pub(super) fn render_files_panel(
                                     this.dispatch_command(AppCommand::RefreshDirectory, context);
                                 })),
                         )
-                        .child(
-                            Button::new("sidebar-close-dir")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::X)
-                                .on_click(context.listener(|this, _event, _window, context| {
-                                    this.dispatch_command(AppCommand::CloseDirectory, context);
-                                })),
-                        ),
+                        .when(can_close, |actions| {
+                            actions.child(
+                                Button::new("sidebar-close-dir")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::X)
+                                    .on_click(context.listener(
+                                        |this, _event, _window, context| {
+                                            this.dispatch_command(
+                                                AppCommand::CloseDirectory,
+                                                context,
+                                            );
+                                        },
+                                    )),
+                            )
+                        }),
                 )
                 .context_menu(move |menu, _window, _context| {
-                    build_root_context_menu(menu, header_root.clone(), header_app.clone())
+                    build_root_context_menu(menu, capabilities, header_app.clone())
                 }),
         )
         .child(
@@ -408,7 +430,7 @@ pub(super) fn render_files_panel(
                 .flex_col()
                 .child(list_body)
                 .context_menu(move |menu, _window, _context| {
-                    build_root_context_menu(menu, tree_root.clone(), tree_app.clone())
+                    build_root_context_menu(menu, capabilities, tree_app.clone())
                 }),
         )
         .into_any_element()

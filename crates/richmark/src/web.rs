@@ -95,6 +95,22 @@ pub fn query_json(query: &str) -> Result<String, JsValue> {
     serde_json::to_string(&value).map_err(js_error)
 }
 
+/// Imports an uploaded file (UTF-8 document or binary image) directly into the active WebStorage VFS.
+#[wasm_bindgen]
+pub fn import_uploaded_file(name: &str, bytes: &[u8]) -> Result<String, JsValue> {
+    let (mut context, window, app) = web_app()?;
+    let outcome = context
+        .update_window(window, |_, _, context| {
+            app.update(context, |app, context| {
+                app.import_uploaded_file(name.to_owned(), bytes.to_vec(), context)
+            })
+        })
+        .map_err(js_error)?;
+    command_outcome_name(outcome)
+        .map(str::to_owned)
+        .map_err(js_error)
+}
+
 struct HostFontAssetSource {
     sans: Arc<[u8]>,
     mono: Arc<[u8]>,

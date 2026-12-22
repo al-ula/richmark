@@ -1,8 +1,11 @@
+#[cfg(target_family = "wasm")]
+use super::commands::ExportDocument;
 #[cfg(not(target_family = "wasm"))]
-use super::commands::SaveAs;
+use super::commands::OpenFolder;
 use super::commands::{
     AppCommand, CloseTab, NewTab, OpenCommandLauncher, OpenFile, OpenKeymap, OpenSettings,
-    RICHMARK_KEY_CONTEXT, Save, SidebarOpen, SourceRevealed, ToggleSidebar, ToggleSourceMode,
+    RICHMARK_KEY_CONTEXT, RefreshDirectory, Save, SaveAs, SidebarOpen, SourceRevealed,
+    ToggleSidebar, ToggleSourceMode,
 };
 use crate::RichmarkApp;
 use crate::chrome::{
@@ -60,9 +63,17 @@ impl Render for RichmarkApp {
                     this.dispatch_command_in_window(AppCommand::CloseTab(tab_id), window, context);
                 }
             }))
-            .on_action(context.listener(|this, _: &Save, _window, context| {
-                this.dispatch_command(AppCommand::SaveDocument, context);
+            .on_action(context.listener(|this, _: &Save, window, context| {
+                this.dispatch_command_in_window(AppCommand::SaveDocument, window, context);
             }))
+            .on_action(context.listener(|this, _: &SaveAs, window, context| {
+                this.dispatch_command_in_window(AppCommand::SaveDocumentAs, window, context);
+            }))
+            .on_action(
+                context.listener(|this, _: &RefreshDirectory, window, context| {
+                    this.dispatch_command_in_window(AppCommand::RefreshDirectory, window, context);
+                }),
+            )
             .on_action(
                 context.listener(|this, _: &ToggleSourceMode, _window, context| {
                     if let Some(revealed) = this.query(SourceRevealed, context) {
@@ -88,9 +99,15 @@ impl Render for RichmarkApp {
                 }),
             );
         #[cfg(not(target_family = "wasm"))]
-        let root = root.on_action(context.listener(|this, _: &SaveAs, _window, context| {
-            this.dispatch_command(AppCommand::SaveDocumentAs, context);
+        let root = root.on_action(context.listener(|this, _: &OpenFolder, window, context| {
+            this.prompt_open_directory(window, context);
         }));
+        #[cfg(target_family = "wasm")]
+        let root = root.on_action(
+            context.listener(|this, _: &ExportDocument, window, context| {
+                this.dispatch_command_in_window(AppCommand::ExportDocument, window, context);
+            }),
+        );
 
         root.flex()
             .flex_col()

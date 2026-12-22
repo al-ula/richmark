@@ -1,86 +1,76 @@
-//! App-level open directory state, lazy directory tree, and dedicated directory watcher.
+//! App-level open directory state and lazily expanded tree cache backed by [`DirectoryBackend`].
 //!
-//! Directory watching is completely independent from [`crate::file_watcher::FileWatcher`]:
-//! `DirectoryWatcher` tracks structural changes (files and subdirectories added, removed,
-//! or renamed) in the open directory root and its expanded subdirectories.
+//! All storage I/O happens asynchronously through [`DirectoryBackend`]; [`OpenDirectory`] holds
+//! the synchronous in-memory tree cache rendered by the Files sidebar.
 
-use async_channel::{Receiver, Sender};
+use crate::storage::{
+    BoxFuture, DirEntry, DirectoryBackend, EntryKind, StorageCapabilities, StorageLocation,
+    VfsPath, normalize_native_path,
+};
 use gpui_kit::SharedString;
-use notify::event::ModifyKind;
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-/// Kind of filesystem entry shown in the directory tree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DirectoryEntryKind {
-    Directory,
-    File,
-}
+/// Alias for [`EntryKind`] shown in the directory tree.
+pub type DirectoryEntryKind = EntryKind;
+
+const MAX_EXPANDED_IN_OP: usize = 256;
 
 /// A single flattened visible row in the sidebar directory tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirectoryRow {
-    pub path: PathBuf,
+    pub path: VfsPath,
     pub name: SharedString,
-    pub kind: DirectoryEntryKind,
+    pub kind: EntryKind,
     pub depth: usize,
     pub is_hidden: bool,
     pub is_expanded: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct DirectoryChild {
-    path: PathBuf,
-    name: SharedString,
-    kind: DirectoryEntryKind,
-    is_hidden: bool,
-}
-
-/// App-level state for the currently open directory and its lazily expanded tree.
+/// App-level state for the currently mounted directory and its lazily expanded tree cache.
 pub struct OpenDirectory {
-    root: PathBuf,
+    backend: Arc<dyn DirectoryBackend>,
     display_name: SharedString,
-    expanded: HashSet<PathBuf>,
-    entries_by_dir: HashMap<PathBuf, Vec<DirectoryChild>>,
+    expanded: HashSet<VfsPath>,
+    entries_by_dir: HashMap<VfsPath, Vec<DirEntry>>,
     visible_rows: Vec<DirectoryRow>,
 }
 
 impl OpenDirectory {
-    /// Opens `root` as the app directory and loads its immediate children.
-    pub fn open(root: PathBuf) -> std::io::Result<Self> {
-        let canonical_root = std::fs::canonicalize(&root)?;
-        if !canonical_root.is_dir() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotADirectory,
-                format!("{} is not a directory", canonical_root.display()),
-            ));
-        }
-
-        let display_name = canonical_root
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| canonical_root.display().to_string());
-
-        let root_children = read_directory_children(&canonical_root)?;
+    /// Creates an [`OpenDirectory`] initialized with the root's immediate children.
+    pub fn from_root_entries(
+        backend: Arc<dyn DirectoryBackend>,
+        root_entries: Vec<DirEntry>,
+    ) -> Self {
+        let display_name = backend.display_name();
         let mut entries_by_dir = HashMap::new();
-        entries_by_dir.insert(canonical_root.clone(), root_children);
+        entries_by_dir.insert(VfsPath::root(), root_entries);
 
         let mut directory = Self {
-            root: canonical_root,
-            display_name: SharedString::from(display_name),
+            backend,
+            display_name,
             expanded: HashSet::new(),
             entries_by_dir,
             visible_rows: Vec::new(),
         };
         directory.rebuild_visible_rows();
-        Ok(directory)
+        directory
     }
 
-    /// Canonical filesystem path of the open directory root.
-    pub fn root(&self) -> &Path {
-        &self.root
+    /// Returns the underlying [`DirectoryBackend`].
+    pub fn backend(&self) -> &Arc<dyn DirectoryBackend> {
+        &self.backend
+    }
+
+    /// Public location identity of this open directory root.
+    pub fn location(&self) -> &StorageLocation {
+        self.backend.location()
+    }
+
+    /// Capabilities exposed by the active storage backend.
+    pub fn capabilities(&self) -> StorageCapabilities {
+        self.backend.capabilities()
     }
 
     /// Display label for the open directory header.
@@ -93,217 +83,111 @@ impl OpenDirectory {
         &self.visible_rows
     }
 
+    /// Returns whether `path` is currently expanded in the sidebar tree.
+    pub fn is_expanded(&self, path: &VfsPath) -> bool {
+        self.expanded.contains(path)
+    }
+
     /// Returns the root and all currently expanded subdirectories that should be watched.
-    pub fn watched_directories(&self) -> Vec<PathBuf> {
+    pub fn watched_directories(&self) -> Vec<VfsPath> {
         let mut directories = Vec::with_capacity(self.expanded.len() + 1);
-        directories.push(self.root.clone());
+        directories.push(VfsPath::root());
         directories.extend(self.expanded.iter().cloned());
         directories
     }
 
     /// Returns all currently expanded subdirectory paths in sorted order.
-    pub fn expanded_directories(&self) -> Vec<PathBuf> {
-        let mut expanded: Vec<PathBuf> = self.expanded.iter().cloned().collect();
+    pub fn expanded_directories(&self) -> Vec<VfsPath> {
+        let mut expanded: Vec<VfsPath> = self.expanded.iter().cloned().collect();
         expanded.sort();
         expanded
     }
 
-    /// Restores previously expanded subdirectories that still exist under the open root.
-    pub fn expand_directories(&mut self, paths: &[PathBuf]) {
-        let mut changed = false;
-        for path in paths {
-            let canonical = normalize_path(path);
-            if canonical == self.root || !canonical.starts_with(&self.root) || !canonical.is_dir() {
-                continue;
-            }
-            if let Ok(children) = read_directory_children(&canonical) {
-                self.entries_by_dir.insert(canonical.clone(), children);
-                changed |= self.expanded.insert(canonical);
+    /// Returns the root and all known directories currently cached in the tree (sorted).
+    pub fn known_directories(&self) -> Vec<VfsPath> {
+        let mut dirs: HashSet<VfsPath> = HashSet::new();
+        dirs.insert(VfsPath::root());
+        for (parent, entries) in &self.entries_by_dir {
+            dirs.insert(parent.clone());
+            for entry in entries {
+                if entry.kind == EntryKind::Directory {
+                    dirs.insert(entry.path.clone());
+                }
             }
         }
-        if changed {
-            self.rebuild_visible_rows();
-        }
+        let mut sorted: Vec<VfsPath> = dirs.into_iter().collect();
+        sorted.sort();
+        sorted
     }
 
-    /// Toggles expansion of a subdirectory inside the tree, lazy-loading its children on expand.
-    ///
-    /// Returns `true` if the visible tree changed.
-    pub fn toggle_directory(&mut self, path: &Path) -> bool {
-        if self.expanded.remove(path) {
-            self.rebuild_visible_rows();
+    /// Returns whether the cached tree currently knows about an entry at `path`.
+    pub fn has_cached_entry(&self, path: &VfsPath) -> bool {
+        let Some(parent) = path.parent() else {
             return true;
-        }
-
-        if !path.is_dir() {
-            return false;
-        }
-
-        match read_directory_children(path) {
-            Ok(children) => {
-                self.entries_by_dir.insert(path.to_path_buf(), children);
-                self.expanded.insert(path.to_path_buf());
-                self.rebuild_visible_rows();
-                true
-            }
-            Err(error) => {
-                eprintln!(
-                    "richmark: failed to read directory {}: {error}",
-                    path.display()
-                );
-                false
-            }
-        }
+        };
+        self.entries_by_dir
+            .get(&parent)
+            .is_some_and(|entries| entries.iter().any(|entry| &entry.path == path))
     }
 
-    /// Ensures a subdirectory is expanded, lazy-loading its children if needed.
+    /// Applies a freshly fetched listing for `directory`, optionally marking it expanded.
     ///
     /// Returns `true` if the visible tree changed.
-    pub fn expand_directory(&mut self, path: &Path) -> bool {
-        if path == self.root || self.expanded.contains(path) || !path.is_dir() {
-            return false;
-        }
-        match read_directory_children(path) {
-            Ok(children) => {
-                self.entries_by_dir.insert(path.to_path_buf(), children);
-                self.expanded.insert(path.to_path_buf());
-                self.rebuild_visible_rows();
-                true
-            }
-            Err(error) => {
-                eprintln!(
-                    "richmark: failed to read directory {}: {error}",
-                    path.display()
-                );
-                false
-            }
-        }
-    }
-
-    /// Recursively expands subdirectories under `scope` (bounded to avoid freezing on huge trees).
-    pub fn expand_all(&mut self, scope: &Path) -> bool {
-        const MAX_EXPANDED_IN_OP: usize = 256;
-        let canonical_scope = normalize_path(scope);
-        if canonical_scope != self.root && !canonical_scope.starts_with(&self.root) {
-            return false;
-        }
-        let mut queue = std::collections::VecDeque::from([canonical_scope]);
-        let mut visited = 0usize;
-        let mut changed = false;
-
-        while let Some(directory) = queue.pop_front() {
-            if visited >= MAX_EXPANDED_IN_OP {
-                break;
-            }
-            visited += 1;
-            let children = match read_directory_children(&directory) {
-                Ok(children) => children,
-                Err(_) => continue,
-            };
-            for child in &children {
-                if child.kind == DirectoryEntryKind::Directory {
-                    queue.push_back(child.path.clone());
-                }
-            }
-            self.entries_by_dir.insert(directory.clone(), children);
-            if directory != self.root {
-                changed |= self.expanded.insert(directory);
-            }
-        }
-        if changed {
+    pub fn apply_directory_children(
+        &mut self,
+        directory: VfsPath,
+        children: Vec<DirEntry>,
+        expand: bool,
+    ) -> bool {
+        let entries_changed = self
+            .entries_by_dir
+            .get(&directory)
+            .is_none_or(|previous| previous != &children);
+        self.entries_by_dir.insert(directory.clone(), children);
+        let expanded_changed = if expand && !directory.is_root() {
+            self.expanded.insert(directory)
+        } else {
+            false
+        };
+        if entries_changed || expanded_changed {
             self.rebuild_visible_rows();
+            true
+        } else {
+            false
         }
-        changed
     }
 
-    /// Collapses `scope` (if it is a subdirectory) and all expanded descendants under `scope`.
-    pub fn collapse_all(&mut self, scope: &Path) -> bool {
-        let canonical_scope = normalize_path(scope);
-        let before = self.expanded.len();
-        self.expanded
-            .retain(|path| path != &canonical_scope && !path.starts_with(&canonical_scope));
-        let changed = self.expanded.len() != before;
-        if changed {
-            self.rebuild_visible_rows();
-        }
-        changed
-    }
-
-    /// Remaps expanded subdirectory entries when a folder is renamed from `old_path` to `new_path`.
-    pub fn remap_renamed_paths(&mut self, old_path: &Path, new_path: &Path) {
-        let remapped: HashSet<PathBuf> = self
-            .expanded
-            .drain()
-            .map(|path| match path.strip_prefix(old_path) {
-                Ok(suffix) => new_path.join(suffix),
-                Err(_) => path,
-            })
-            .collect();
-        self.expanded = remapped;
-    }
-
-    /// Re-reads the root and all currently expanded subdirectories, pruning removed folders.
-    pub fn refresh(&mut self) {
-        let mut directories_to_read = vec![self.root.clone()];
-        directories_to_read.extend(self.expanded.iter().cloned());
-
-        let mut missing_expanded = Vec::new();
-        for directory in directories_to_read {
-            match read_directory_children(&directory) {
-                Ok(children) => {
-                    self.entries_by_dir.insert(directory, children);
-                }
-                Err(_) if directory != self.root => {
-                    missing_expanded.push(directory);
-                }
-                Err(error) => {
-                    eprintln!(
-                        "richmark: failed to refresh directory {}: {error}",
-                        directory.display()
-                    );
-                }
-            }
-        }
-
-        for missing in missing_expanded {
-            self.expanded.remove(&missing);
-            self.entries_by_dir.remove(&missing);
-        }
-        self.rebuild_visible_rows();
-    }
-
-    /// Refreshes only the watched directories listed in `changed_dirs`.
+    /// Applies multiple refreshed directory snapshots (`None` means an expanded subdirectory no
+    /// longer exists and should be pruned).
     ///
     /// Returns `true` if any visible rows changed.
-    pub fn refresh_directories(&mut self, changed_dirs: &HashSet<PathBuf>) -> bool {
+    pub fn apply_refresh_snapshot(
+        &mut self,
+        snapshots: Vec<(VfsPath, Option<Vec<DirEntry>>)>,
+    ) -> bool {
         let mut any_changed = false;
         let mut missing_expanded = Vec::new();
 
-        for directory in changed_dirs {
-            if directory != &self.root && !self.expanded.contains(directory) {
+        for (directory, children) in snapshots {
+            if !directory.is_root() && !self.expanded.contains(&directory) {
                 continue;
             }
-            match read_directory_children(directory) {
-                Ok(children) => {
+            match children {
+                Some(entries) => {
                     let changed = self
                         .entries_by_dir
-                        .get(directory)
-                        .is_none_or(|previous| previous != &children);
+                        .get(&directory)
+                        .is_none_or(|previous| previous != &entries);
                     if changed {
-                        self.entries_by_dir.insert(directory.clone(), children);
+                        self.entries_by_dir.insert(directory, entries);
                         any_changed = true;
                     }
                 }
-                Err(_) if directory != &self.root => {
-                    missing_expanded.push(directory.clone());
+                None if !directory.is_root() => {
+                    missing_expanded.push(directory);
                     any_changed = true;
                 }
-                Err(error) => {
-                    eprintln!(
-                        "richmark: failed to refresh directory {}: {error}",
-                        directory.display()
-                    );
-                }
+                None => {}
             }
         }
 
@@ -318,20 +202,116 @@ impl OpenDirectory {
         any_changed
     }
 
-    fn rebuild_visible_rows(&mut self) {
-        self.visible_rows.clear();
-        let root = self.root.clone();
-        self.collect_rows(&root, 0);
+    /// Applies a batch of expanded subdirectories (for session restore or Expand All).
+    pub fn apply_expanded_batch(&mut self, batches: Vec<(VfsPath, Vec<DirEntry>)>) -> bool {
+        let mut changed = false;
+        for (directory, children) in batches {
+            let entries_changed = self
+                .entries_by_dir
+                .get(&directory)
+                .is_none_or(|previous| previous != &children);
+            self.entries_by_dir.insert(directory.clone(), children);
+            if !directory.is_root() {
+                changed |= self.expanded.insert(directory);
+            }
+            changed |= entries_changed;
+        }
+        if changed {
+            self.rebuild_visible_rows();
+        }
+        changed
     }
 
-    fn collect_rows(&mut self, directory: &Path, depth: usize) {
+    /// Collapses a single expanded subdirectory. Returns `true` if the visible tree changed.
+    pub fn collapse_directory(&mut self, path: &VfsPath) -> bool {
+        if self.expanded.remove(path) {
+            self.rebuild_visible_rows();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Collapses `scope` (if it is a subdirectory) and all expanded descendants under `scope`.
+    pub fn collapse_all(&mut self, scope: &VfsPath) -> bool {
+        let before = self.expanded.len();
+        self.expanded.retain(|path| !path.is_within(scope));
+        let changed = self.expanded.len() != before;
+        if changed {
+            self.rebuild_visible_rows();
+        }
+        changed
+    }
+
+    /// Remaps expanded subdirectory entries when a folder is renamed or moved.
+    pub fn remap_renamed_paths(&mut self, old_path: &VfsPath, new_path: &VfsPath) {
+        let remapped: HashSet<VfsPath> = self
+            .expanded
+            .drain()
+            .map(|path| path.remap_prefix(old_path, new_path).unwrap_or(path))
+            .collect();
+        self.expanded = remapped;
+    }
+
+    /// Asynchronously fetches refreshed directory listings for `directories`.
+    pub fn fetch_refresh_snapshot(
+        backend: Arc<dyn DirectoryBackend>,
+        directories: Vec<VfsPath>,
+    ) -> BoxFuture<'static, Vec<(VfsPath, Option<Vec<DirEntry>>)>> {
+        Box::pin(async move {
+            let mut results = Vec::with_capacity(directories.len());
+            for directory in directories {
+                match backend.list_dir(&directory).await {
+                    Ok(entries) => results.push((directory, Some(entries))),
+                    Err(_) => results.push((directory, None)),
+                }
+            }
+            results
+        })
+    }
+
+    /// Asynchronously performs a bounded BFS listing under `scope` for Expand All.
+    pub fn fetch_expand_all(
+        backend: Arc<dyn DirectoryBackend>,
+        scope: VfsPath,
+    ) -> BoxFuture<'static, Vec<(VfsPath, Vec<DirEntry>)>> {
+        Box::pin(async move {
+            let mut queue = VecDeque::from([scope]);
+            let mut visited = 0usize;
+            let mut batches = Vec::new();
+
+            while let Some(directory) = queue.pop_front() {
+                if visited >= MAX_EXPANDED_IN_OP {
+                    break;
+                }
+                visited += 1;
+                let Ok(children) = backend.list_dir(&directory).await else {
+                    continue;
+                };
+                for child in &children {
+                    if child.kind == EntryKind::Directory {
+                        queue.push_back(child.path.clone());
+                    }
+                }
+                batches.push((directory, children));
+            }
+            batches
+        })
+    }
+
+    fn rebuild_visible_rows(&mut self) {
+        self.visible_rows.clear();
+        self.collect_rows(&VfsPath::root(), 0);
+    }
+
+    fn collect_rows(&mut self, directory: &VfsPath, depth: usize) {
         let Some(children) = self.entries_by_dir.get(directory).cloned() else {
             return;
         };
 
         for child in children {
             let is_expanded =
-                child.kind == DirectoryEntryKind::Directory && self.expanded.contains(&child.path);
+                child.kind == EntryKind::Directory && self.expanded.contains(&child.path);
             let child_path = child.path.clone();
             self.visible_rows.push(DirectoryRow {
                 path: child.path,
@@ -348,191 +328,9 @@ impl OpenDirectory {
     }
 }
 
-/// Dedicated filesystem watcher for structural changes in the open directory tree.
-///
-/// Tracks files and subdirectories added, removed, or renamed inside the root and its
-/// currently expanded subdirectories. Independent from [`crate::file_watcher::FileWatcher`].
-pub struct DirectoryWatcher {
-    watcher: RecommendedWatcher,
-    watched_dirs: HashSet<PathBuf>,
-}
-
-impl DirectoryWatcher {
-    /// Creates a new directory watcher and returns its async receiver of changed path batches.
-    pub fn new() -> notify::Result<(Self, Receiver<Vec<PathBuf>>)> {
-        let (sender, receiver) = async_channel::bounded(256);
-        let watcher = create_directory_watcher(sender)?;
-        Ok((
-            Self {
-                watcher,
-                watched_dirs: HashSet::new(),
-            },
-            receiver,
-        ))
-    }
-
-    /// Synchronizes watched directories to match `desired_dirs` (root + expanded subdirectories).
-    pub fn sync_directories(&mut self, desired_dirs: &[PathBuf]) {
-        let desired_set: HashSet<PathBuf> = desired_dirs
-            .iter()
-            .map(|path| {
-                if self.watched_dirs.contains(path) {
-                    path.clone()
-                } else {
-                    normalize_directory_path(path)
-                }
-            })
-            .collect();
-
-        let to_remove: Vec<PathBuf> = self
-            .watched_dirs
-            .difference(&desired_set)
-            .cloned()
-            .collect();
-        for directory in to_remove {
-            self.watched_dirs.remove(&directory);
-            if let Err(error) = self.watcher.unwatch(&directory) {
-                eprintln!(
-                    "richmark: failed to unwatch directory {}: {error}",
-                    directory.display()
-                );
-            }
-        }
-
-        let to_add: Vec<PathBuf> = desired_set
-            .difference(&self.watched_dirs)
-            .cloned()
-            .collect();
-        for directory in to_add {
-            match self.watcher.watch(&directory, RecursiveMode::NonRecursive) {
-                Ok(()) => {
-                    self.watched_dirs.insert(directory);
-                }
-                Err(error) => {
-                    eprintln!(
-                        "richmark: failed to watch directory {}: {error}",
-                        directory.display()
-                    );
-                }
-            }
-        }
-    }
-
-    /// Stops watching all directories (used when closing the open directory).
-    pub fn clear(&mut self) {
-        self.sync_directories(&[]);
-    }
-
-    /// Maps raw filesystem event paths to the subset of currently watched directories affected.
-    pub fn affected_directories(&self, changed_paths: &HashSet<PathBuf>) -> HashSet<PathBuf> {
-        let mut affected = HashSet::new();
-        for raw_path in changed_paths {
-            let normalized = normalize_directory_path(raw_path);
-            if self.watched_dirs.contains(&normalized) {
-                affected.insert(normalized.clone());
-            }
-            if let Some(parent) = normalized.parent() {
-                let parent_path = parent.to_path_buf();
-                if self.watched_dirs.contains(&parent_path) {
-                    affected.insert(parent_path);
-                }
-            }
-        }
-        affected
-    }
-}
-
-/// Normalizes a filesystem path for reliable comparison against directory rows and open tabs.
+/// Normalizes a native filesystem path for reliable comparison against open tabs.
 pub fn normalize_path(path: &Path) -> PathBuf {
-    normalize_directory_path(path)
-}
-
-fn normalize_directory_path(path: &Path) -> PathBuf {
-    if let Ok(canonical) = std::fs::canonicalize(path) {
-        return canonical;
-    }
-    if let (Some(parent), Some(file_name)) = (path.parent(), path.file_name())
-        && let Ok(canonical_parent) = std::fs::canonicalize(parent)
-    {
-        return canonical_parent.join(file_name);
-    }
-    path.to_path_buf()
-}
-
-fn read_directory_children(directory: &Path) -> std::io::Result<Vec<DirectoryChild>> {
-    let mut children = Vec::new();
-    for entry_result in std::fs::read_dir(directory)? {
-        let entry = match entry_result {
-            Ok(entry) => entry,
-            Err(error) => {
-                eprintln!(
-                    "richmark: failed to read entry in {}: {error}",
-                    directory.display()
-                );
-                continue;
-            }
-        };
-        let path = entry.path();
-        let name_string = entry.file_name().to_string_lossy().into_owned();
-        let is_hidden = name_string.starts_with('.');
-        let is_directory = match entry.file_type() {
-            Ok(file_type) if file_type.is_symlink() => path.is_dir(),
-            Ok(file_type) => file_type.is_dir(),
-            Err(_) => path.is_dir(),
-        };
-        let kind = if is_directory {
-            DirectoryEntryKind::Directory
-        } else {
-            DirectoryEntryKind::File
-        };
-        children.push(DirectoryChild {
-            path,
-            name: SharedString::from(name_string),
-            kind,
-            is_hidden,
-        });
-    }
-
-    children.sort_by_cached_key(|child| {
-        let rank = match child.kind {
-            DirectoryEntryKind::Directory => 0u8,
-            DirectoryEntryKind::File => 1u8,
-        };
-        (rank, child.name.as_ref().to_lowercase(), child.name.clone())
-    });
-
-    Ok(children)
-}
-
-fn create_directory_watcher(sender: Sender<Vec<PathBuf>>) -> notify::Result<RecommendedWatcher> {
-    notify::recommended_watcher(
-        move |event_result: notify::Result<Event>| match event_result {
-            Ok(event) => {
-                if is_structural_event(&event.kind)
-                    && !event.paths.is_empty()
-                    && let Err(error) = sender.try_send(event.paths)
-                    && !error.is_closed()
-                    && !error.is_full()
-                {
-                    eprintln!("richmark: failed to forward directory watch event: {error}");
-                }
-            }
-            Err(error) => {
-                eprintln!("richmark: directory watcher error: {error}");
-            }
-        },
-    )
-}
-
-fn is_structural_event(kind: &EventKind) -> bool {
-    matches!(
-        kind,
-        EventKind::Create(_)
-            | EventKind::Remove(_)
-            | EventKind::Modify(ModifyKind::Name(_))
-            | EventKind::Any
-            | EventKind::Other
-    )
+    normalize_native_path(path)
 }
 
 #[cfg(test)]

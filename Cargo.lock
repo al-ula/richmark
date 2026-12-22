@@ -6413,6 +6413,7 @@ name = "richmark"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "base64 0.22.1",
  "clap",
  "dirs 7.0.0",
  "gpui-kit",

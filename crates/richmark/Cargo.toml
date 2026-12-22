@@ -5,6 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
+async-channel = "2.5.0"
+base64 = "0.22"
 gpui-kit = "0.10.0"
 gpui-rich = { path = "../gpui-rich", features = ["equation", "mermaid", "syntect"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -13,15 +15,13 @@ toml = { version = "1.2.3", features = ["preserve_order"] }
 yaml-rust2 = "0.13.2"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-async-channel = "2.5.0"
 js-sys = "0.3"
 log = "0.4"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4.80"
-web-sys = { version = "0.3", features = ["Document", "Element", "Headers", "Response", "Storage", "Window"] }
+web-sys = { version = "0.3", features = ["Document", "Element", "EventTarget", "Headers", "Response", "Storage", "StorageEvent", "Window"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-async-channel = "2.5.0"
 clap = { version = "4.6.10", features = ["derive"] }
 dirs = "7.0.0"
 interprocess = "2.4.11"

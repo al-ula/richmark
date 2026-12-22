@@ -1,16 +1,21 @@
 //! Application hamburger menu and shared recent-items submenu builder.
 
 use crate::RichmarkApp;
+#[cfg(target_family = "wasm")]
+use crate::app::commands::ExportDocument;
 use crate::app::commands::{
-    ActiveFrontmatterDisplay, ActivePresentationSettings, ActiveTabIsBinary, ActiveTabIsReadOnly,
-    AlwaysShowTabBar, AppCommand, CloseTab, CollapsibleHeadings, FooterVisible, NewTab,
-    OpenCommandLauncher, OpenFile, OpenKeymap, OpenSettings, Save, SidebarOpen, SourceRevealed,
-    ToggleSidebar, ToggleSourceMode,
+    ActiveDirectoryCapabilities, ActiveFrontmatterDisplay, ActivePresentationSettings,
+    ActiveTabIsBinary, ActiveTabIsReadOnly, AlwaysShowTabBar, AppCommand, CloseTab,
+    CollapsibleHeadings, FooterVisible, NewTab, OpenCommandLauncher, OpenFile, OpenKeymap,
+    OpenSettings, Save, SaveAs, SidebarOpen, SourceRevealed, ToggleSidebar, ToggleSourceMode,
 };
 #[cfg(not(target_family = "wasm"))]
-use crate::app::commands::{OpenDirectoryPath, RecentDirectories, RecentFiles, SaveAs};
+use crate::app::commands::{OpenFolder, RecentDirectories, RecentFiles};
 use crate::app::presentation::{DocumentLayoutMode, PageSizePreset};
 use crate::frontmatter::FrontmatterDisplayMode;
+#[cfg(not(target_family = "wasm"))]
+use crate::storage::StorageLocation;
+use crate::storage::StorageMultiplicity;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -43,8 +48,7 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
         .editor(context)
         .map(|editor| editor.focus_handle.clone());
     let app_entity = context.entity().downgrade();
-    #[cfg(not(target_family = "wasm"))]
-    let has_open_directory = app.query(OpenDirectoryPath, context).is_some();
+    let directory_capabilities = app.query(ActiveDirectoryCapabilities, context);
     #[cfg(not(target_family = "wasm"))]
     let recent_files = app.query(RecentFiles, context);
     #[cfg(not(target_family = "wasm"))]
@@ -72,9 +76,9 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
                     #[cfg(target_family = "wasm")]
                     let _ = (window, context);
                     #[cfg(target_family = "wasm")]
-                    let (open_label, save_label) = ("Upload…", "Download");
+                    let open_label = "Import File…";
                     #[cfg(not(target_family = "wasm"))]
-                    let (open_label, save_label) = ("Open File…", "Save");
+                    let open_label = "Open File…";
 
                     let menu = menu
                         .action_context(file_focus.clone())
@@ -83,16 +87,8 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
 
                     #[cfg(not(target_family = "wasm"))]
                     let menu = {
-                        let open_folder_app = file_app.clone();
-                        let menu = menu.item(PopupMenuItem::new("Open Folder…").on_click(
-                            move |_, window, application| {
-                                if let Some(entity) = open_folder_app.upgrade() {
-                                    entity.update(application, |app, context| {
-                                        app.prompt_open_directory(window, context);
-                                    });
-                                }
-                            },
-                        ));
+                        let menu = menu
+                            .item(PopupMenuItem::new("Open Folder…").action(Box::new(OpenFolder)));
                         append_open_recent_menu(
                             menu,
                             &file_app,
@@ -103,15 +99,23 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
                         )
                     };
 
-                    let menu = menu.separator().item(
-                        PopupMenuItem::new(save_label)
-                            .action(Box::new(Save))
-                            .disabled(active_is_binary),
-                    );
-                    #[cfg(not(target_family = "wasm"))]
+                    let menu = menu
+                        .separator()
+                        .item(
+                            PopupMenuItem::new("Save")
+                                .action(Box::new(Save))
+                                .disabled(active_is_binary),
+                        )
+                        .item(
+                            PopupMenuItem::new("Save As…")
+                                .action(Box::new(SaveAs))
+                                .disabled(active_is_binary),
+                        );
+
+                    #[cfg(target_family = "wasm")]
                     let menu = menu.item(
-                        PopupMenuItem::new("Save As…")
-                            .action(Box::new(SaveAs))
+                        PopupMenuItem::new("Download Markdown…")
+                            .action(Box::new(ExportDocument))
                             .disabled(active_is_binary),
                     );
 
@@ -130,17 +134,18 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
                             .disabled(active_tab_id.is_none()),
                     );
 
-                    #[cfg(not(target_family = "wasm"))]
-                    let menu = {
-                        let close_folder_item = if has_open_directory {
-                            command_item("Close Folder", &file_app, || AppCommand::CloseDirectory)
-                        } else {
-                            PopupMenuItem::new("Close Folder").disabled(true)
-                        };
-                        menu.item(close_folder_item)
-                    };
-
-                    menu
+                    let is_singular = directory_capabilities.is_some_and(|capabilities| {
+                        capabilities.multiplicity == StorageMultiplicity::Singular
+                    });
+                    if is_singular {
+                        menu
+                    } else if directory_capabilities.is_some() {
+                        menu.item(command_item("Close Folder", &file_app, || {
+                            AppCommand::CloseDirectory
+                        }))
+                    } else {
+                        menu.item(PopupMenuItem::new("Close Folder").disabled(true))
+                    }
                 },
             );
 
@@ -319,7 +324,9 @@ pub(super) fn append_open_recent_menu(
                     if let Some(entity) = target_app.upgrade() {
                         entity.update(application, |app, context| {
                             app.dispatch_command_in_window(
-                                AppCommand::OpenDirectory(target_path.clone()),
+                                AppCommand::OpenDirectory(StorageLocation::Native {
+                                    path: target_path.clone(),
+                                }),
                                 window,
                                 context,
                             );

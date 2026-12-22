@@ -504,6 +504,7 @@ mod tests {
     use crate::app::commands::{LaunchBehavior, SidebarPanel, ThemeSelection};
     use crate::app::persistence::{DirectoryState, PersistedTab, SidebarState};
     use crate::document_tab::StatusMetric;
+    use crate::storage::{StorageLocation, VfsPath};
     use tempfile::TempDir;
 
     fn temp_dirs() -> (TempDir, PersistenceDirs) {
@@ -546,8 +547,10 @@ mod tests {
                 panel: SidebarPanel::Files,
             },
             directory: Some(DirectoryState {
-                root: PathBuf::from("/tmp/workspace"),
-                expanded: vec![PathBuf::from("/tmp/workspace/docs")],
+                location: StorageLocation::Native {
+                    path: PathBuf::from("/tmp/workspace"),
+                },
+                expanded: vec![VfsPath::parse("docs").expect("valid vfs path")],
             }),
             tabs: vec![PersistedTab {
                 path: Some(PathBuf::from("/tmp/workspace/README.md")),

@@ -1,5 +1,5 @@
-//! Book-level Markdown index, wikilink resolution, backlinks graph, rename rewriter, and
-//! navigation history rooted at the open directory.
+//! Storage-agnostic book-level Markdown index, wikilink resolution, backlinks graph, rename
+//! rewriter, and navigation history rooted at the active [`StorageLocation`].
 
 mod images;
 mod navigation;
@@ -14,19 +14,21 @@ pub use self::resolve::{LocalLinkResolution, PlannedNoteCreation, WikilinkResolu
 pub use self::rewrite::{RenameMapping, compute_rename_mappings, plan_wikilink_rewrites_in_source};
 
 use self::images::{BookImageLookupTables, build_image_entry, build_image_lookup_tables};
-use crate::document_tab::{extract_outline_headings, is_markdown_extension};
+use crate::document_tab::{decode_text_bytes, extract_outline_headings, is_markdown_extension};
 use crate::markdown::codec::{
     is_wikilink_image_extension, scan_wikilinks_in_markdown, split_wikilink_target,
 };
+use crate::storage::{
+    BoxFuture, DirectoryBackend, DocumentLocation, EntryKind, StorageLocation, StorageResult,
+    VfsPath, WalkOptions,
+};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
+use std::task::Poll;
 
-#[cfg(not(target_family = "wasm"))]
 const MAX_INDEXED_NOTES: usize = 10_000;
-#[cfg(not(target_family = "wasm"))]
 const MAX_INDEXED_IMAGES: usize = 10_000;
-#[cfg(not(target_family = "wasm"))]
+const MAX_CONCURRENT_BOOK_READS: usize = 8;
 const SKIPPED_DIRECTORY_NAMES: &[&str] = &[
     "node_modules",
     "target",
@@ -37,11 +39,11 @@ const SKIPPED_DIRECTORY_NAMES: &[&str] = &[
     "__pycache__",
 ];
 
-/// Metadata for a single indexed Markdown note within the open directory book root.
+/// Metadata for a single indexed Markdown note within the active book root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BookNoteEntry {
-    /// Canonical or normalized absolute path on disk.
-    pub absolute_path: PathBuf,
+    /// Normalized relative path inside the book's [`StorageLocation`].
+    pub path: VfsPath,
     /// Forward-slash path relative to the book root (for example `chapters/intro.md`).
     pub relative_path: String,
     /// Canonical wikilink target relative to the book root without its Markdown extension
@@ -60,13 +62,13 @@ pub struct BookNoteEntry {
 pub struct OutgoingLink {
     pub raw_target: String,
     pub heading: Option<String>,
-    pub resolved_path: Option<PathBuf>,
+    pub resolved_path: Option<VfsPath>,
 }
 
 /// An incoming wikilink pointing to a target note from another note in the book.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BacklinkEntry {
-    pub source_path: PathBuf,
+    pub source_path: VfsPath,
     pub source_relative_path: String,
     pub source_canonical_target: String,
     pub raw_target: String,
@@ -86,14 +88,14 @@ pub(super) struct BookLookupTables {
 /// Immutable snapshot of all indexed Markdown notes, image assets, and wikilinks under a book root.
 #[derive(Clone, Debug)]
 pub struct BookIndex {
-    root: PathBuf,
+    storage: StorageLocation,
     notes: Vec<BookNoteEntry>,
-    by_path: HashMap<PathBuf, usize>,
+    by_path: HashMap<VfsPath, usize>,
     pub(super) lookup: BookLookupTables,
     images: Vec<BookImageEntry>,
     image_lookup: BookImageLookupTables,
-    outgoing_by_path: HashMap<PathBuf, Vec<OutgoingLink>>,
-    backlinks_by_path: HashMap<PathBuf, Vec<BacklinkEntry>>,
+    outgoing_by_path: HashMap<VfsPath, Vec<OutgoingLink>>,
+    backlinks_by_path: HashMap<VfsPath, Vec<BacklinkEntry>>,
 }
 
 /// Shared handle providing document tabs, asset loaders, and editor extensions with the active [`BookIndex`].
@@ -120,12 +122,12 @@ impl BookIndexHandle {
         }
     }
 
-    /// Returns the active book root path, if any.
-    pub fn root(&self) -> Option<PathBuf> {
+    /// Returns the active book [`StorageLocation`], if any.
+    pub fn storage(&self) -> Option<StorageLocation> {
         self.inner
             .read()
             .ok()
-            .and_then(|guard| guard.as_ref().map(|index| index.root().to_path_buf()))
+            .and_then(|guard| guard.as_ref().map(|index| index.storage().clone()))
     }
 }
 
@@ -133,22 +135,21 @@ type ParsedWikilink = (String, Option<String>);
 type ScannedBookEntry = (BookNoteEntry, Vec<ParsedWikilink>);
 
 impl BookIndex {
-    /// Builds a [`BookIndex`] from preloaded `(absolute_path, source)` pairs under `root`.
-    pub fn from_sources(root: PathBuf, sources: Vec<(PathBuf, String)>) -> Self {
-        Self::from_sources_with_images(root, sources, Vec::new())
+    /// Builds a [`BookIndex`] from preloaded `(vfs_path, source)` pairs under `storage`.
+    pub fn from_sources(storage: StorageLocation, sources: Vec<(VfsPath, String)>) -> Self {
+        Self::from_sources_with_images(storage, sources, Vec::new())
     }
 
-    /// Builds a [`BookIndex`] from preloaded note sources and image asset paths under `root`.
+    /// Builds a [`BookIndex`] from preloaded note sources and image asset paths under `storage`.
     pub fn from_sources_with_images(
-        root: PathBuf,
-        sources: Vec<(PathBuf, String)>,
-        image_paths: Vec<PathBuf>,
+        storage: StorageLocation,
+        sources: Vec<(VfsPath, String)>,
+        image_paths: Vec<VfsPath>,
     ) -> Self {
-        type RawWikilinks = Vec<(String, Option<String>)>;
-        let mut entries: Vec<(BookNoteEntry, RawWikilinks)> = Vec::with_capacity(sources.len());
+        let mut entries: Vec<ScannedBookEntry> = Vec::with_capacity(sources.len());
 
-        for (absolute_path, source) in sources {
-            let Some(entry) = build_note_entry(&root, absolute_path, &source) else {
+        for (path, source) in sources {
+            let Some(entry) = build_note_entry(path, &source) else {
                 continue;
             };
             let raw_links = extract_raw_wikilinks(&source);
@@ -157,14 +158,14 @@ impl BookIndex {
 
         let images: Vec<BookImageEntry> = image_paths
             .into_iter()
-            .filter_map(|path| build_image_entry(&root, path))
+            .filter_map(build_image_entry)
             .collect();
 
-        Self::from_entries(root, entries, images)
+        Self::from_entries(storage, entries, images)
     }
 
     fn from_entries(
-        root: PathBuf,
+        storage: StorageLocation,
         mut entries: Vec<ScannedBookEntry>,
         mut images: Vec<BookImageEntry>,
     ) -> Self {
@@ -185,7 +186,7 @@ impl BookIndex {
         let mut raw_links_by_note = Vec::with_capacity(entries.len());
         let mut by_path = HashMap::with_capacity(entries.len());
         for (index, (entry, raw_links)) in entries.into_iter().enumerate() {
-            by_path.insert(entry.absolute_path.clone(), index);
+            by_path.insert(entry.path.clone(), index);
             notes.push(entry);
             raw_links_by_note.push(raw_links);
         }
@@ -193,7 +194,7 @@ impl BookIndex {
         let image_lookup = build_image_lookup_tables(&images);
 
         let mut book = Self {
-            root,
+            storage,
             notes,
             by_path,
             lookup: BookLookupTables::default(),
@@ -207,90 +208,90 @@ impl BookIndex {
         book
     }
 
-    /// Recursively scans `root` for Markdown files and image assets and builds a complete [`BookIndex`].
-    #[cfg(not(target_family = "wasm"))]
-    pub fn scan_directory(root: &Path) -> std::io::Result<Self> {
-        let canonical_root = std::fs::canonicalize(root)?;
-        let mut entries = Vec::new();
-        let mut images = Vec::new();
-        let mut stack = vec![canonical_root.clone()];
+    /// Recursively scans `backend` for Markdown notes and image assets using bounded concurrent
+    /// reads and builds a complete [`BookIndex`].
+    pub fn scan_backend(
+        backend: Arc<dyn DirectoryBackend>,
+    ) -> BoxFuture<'static, StorageResult<Self>> {
+        Box::pin(async move {
+            let storage = backend.location().clone();
+            let walked = backend
+                .walk_entries(WalkOptions {
+                    skip_hidden: true,
+                    skip_dir_names: SKIPPED_DIRECTORY_NAMES,
+                    max_entries: MAX_INDEXED_NOTES + MAX_INDEXED_IMAGES,
+                })
+                .await?;
 
-        while let Some(directory) = stack.pop() {
-            if entries.len() >= MAX_INDEXED_NOTES && images.len() >= MAX_INDEXED_IMAGES {
-                break;
-            }
-            let read_dir = match std::fs::read_dir(&directory) {
-                Ok(dir_entries) => dir_entries,
-                Err(error) => {
-                    eprintln!(
-                        "richmark: failed to scan directory {}: {error}",
-                        directory.display()
-                    );
-                    continue;
-                }
-            };
+            let mut markdown_paths = Vec::new();
+            let mut images = Vec::new();
 
-            let mut subdirs = Vec::new();
-            for entry_result in read_dir {
-                let Ok(entry) = entry_result else {
-                    continue;
-                };
-                let file_name = entry.file_name();
-                let name = file_name.to_string_lossy();
-                if name.starts_with('.') {
+            for entry in walked {
+                if entry.kind != EntryKind::File {
                     continue;
                 }
-                let path = entry.path();
-                let is_dir = entry
-                    .file_type()
-                    .map(|kind| kind.is_dir() && !kind.is_symlink())
-                    .unwrap_or(false);
-                if is_dir {
-                    if !SKIPPED_DIRECTORY_NAMES
-                        .iter()
-                        .any(|skipped| name.eq_ignore_ascii_case(skipped))
-                    {
-                        subdirs.push(path);
-                    }
-                    continue;
-                }
-                let is_markdown = path
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(is_markdown_extension);
-                if is_markdown {
-                    if entries.len() < MAX_INDEXED_NOTES {
-                        // Stream each file and immediately release its raw text to bound peak RAM.
-                        if let Ok(text) = std::fs::read_to_string(&path)
-                            && let Some(note_entry) = build_note_entry(&canonical_root, path, &text)
-                        {
-                            let raw_links = extract_raw_wikilinks(&text);
-                            entries.push((note_entry, raw_links));
-                        }
+                if entry.path.extension().is_some_and(is_markdown_extension) {
+                    if markdown_paths.len() < MAX_INDEXED_NOTES {
+                        markdown_paths.push(entry.path);
                     }
                     continue;
                 }
                 if images.len() < MAX_INDEXED_IMAGES
-                    && is_wikilink_image_extension(name.as_ref())
-                    && let Some(image_entry) = build_image_entry(&canonical_root, path)
+                    && entry
+                        .path
+                        .file_name()
+                        .is_some_and(is_wikilink_image_extension)
+                    && let Some(image_entry) = build_image_entry(entry.path)
                 {
                     images.push(image_entry);
                 }
             }
-            stack.extend(subdirs);
-        }
 
-        Ok(Self::from_entries(canonical_root, entries, images))
+            let mut scanned_entries = Vec::with_capacity(markdown_paths.len());
+            for chunk in markdown_paths.chunks(MAX_CONCURRENT_BOOK_READS) {
+                let futures: Vec<_> = chunk
+                    .iter()
+                    .map(|path| {
+                        let backend_clone = Arc::clone(&backend);
+                        let note_path = path.clone();
+                        Box::pin(async move {
+                            let result = backend_clone.read_file(&note_path).await.ok()?;
+                            let text = decode_text_bytes(result.bytes)?;
+                            // Release raw source immediately after extracting headings and links.
+                            let note_entry = build_note_entry(note_path, &text)?;
+                            let raw_links = extract_raw_wikilinks(&text);
+                            Some((note_entry, raw_links))
+                        }) as BoxFuture<'static, Option<ScannedBookEntry>>
+                    })
+                    .collect();
+
+                scanned_entries.extend(join_all(futures).await.into_iter().flatten());
+            }
+
+            Ok(Self::from_entries(storage, scanned_entries, images))
+        })
     }
 
-    /// Canonical filesystem path of the book root.
-    pub fn root(&self) -> &Path {
-        &self.root
+    /// Storage root identity for this book.
+    pub fn storage(&self) -> &StorageLocation {
+        &self.storage
     }
 
-    /// Returns whether `path` resides strictly inside this book's root directory.
-    pub fn contains_path(&self, path: &Path) -> bool {
-        path != self.root && path.starts_with(&self.root)
+    /// Builds a [`DocumentLocation`] for `path` inside this book.
+    pub fn document_location(&self, path: &VfsPath) -> DocumentLocation {
+        DocumentLocation::entry(self.storage.clone(), path.clone())
+    }
+
+    /// Resolves `location` into a [`VfsPath`] inside this book, returning `None` if outside.
+    pub fn relative_path_for(&self, location: &DocumentLocation) -> Option<VfsPath> {
+        location
+            .relative_to(&self.storage)
+            .filter(|path| !path.is_root())
+    }
+
+    /// Returns whether `location` resides strictly inside this book's root directory.
+    pub fn contains_location(&self, location: &DocumentLocation) -> bool {
+        self.relative_path_for(location).is_some()
     }
 
     /// All indexed Markdown notes sorted by relative path.
@@ -298,23 +299,23 @@ impl BookIndex {
         &self.notes
     }
 
-    /// Looks up an indexed note by its absolute path.
-    pub fn note_by_path(&self, path: &Path) -> Option<&BookNoteEntry> {
+    /// Looks up an indexed note by its relative [`VfsPath`].
+    pub fn note_by_path(&self, path: &VfsPath) -> Option<&BookNoteEntry> {
         self.by_path
             .get(path)
             .and_then(|&index| self.notes.get(index))
     }
 
-    /// Returns the canonical book-root-relative wikilink target for `path` if inside this book.
-    pub fn canonical_target_for_path(&self, path: &Path) -> Option<String> {
+    /// Returns the canonical book-root-relative wikilink target for `path`.
+    pub fn canonical_target_for_path(&self, path: &VfsPath) -> Option<String> {
         if let Some(note) = self.note_by_path(path) {
             return Some(note.canonical_target.clone());
         }
-        canonical_target_from_relative(&self.root, path)
+        canonical_target_from_vfs(path)
     }
 
     /// Outgoing wikilinks extracted from `path`.
-    pub fn outgoing_links(&self, path: &Path) -> &[OutgoingLink] {
+    pub fn outgoing_links(&self, path: &VfsPath) -> &[OutgoingLink] {
         self.outgoing_by_path
             .get(path)
             .map(Vec::as_slice)
@@ -322,17 +323,17 @@ impl BookIndex {
     }
 
     /// Incoming backlinks pointing to `path` from notes across the book.
-    pub fn backlinks(&self, path: &Path) -> &[BacklinkEntry] {
+    pub fn backlinks(&self, path: &VfsPath) -> &[BacklinkEntry] {
         self.backlinks_by_path
             .get(path)
             .map(Vec::as_slice)
             .unwrap_or(&[])
     }
 
-    /// Returns a cloned index updated with fresh `source` contents for `path` (if inside `root`).
-    pub fn with_updated_note(&self, path: &Path, source: &str) -> Self {
+    /// Returns a cloned index updated with fresh `source` contents for `path`.
+    pub fn with_updated_note(&self, path: &VfsPath, source: &str) -> Self {
         let mut next = self.clone();
-        let Some(entry) = build_note_entry(&self.root, path.to_path_buf(), source) else {
+        let Some(entry) = build_note_entry(path.clone(), source) else {
             return next;
         };
         let raw_links = extract_raw_wikilinks(source);
@@ -351,7 +352,7 @@ impl BookIndex {
             });
             next.by_path.clear();
             for (idx, note) in next.notes.iter().enumerate() {
-                next.by_path.insert(note.absolute_path.clone(), idx);
+                next.by_path.insert(note.path.clone(), idx);
             }
             next.rebuild_lookup_tables();
         }
@@ -362,7 +363,7 @@ impl BookIndex {
                 if let Some(target_path) = link.resolved_path
                     && let Some(backlinks) = next.backlinks_by_path.get_mut(&target_path)
                 {
-                    backlinks.retain(|entry| entry.source_path != path);
+                    backlinks.retain(|entry| &entry.source_path != path);
                 }
             }
         }
@@ -381,7 +382,7 @@ impl BookIndex {
                     .entry(target_path)
                     .or_default()
                     .push(BacklinkEntry {
-                        source_path: source_entry.absolute_path.clone(),
+                        source_path: source_entry.path.clone(),
                         source_relative_path: source_entry.relative_path.clone(),
                         source_canonical_target: source_entry.canonical_target.clone(),
                         raw_target: raw_target.clone(),
@@ -394,7 +395,7 @@ impl BookIndex {
                 resolved_path,
             });
         }
-        next.outgoing_by_path.insert(path.to_path_buf(), outgoing);
+        next.outgoing_by_path.insert(path.clone(), outgoing);
         next
     }
 
@@ -406,7 +407,7 @@ impl BookIndex {
             let Some(note) = self.notes.get(index) else {
                 continue;
             };
-            let source_path = note.absolute_path.clone();
+            let source_path = note.path.clone();
             let source_relative_path = note.relative_path.clone();
             let source_canonical_target = note.canonical_target.clone();
 
@@ -439,6 +440,29 @@ impl BookIndex {
     }
 }
 
+async fn join_all<T>(mut futures: Vec<BoxFuture<'static, T>>) -> Vec<T> {
+    let mut outputs: Vec<Option<T>> = (0..futures.len()).map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        let mut all_ready = true;
+        for (index, future) in futures.iter_mut().enumerate() {
+            if outputs[index].is_some() {
+                continue;
+            }
+            match future.as_mut().poll(cx) {
+                Poll::Ready(value) => outputs[index] = Some(value),
+                Poll::Pending => all_ready = false,
+            }
+        }
+        if all_ready {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    outputs.into_iter().flatten().collect()
+}
+
 fn extract_raw_wikilinks(source: &str) -> Vec<(String, Option<String>)> {
     scan_wikilinks_in_markdown(source)
         .into_iter()
@@ -449,19 +473,16 @@ fn extract_raw_wikilinks(source: &str) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
-fn build_note_entry(root: &Path, absolute_path: PathBuf, source: &str) -> Option<BookNoteEntry> {
-    let relative = absolute_path.strip_prefix(root).ok()?;
-    let relative_path = path_to_posix(relative);
-    if relative_path.is_empty() {
+fn build_note_entry(path: VfsPath, source: &str) -> Option<BookNoteEntry> {
+    if path.is_root() {
         return None;
     }
+    let relative_path = path.as_str().to_owned();
     let canonical_target = strip_markdown_extension(&relative_path).to_owned();
-    let file_name = absolute_path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())?;
-    let file_stem = absolute_path
+    let file_name = path.file_name()?.to_owned();
+    let file_stem = path
         .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
+        .map(str::to_owned)
         .unwrap_or_else(|| file_name.clone());
     let headings = extract_outline_headings(source)
         .into_iter()
@@ -469,7 +490,7 @@ fn build_note_entry(root: &Path, absolute_path: PathBuf, source: &str) -> Option
         .collect();
 
     Some(BookNoteEntry {
-        absolute_path,
+        path,
         relative_path,
         canonical_target,
         file_stem,
@@ -478,13 +499,11 @@ fn build_note_entry(root: &Path, absolute_path: PathBuf, source: &str) -> Option
     })
 }
 
-pub(crate) fn canonical_target_from_relative(root: &Path, absolute_path: &Path) -> Option<String> {
-    let relative = absolute_path.strip_prefix(root).ok()?;
-    let posix = path_to_posix(relative);
-    if posix.is_empty() {
+pub(crate) fn canonical_target_from_vfs(path: &VfsPath) -> Option<String> {
+    if path.is_root() {
         return None;
     }
-    Some(strip_markdown_extension(&posix).to_owned())
+    Some(strip_markdown_extension(path.as_str()).to_owned())
 }
 
 pub(crate) fn strip_markdown_extension(posix_path: &str) -> &str {
@@ -495,14 +514,4 @@ pub(crate) fn strip_markdown_extension(posix_path: &str) -> &str {
         return prefix;
     }
     posix_path
-}
-
-pub(crate) fn path_to_posix(path: &Path) -> String {
-    let mut parts = Vec::new();
-    for component in path.components() {
-        if let std::path::Component::Normal(part) = component {
-            parts.push(part.to_string_lossy().into_owned());
-        }
-    }
-    parts.join("/")
 }

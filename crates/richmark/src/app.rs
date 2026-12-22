@@ -5,9 +5,8 @@
 mod book_links;
 mod close;
 pub mod commands;
-#[cfg(not(target_family = "wasm"))]
 pub(crate) mod directory;
-mod files;
+pub(crate) mod files;
 pub mod keymap;
 #[cfg(not(target_family = "wasm"))]
 mod launch;
@@ -20,14 +19,11 @@ mod window;
 
 use self::commands::{AppCommand, AppQuery, LaunchBehavior, SidebarPanel, SourceRevealed};
 #[cfg(not(target_family = "wasm"))]
-use self::directory::spawn_directory_watch_task;
-#[cfg(not(target_family = "wasm"))]
 use self::files::spawn_file_watch_task;
 #[cfg(not(target_family = "wasm"))]
 use self::theme_settings::{ThemeDirectoryWatcher, spawn_theme_watch_task};
 use crate::book::{BookIndexHandle, NavigationHistory};
-#[cfg(not(target_family = "wasm"))]
-use crate::directory_tree::{DirectoryWatcher, OpenDirectory};
+use crate::directory_tree::OpenDirectory;
 use crate::document_tab::{
     DocumentStats, DocumentTab, OutlineHeading, StatusMetric, next_active_index_after_close,
 };
@@ -35,7 +31,7 @@ use crate::document_tab::{
 use crate::file_watcher::FileWatcher;
 #[cfg(not(target_family = "wasm"))]
 use crate::ipc::IpcServerGuard;
-#[cfg(not(target_family = "wasm"))]
+use crate::storage::{ActiveDirectoryHandle, StorageRegistry, StorageUsage};
 use gpui_kit::Task;
 use gpui_kit::base::Theme as BaseTheme;
 use gpui_kit::{
@@ -44,6 +40,7 @@ use gpui_kit::{
 };
 use gpui_rich::gpui::view::RichDocumentView;
 use gpui_rich::model::command::CommandOutcome;
+#[cfg(not(target_family = "wasm"))]
 use std::path::PathBuf;
 
 /// Main Richmark window view containing the title bar, auto-hiding tab strip, sidebar,
@@ -57,14 +54,15 @@ pub struct RichmarkApp {
     next_untitled_number: usize,
     tab_scroll_handle: ScrollHandle,
     pub(crate) outline_scroll_handle: UniformListScrollHandle,
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) files_scroll_handle: UniformListScrollHandle,
     sidebar_open: bool,
     sidebar_panel: SidebarPanel,
-    #[cfg(not(target_family = "wasm"))]
+    pub(crate) storage_registry: StorageRegistry,
+    pub(crate) active_directory: ActiveDirectoryHandle,
     pub(crate) open_directory: Option<OpenDirectory>,
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) directory_edit: Option<directory::DirectoryEditState>,
+    pub(crate) storage_usage: Option<StorageUsage>,
+    pub(crate) directory_mount_generation: u64,
     pub(crate) book_index: BookIndexHandle,
     pub(crate) navigation_history: NavigationHistory,
     footer_visible: bool,
@@ -94,10 +92,7 @@ pub struct RichmarkApp {
     pub(crate) file_watcher: Option<FileWatcher>,
     #[cfg(not(target_family = "wasm"))]
     _file_watch_task: Option<Task<()>>,
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) directory_watcher: Option<DirectoryWatcher>,
-    #[cfg(not(target_family = "wasm"))]
-    _directory_watch_task: Option<Task<()>>,
+    pub(crate) _directory_watch_task: Option<Task<()>>,
     #[cfg(not(target_family = "wasm"))]
     theme_directory_watcher: Option<ThemeDirectoryWatcher>,
     #[cfg(not(target_family = "wasm"))]
@@ -178,6 +173,8 @@ impl RichmarkApp {
             });
         }
 
+        let storage_registry = StorageRegistry::new();
+        let active_directory = ActiveDirectoryHandle::new();
         let book_index = BookIndexHandle::new();
         let mut initial_tab = DocumentTab::new_untitled(
             1,
@@ -185,6 +182,7 @@ impl RichmarkApp {
             source.into(),
             false,
             book_index.clone(),
+            active_directory.clone(),
             context,
         );
         initial_tab.set_link_activated_handler(context, |app, href, context| {
@@ -219,18 +217,6 @@ impl RichmarkApp {
         };
 
         #[cfg(not(target_family = "wasm"))]
-        let (directory_watcher, directory_watch_task) = match DirectoryWatcher::new() {
-            Ok((watcher, receiver)) => {
-                let task = spawn_directory_watch_task(receiver, context);
-                (Some(watcher), Some(task))
-            }
-            Err(error) => {
-                eprintln!("richmark: failed to start directory watcher: {error}");
-                (None, None)
-            }
-        };
-
-        #[cfg(not(target_family = "wasm"))]
         let (theme_directory_watcher, theme_watch_task) = match persistence::themes_dir() {
             Some(themes_directory) => match ThemeDirectoryWatcher::new(themes_directory) {
                 Ok((watcher, receiver)) => {
@@ -254,14 +240,15 @@ impl RichmarkApp {
             next_untitled_number: 2,
             tab_scroll_handle: ScrollHandle::new(),
             outline_scroll_handle: UniformListScrollHandle::new(),
-            #[cfg(not(target_family = "wasm"))]
             files_scroll_handle: UniformListScrollHandle::new(),
             sidebar_open: false,
             sidebar_panel: SidebarPanel::default(),
-            #[cfg(not(target_family = "wasm"))]
+            storage_registry,
+            active_directory,
             open_directory: None,
-            #[cfg(not(target_family = "wasm"))]
             directory_edit: None,
+            storage_usage: None,
+            directory_mount_generation: 0,
             book_index,
             navigation_history: NavigationHistory::default(),
             footer_visible: true,
@@ -291,10 +278,7 @@ impl RichmarkApp {
             file_watcher,
             #[cfg(not(target_family = "wasm"))]
             _file_watch_task: file_watch_task,
-            #[cfg(not(target_family = "wasm"))]
-            directory_watcher,
-            #[cfg(not(target_family = "wasm"))]
-            _directory_watch_task: directory_watch_task,
+            _directory_watch_task: None,
             #[cfg(not(target_family = "wasm"))]
             theme_directory_watcher,
             #[cfg(not(target_family = "wasm"))]
@@ -374,16 +358,14 @@ impl RichmarkApp {
                 | AppCommand::PromotePreviewTab(_)
                 | AppCommand::SetSidebarOpen(_)
                 | AppCommand::SetSidebarPanel(_)
+                | AppCommand::OpenDirectory(_)
+                | AppCommand::CloseDirectory
+                | AppCommand::ToggleDirectoryEntry(_)
+                | AppCommand::OpenEntry { .. }
         ) || {
             #[cfg(not(target_family = "wasm"))]
             {
-                matches!(
-                    command,
-                    AppCommand::OpenDirectory(_)
-                        | AppCommand::CloseDirectory
-                        | AppCommand::ToggleDirectoryEntry(_)
-                        | AppCommand::OpenFilePath { .. }
-                )
+                matches!(command, AppCommand::OpenFilePath { .. })
             }
             #[cfg(target_family = "wasm")]
             {
@@ -626,7 +608,8 @@ impl RichmarkApp {
                 } else {
                     title
                 };
-                self.open_binary_tab(normalized_title, path, false, context);
+                let location = path.map(crate::storage::DocumentLocation::standalone_native);
+                self.open_binary_tab(normalized_title, location, false, context);
                 CommandOutcome::Executed
             }
             #[cfg(not(target_family = "wasm"))]
@@ -634,21 +617,23 @@ impl RichmarkApp {
                 context.open_with_system(&path);
                 CommandOutcome::Executed
             }
-            AppCommand::SaveDocument => self.save_document(context),
-            #[cfg(not(target_family = "wasm"))]
-            AppCommand::SaveDocumentAs => self.prompt_save_document(context),
+            AppCommand::SaveDocument => self.save_document(None, context),
+            AppCommand::SaveDocumentAs => self.prompt_save_document(None, context),
+            AppCommand::ExportDocument => self.export_document(context),
+            AppCommand::ClearWebStorage => self.clear_web_storage(context),
             AppCommand::ExternalFileChanged { tab_id, source } => {
                 let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id() == tab_id) else {
                     return CommandOutcome::NoOp;
                 };
-                #[cfg(not(target_family = "wasm"))]
-                let updated_path = tab.path().map(std::path::Path::to_path_buf);
-                #[cfg(not(target_family = "wasm"))]
+                let updated_vfs = self.open_directory.as_ref().and_then(|dir| {
+                    tab.location()
+                        .and_then(|loc| loc.relative_to(dir.location()))
+                        .filter(|path| !path.is_root())
+                });
                 let updated_source = source.clone();
                 if tab.apply_external_change(source, context) {
-                    #[cfg(not(target_family = "wasm"))]
-                    if let Some(path) = updated_path {
-                        self.update_book_index_note(&path, &updated_source, context);
+                    if let Some(vfs) = updated_vfs {
+                        self.update_book_index_note(&vfs, &updated_source, context);
                     }
                     context.notify();
                     CommandOutcome::Executed
@@ -717,44 +702,38 @@ impl RichmarkApp {
                 context.notify();
                 CommandOutcome::Executed
             }
-            #[cfg(not(target_family = "wasm"))]
-            AppCommand::OpenDirectory(path) => self.open_directory_path(path, context),
-            #[cfg(not(target_family = "wasm"))]
+            AppCommand::OpenDirectory(location) => {
+                self.open_directory_location(location, true, Vec::new(), context)
+            }
             AppCommand::CloseDirectory => self.close_directory(context),
-            #[cfg(not(target_family = "wasm"))]
             AppCommand::RefreshDirectory => self.refresh_directory(context),
-            #[cfg(not(target_family = "wasm"))]
             AppCommand::ToggleDirectoryEntry(path) => self.toggle_directory_entry(path, context),
-            #[cfg(not(target_family = "wasm"))]
             AppCommand::CreateDirectoryFile { parent, name } => {
                 self.create_directory_file(parent, name, context)
             }
-            #[cfg(not(target_family = "wasm"))]
             AppCommand::CreateDirectoryFolder { parent, name } => {
                 self.create_directory_folder(parent, name, context)
             }
-            #[cfg(not(target_family = "wasm"))]
             AppCommand::RenameDirectoryEntry { path, new_name } => {
                 self.rename_directory_entry(path, new_name, context)
             }
-            #[cfg(not(target_family = "wasm"))]
+            AppCommand::MoveDirectoryEntry { from, to_parent } => {
+                self.move_directory_entry(from, to_parent, context)
+            }
             AppCommand::DuplicateDirectoryEntry(path) => {
                 self.duplicate_directory_entry(path, context)
             }
-            #[cfg(not(target_family = "wasm"))]
-            AppCommand::TrashDirectoryEntry(path) => self.trash_directory_entry(path, context),
+            AppCommand::DeleteDirectoryEntry(path) => self.delete_directory_entry(path, context),
             #[cfg(not(target_family = "wasm"))]
             AppCommand::RevealInFileManager(path) => self.reveal_in_file_manager(path, context),
-            #[cfg(not(target_family = "wasm"))]
             AppCommand::CopyPathToClipboard { path, relative } => {
                 self.copy_path_to_clipboard(path, relative, context)
             }
-            #[cfg(not(target_family = "wasm"))]
             AppCommand::ExpandAllDirectories(path) => self.expand_all_directories(path, context),
-            #[cfg(not(target_family = "wasm"))]
             AppCommand::CollapseAllDirectories(path) => {
                 self.collapse_all_directories(path, context)
             }
+            AppCommand::OpenEntry { path, preview } => self.open_entry(path, preview, context),
             #[cfg(not(target_family = "wasm"))]
             AppCommand::OpenFilePath { path, preview } => {
                 self.open_file_path(path, preview, context)
@@ -908,7 +887,6 @@ impl RichmarkApp {
                 CommandOutcome::Executed
             }
             AppCommand::ActivateLink(href) => self.activate_link_command(href, context),
-            #[cfg(not(target_family = "wasm"))]
             AppCommand::CreateBookNote {
                 path,
                 relative_path,
@@ -945,6 +923,12 @@ impl RichmarkApp {
             AppCommand::DiscardAndCloseWindow => {
                 return self.discard_and_close_window(window, context);
             }
+            AppCommand::SaveDocument => {
+                return self.save_document(Some(window), context);
+            }
+            AppCommand::SaveDocumentAs => {
+                return self.prompt_save_document(Some(window), context);
+            }
             _ => {}
         }
 
@@ -954,6 +938,7 @@ impl RichmarkApp {
             AppCommand::NewTab
                 | AppCommand::OpenDocument { .. }
                 | AppCommand::OpenBinaryNotice { .. }
+                | AppCommand::OpenEntry { preview: false, .. }
                 | AppCommand::ReloadFromDisk(_)
                 | AppCommand::SelectTab(_)
                 | AppCommand::CloseTab(_)
@@ -1076,16 +1061,21 @@ impl RichmarkApp {
         self.sidebar_panel
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn open_directory(&self) -> Option<&OpenDirectory> {
         self.open_directory.as_ref()
     }
 
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn active_tab_canonical_path(&self) -> Option<PathBuf> {
-        self.active_tab()
-            .and_then(DocumentTab::canonical_path)
-            .map(std::path::Path::to_path_buf)
+    pub(crate) fn storage_usage(&self) -> Option<StorageUsage> {
+        self.storage_usage
+    }
+
+    /// Relative `VfsPath` of the active tab inside the currently open directory, if any.
+    pub(crate) fn active_tab_vfs_path(&self) -> Option<crate::storage::VfsPath> {
+        let directory = self.open_directory.as_ref()?;
+        let location = self.active_tab()?.location()?;
+        location
+            .relative_to(directory.location())
+            .filter(|path| !path.is_root())
     }
 
     pub(crate) fn footer_visible(&self) -> bool {
@@ -1228,6 +1218,7 @@ impl RichmarkApp {
             String::new(),
             self.soft_breaks_visible,
             self.book_index.clone(),
+            self.active_directory.clone(),
             context,
         );
         tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);

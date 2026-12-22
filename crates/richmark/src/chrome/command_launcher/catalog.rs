@@ -6,16 +6,20 @@ use super::subcommands::{
     resolve_subcommand_children_for_root,
 };
 use crate::RichmarkApp;
+#[cfg(target_family = "wasm")]
+use crate::app::commands::ExportDocument;
 use crate::app::commands::{
-    ActiveExternalChangePending, ActiveFrontmatterDisplay, ActiveFrontmatterView,
-    ActiveOutlineHeadings, ActiveSidebarPanel, ActiveTabIsBinary, ActiveTabIsReadOnly,
-    AlwaysShowTabBar, CloseTab, CollapsibleHeadings, FooterVisible, HardBreakMarkersVisible,
-    NewTab, OpenFile, OpenKeymap, OpenSettings, Save, SidebarOpen, SidebarPanel, SoftBreaksVisible,
-    SourceRevealed, ToggleSidebar, ToggleSourceMode,
+    ActiveDirectoryCapabilities, ActiveDirectoryLocation, ActiveExternalChangePending,
+    ActiveFrontmatterDisplay, ActiveFrontmatterView, ActiveOutlineHeadings, ActiveSidebarPanel,
+    ActiveTabIsBinary, ActiveTabIsReadOnly, AlwaysShowTabBar, CloseTab, CollapsibleHeadings,
+    FooterVisible, HardBreakMarkersVisible, NewTab, OpenFile, OpenKeymap, OpenSettings,
+    RefreshDirectory, Save, SaveAs, SidebarOpen, SidebarPanel, SoftBreaksVisible, SourceRevealed,
+    ToggleSidebar, ToggleSourceMode,
 };
 #[cfg(not(target_family = "wasm"))]
-use crate::app::commands::{OpenDirectoryPath, RecentDirectories, RecentFiles, SaveAs};
+use crate::app::commands::{OpenFolder, RecentDirectories, RecentFiles};
 use crate::frontmatter::{FrontmatterCardView, FrontmatterDisplayMode};
+use crate::storage::{DocumentLocation, StorageMultiplicity};
 use gpui_kit::App;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Disableable as _;
@@ -178,8 +182,8 @@ fn append_file_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &s
     let active_read_only = app.query(ActiveTabIsReadOnly, context);
     let external_change_pending = app.query(ActiveExternalChangePending, context);
     let active_tab_id = app.active_tab_id();
-    #[cfg(not(target_family = "wasm"))]
-    let has_open_directory = app.query(OpenDirectoryPath, context).is_some();
+    let directory_location = app.query(ActiveDirectoryLocation, context);
+    let directory_capabilities = app.query(ActiveDirectoryCapabilities, context);
 
     let mut group = RootGroupBuilder::new("File");
 
@@ -195,12 +199,12 @@ fn append_file_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &s
 
     #[cfg(target_family = "wasm")]
     group.push(
-        "Upload Document…",
+        "Import File…",
         CommandItem::new()
-            .label("Upload Document…")
+            .label("Import File…")
             .icon(IconName::Upload)
             .action(Box::new(OpenFile)),
-        &["open", "file", "import", "load"],
+        &["open", "file", "upload", "import", "load"],
         LauncherAction::OpenFile,
     );
 
@@ -220,28 +224,23 @@ fn append_file_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &s
         "Open Folder…",
         CommandItem::new()
             .label("Open Folder…")
-            .icon(IconName::FolderOpen),
+            .icon(IconName::FolderOpen)
+            .action(Box::new(OpenFolder)),
         &["directory", "workspace", "project"],
         LauncherAction::OpenDirectory,
     );
 
-    #[cfg(target_family = "wasm")]
-    let save_label = "Download Markdown";
-    #[cfg(not(target_family = "wasm"))]
-    let save_label = "Save";
-
     group.push(
-        save_label,
+        "Save",
         CommandItem::new()
-            .label(save_label)
+            .label("Save")
             .icon(IconName::Save)
             .action(Box::new(Save))
             .disabled(active_is_binary),
-        &["file", "write", "export"],
+        &["file", "write", "store"],
         LauncherAction::SaveDocument,
     );
 
-    #[cfg(not(target_family = "wasm"))]
     group.push(
         "Save As…",
         CommandItem::new()
@@ -249,8 +248,20 @@ fn append_file_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &s
             .icon(IconName::Save)
             .action(Box::new(SaveAs))
             .disabled(active_is_binary),
-        &["file", "export", "copy"],
+        &["file", "copy", "rename"],
         LauncherAction::SaveDocumentAs,
+    );
+
+    #[cfg(target_family = "wasm")]
+    group.push(
+        "Download Markdown…",
+        CommandItem::new()
+            .label("Download Markdown…")
+            .icon(IconName::Download)
+            .action(Box::new(ExportDocument))
+            .disabled(active_is_binary),
+        &["file", "export", "download", "markdown"],
+        LauncherAction::ExportDocument,
     );
 
     group.push(
@@ -265,13 +276,44 @@ fn append_file_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &s
     );
 
     if external_change_pending && let Some(tab_id) = active_tab_id {
+        #[cfg(target_family = "wasm")]
+        let reload_label = "Reload from Storage";
+        #[cfg(not(target_family = "wasm"))]
+        let reload_label = "Reload from Disk";
         group.push(
-            "Reload from Disk",
+            reload_label,
             CommandItem::new()
-                .label("Reload from Disk")
+                .label(reload_label)
                 .icon(IconName::RefreshCw),
-            &["refresh", "revert", "external", "disk"],
+            &["refresh", "revert", "external", "disk", "storage"],
             LauncherAction::ReloadFromDisk(tab_id),
+        );
+    }
+
+    if let Some(directory_root) = &directory_location
+        && let Some(active_tab) = app.active_tab()
+        && let Some(DocumentLocation::Entry { storage, path }) = active_tab.location()
+        && storage == directory_root
+    {
+        group.push(
+            "Move Active File…",
+            CommandItem::new()
+                .label("Move Active File…")
+                .icon(IconName::Folder),
+            &["move", "folder", "directory", "relocate", "file"],
+            LauncherAction::MoveActiveFile(path.clone()),
+        );
+    }
+
+    if directory_location.is_some() {
+        group.push(
+            "Refresh Folder",
+            CommandItem::new()
+                .label("Refresh Folder")
+                .icon(IconName::RefreshCw)
+                .action(Box::new(RefreshDirectory)),
+            &["directory", "files", "reload", "sync", "storage"],
+            LauncherAction::RefreshDirectory,
         );
     }
 
@@ -287,8 +329,9 @@ fn append_file_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &s
         );
     }
 
-    #[cfg(not(target_family = "wasm"))]
-    if has_open_directory {
+    if directory_capabilities
+        .is_some_and(|capabilities| capabilities.multiplicity != StorageMultiplicity::Singular)
+    {
         group.push(
             "Close Folder",
             CommandItem::new()

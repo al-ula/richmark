@@ -1,10 +1,15 @@
 //! Caret completion provider for `![[` wikilink image embeds with side image preview cards
 //! and `|` width/alt modifier completion.
 
-use super::normalized_doc_path;
+use super::current_doc_location;
 use crate::book::{BookImageEntry, BookIndexHandle};
-use crate::markdown::codec::{encode_wikilink_image_asset_id, is_wikilink_image_extension};
+use crate::markdown::codec::encode_wikilink_image_asset_id;
+#[cfg(not(target_family = "wasm"))]
+use crate::markdown::codec::is_wikilink_image_extension;
 use crate::pickers::media::{OpenImagePicker, fallback_image_alt};
+use crate::storage::DocumentLocation;
+#[cfg(not(target_family = "wasm"))]
+use crate::storage::VfsPath;
 use gpui_kit::{App, WeakEntity};
 use gpui_rich::gpui::{
     completion::{
@@ -16,7 +21,8 @@ use gpui_rich::gpui::{
 };
 use gpui_rich::model::{command::RichCommand, inline::ImageAssetId};
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+#[cfg(not(target_family = "wasm"))]
+use std::path::Path;
 use std::rc::Rc;
 
 const MAX_COMPLETION_ITEMS: usize = 24;
@@ -26,38 +32,39 @@ const WIDTH_PRESETS: &[(&str, &str)] =
 
 pub(super) struct WikilinkImageCompletionProvider {
     triggers: [CompletionTrigger; 1],
-    document_path: Rc<RefCell<Option<PathBuf>>>,
+    document_location: Rc<RefCell<Option<DocumentLocation>>>,
     book_index: BookIndexHandle,
 }
 
 impl WikilinkImageCompletionProvider {
     pub(super) fn new(
-        document_path: Rc<RefCell<Option<PathBuf>>>,
+        document_location: Rc<RefCell<Option<DocumentLocation>>>,
         book_index: BookIndexHandle,
     ) -> Self {
         Self {
             triggers: [CompletionTrigger::prefix_with_spaces("![[")
                 .with_boundary(PrefixBoundary::Any)
                 .with_closed_by("]]")],
-            document_path,
+            document_location,
             book_index,
         }
     }
 
     fn collect_candidates(&self) -> (Vec<BookImageEntry>, Option<String>) {
-        let active_path = normalized_doc_path(&self.document_path);
+        let active_location = current_doc_location(&self.document_location);
         if let Some(index) = self.book_index.get() {
-            let active_dir = active_path
-                .as_deref()
-                .and_then(Path::parent)
-                .and_then(|parent| parent.strip_prefix(index.root()).ok())
-                .map(crate::book::path_to_posix);
+            let active_dir = active_location
+                .as_ref()
+                .and_then(|loc| index.relative_path_for(loc))
+                .and_then(|path| path.parent())
+                .map(|dir| dir.as_str().to_owned());
             return (index.images().to_vec(), active_dir);
         }
 
         #[cfg(not(target_family = "wasm"))]
         {
-            let candidates = scan_sibling_images(active_path.as_deref());
+            let native_path = active_location.and_then(|loc| loc.native_path());
+            let candidates = scan_sibling_images(native_path.as_deref());
             (candidates, Some(String::new()))
         }
         #[cfg(target_family = "wasm")]
@@ -76,10 +83,13 @@ impl WikilinkImageCompletionProvider {
         if target.is_empty() {
             return Vec::new();
         }
-        let active_path = normalized_doc_path(&self.document_path);
+        let active_location = current_doc_location(&self.document_location);
         let resolved = self.book_index.get().and_then(|index| {
+            let active_vfs = active_location
+                .as_ref()
+                .and_then(|loc| index.relative_path_for(loc));
             index
-                .resolve_wikilink_image(target, active_path.as_deref())
+                .resolve_wikilink_image(target, active_vfs.as_ref())
                 .cloned()
         });
 
@@ -428,8 +438,11 @@ fn scan_sibling_images(active_document_path: Option<&Path>) -> Vec<BookImageEntr
             .and_then(|ext| ext.to_str())
             .map(|ext| ext.to_ascii_uppercase())
             .unwrap_or_default();
+        let Ok(vfs_path) = VfsPath::parse(&file_name) else {
+            continue;
+        };
         images.push(BookImageEntry {
-            absolute_path: path,
+            path: vfs_path,
             relative_path: file_name.clone(),
             folder: String::new(),
             file_name,

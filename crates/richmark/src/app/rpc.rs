@@ -1,19 +1,23 @@
 //! Shared JSON RPC protocol for live Richmark sessions across native IPC and WebAssembly.
 
 use super::commands::{
-    ActiveDocumentStats, ActiveExternalChangePending, ActiveFrontmatterDisplay,
-    ActiveFrontmatterView, ActiveLaunchBehavior, ActiveOutlineHeadings, ActiveSidebarPanel,
-    ActiveStatusMetric, ActiveTabIndex, ActiveTabIsBinary, ActiveTabIsReadOnly, ActiveWindowTitle,
-    AlwaysShowTabBar, AppCommand, CollapsibleHeadings, EditorQuery, FooterVisible,
-    HardBreakMarkersVisible, KeymapSettings, LaunchTargetsOverrideSession, SidebarOpen,
-    SidebarPanel, SoftBreaksVisible, SourceRevealed, TabCount, ThemeSettings,
+    ActiveDirectoryLocation, ActiveDocumentStats, ActiveExternalChangePending,
+    ActiveFrontmatterDisplay, ActiveFrontmatterView, ActiveLaunchBehavior, ActiveOutlineHeadings,
+    ActiveSidebarPanel, ActiveStatusMetric, ActiveStorageUsage, ActiveTabIndex, ActiveTabIsBinary,
+    ActiveTabIsReadOnly, ActiveWindowTitle, AlwaysShowTabBar, CollapsibleHeadings, EditorQuery,
+    FooterVisible, HardBreakMarkersVisible, KeymapSettings, LaunchTargetsOverrideSession,
+    SidebarOpen, SoftBreaksVisible, SourceRevealed, TabCount, ThemeSettings,
 };
 #[cfg(not(target_family = "wasm"))]
-use super::commands::{OpenDirectoryPath, RecentDirectories, RecentFiles};
+use super::commands::{
+    AppCommand, OpenDirectoryPath, RecentDirectories, RecentFiles, SidebarPanel,
+};
 use crate::RichmarkApp;
 #[cfg(not(target_family = "wasm"))]
 use crate::cli::{LaunchConfig, SourceLocation};
+#[cfg(not(target_family = "wasm"))]
 use crate::document_tab::DocumentStats;
+use crate::storage::DocumentLocation;
 use gpui_kit::App;
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::{Context, Window};
@@ -52,6 +56,8 @@ pub enum RemoteQuery {
     ThemeSettings,
     KeymapSettings,
     Tabs,
+    ActiveDirectoryLocation,
+    ActiveStorageUsage,
     #[cfg(not(target_family = "wasm"))]
     OpenDirectoryPath,
     #[cfg(not(target_family = "wasm"))]
@@ -74,6 +80,8 @@ pub struct TabSummary {
     pub index: usize,
     pub title: String,
     pub path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<DocumentLocation>,
     pub dirty: bool,
     pub read_only: bool,
     pub preview: bool,
@@ -107,7 +115,8 @@ pub fn tab_summaries(app: &RichmarkApp, context: &App) -> Vec<TabSummary> {
             id: tab.id(),
             index,
             title: tab.title().to_string(),
-            path: tab.path().map(PathBuf::from),
+            path: tab.native_path(),
+            location: tab.location().cloned(),
             dirty: tab.is_dirty(context),
             read_only: tab.is_read_only(),
             preview: tab.is_preview(context),
@@ -178,6 +187,12 @@ pub fn execute_remote_query(
         RemoteQuery::ThemeSettings => serde_json::to_value(app.query(ThemeSettings, context)),
         RemoteQuery::KeymapSettings => serde_json::to_value(app.query(KeymapSettings, context)),
         RemoteQuery::Tabs => serde_json::to_value(tab_summaries(app, context)),
+        RemoteQuery::ActiveDirectoryLocation => {
+            serde_json::to_value(app.query(ActiveDirectoryLocation, context))
+        }
+        RemoteQuery::ActiveStorageUsage => {
+            serde_json::to_value(app.query(ActiveStorageUsage, context))
+        }
         #[cfg(not(target_family = "wasm"))]
         RemoteQuery::OpenDirectoryPath => {
             serde_json::to_value(app.query(OpenDirectoryPath, context))

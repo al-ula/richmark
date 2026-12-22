@@ -1,8 +1,11 @@
-//! Document image [`AssetProvider`] for Richmark tabs on native desktop and WebAssembly.
+//! Document image [`AssetProvider`] for Richmark tabs across native desktop, WebStorage VFS,
+//! and future remote [`crate::storage::DirectoryBackend`] workspaces.
 
-#[cfg(not(target_family = "wasm"))]
 use crate::book::BookIndexHandle;
 use crate::markdown::codec::decode_wikilink_image_asset_id;
+use crate::storage::{
+    ActiveDirectoryHandle, DirectoryBackend, DocumentLocation, StorageError, VfsPath,
+};
 #[cfg(not(target_family = "wasm"))]
 use gpui_rich::gpui::asset::INITIAL_PROBE_BYTES;
 use gpui_rich::gpui::asset::{
@@ -12,83 +15,147 @@ use gpui_rich::gpui::asset::{
 };
 use gpui_rich::model::inline::ImageAssetId;
 use std::future::Future;
-use std::path::Path;
 #[cfg(not(target_family = "wasm"))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::Arc;
 
-/// Resolves linked inline images for a Richmark document tab.
-///
-/// On native targets, `http://` and `https://` URLs are fetched over HTTP(S), and local paths
-/// or `file://` URIs are loaded relative to the document's directory (falling back to the
-/// current working directory for untitled documents). On WebAssembly targets, image URLs are
-/// fetched through the browser's `fetch` API.
+/// Resolves linked inline images for a Richmark document tab across HTTP(S), active directory
+/// storage backends (Native, WebStorage VFS, Memory, future remote), and standalone native files.
 pub(crate) struct RichmarkAssetProvider {
-    #[cfg(not(target_family = "wasm"))]
-    base_dir: Option<PathBuf>,
-    #[cfg(not(target_family = "wasm"))]
-    document_path: Option<PathBuf>,
-    #[cfg(not(target_family = "wasm"))]
+    document_location: Option<DocumentLocation>,
     book_index: BookIndexHandle,
+    active_directory: ActiveDirectoryHandle,
 }
 
 impl RichmarkAssetProvider {
-    /// Creates an asset provider rooted at the parent directory of `document_path`, if any.
+    /// Creates an asset provider rooted at a standalone native document path (for tests/standalone).
     #[allow(dead_code)]
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn for_document_path(document_path: Option<&Path>) -> Self {
-        Self::for_document_with_book(document_path, BookIndexHandle::new())
+        Self::for_document_with_context(
+            document_path.map(|path| DocumentLocation::standalone_native(path.to_path_buf())),
+            BookIndexHandle::new(),
+            ActiveDirectoryHandle::new(),
+        )
     }
 
-    /// Creates an asset provider with both document-relative resolution and book-wide wikilink
-    /// image resolution.
-    pub(crate) fn for_document_with_book(
-        document_path: Option<&Path>,
+    /// Creates an asset provider wired to the document location, active book index, and mounted
+    /// directory backend.
+    pub(crate) fn for_document_with_context(
+        document_location: Option<DocumentLocation>,
         book_index: BookIndexHandle,
+        active_directory: ActiveDirectoryHandle,
     ) -> Self {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let base_dir = document_path
-                .and_then(Path::parent)
-                .filter(|dir| !dir.as_os_str().is_empty())
-                .map(Path::to_path_buf);
-            Self {
-                base_dir,
-                document_path: document_path.map(Path::to_path_buf),
-                book_index,
+        Self {
+            document_location,
+            book_index,
+            active_directory,
+        }
+    }
+
+    fn resolve_backend_asset(
+        &self,
+        asset_id: &ImageAssetId,
+    ) -> Option<(Arc<dyn DirectoryBackend>, VfsPath)> {
+        let backend = self.active_directory.get()?;
+        let active_vfs = self
+            .document_location
+            .as_ref()
+            .and_then(|loc| loc.relative_to(backend.location()));
+
+        if let Some(wiki_target) = decode_wikilink_image_asset_id(asset_id.as_str()) {
+            if let Some(index) = self.book_index.get()
+                && let Some(entry) = index.resolve_wikilink_image(wiki_target, active_vfs.as_ref())
+            {
+                return Some((backend, entry.path.clone()));
             }
+            let cleaned = strip_query_and_fragment(wiki_target);
+            if let Some(resolved) = resolve_vfs_image_path(cleaned, active_vfs.as_ref()) {
+                return Some((backend, resolved));
+            }
+            return None;
         }
-        #[cfg(target_family = "wasm")]
-        {
-            let _ = (document_path, book_index);
-            Self {}
+
+        let raw = asset_id.as_str().trim();
+        if is_http_url(raw) || has_uri_scheme(raw) {
+            return None;
         }
+        let cleaned = percent_decode(strip_query_and_fragment(raw));
+        let vfs_path = resolve_vfs_image_path(&cleaned, active_vfs.as_ref())?;
+        Some((backend, vfs_path))
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn resolve_file_asset_target(&self, asset_id: &ImageAssetId) -> (PathBuf, ImageAssetId) {
-        let base_dir = self
-            .base_dir
-            .clone()
+    fn standalone_native_base_dir(&self) -> PathBuf {
+        self.document_location
+            .as_ref()
+            .and_then(DocumentLocation::native_path)
+            .and_then(|path| {
+                path.parent()
+                    .filter(|dir| !dir.as_os_str().is_empty())
+                    .map(Path::to_path_buf)
+            })
+            .or_else(|| {
+                self.active_directory
+                    .location()
+                    .and_then(|loc| loc.native_root().map(Path::to_path_buf))
+            })
             .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_default();
-        if let Some(wiki_target) = decode_wikilink_image_asset_id(asset_id.as_str()) {
-            if let Some(index) = self.book_index.get()
-                && let Some(entry) =
-                    index.resolve_wikilink_image(wiki_target, self.document_path.as_deref())
-                && let Some(path_str) = entry.absolute_path.to_str()
-                && let Ok(resolved_id) = ImageAssetId::new(path_str)
-            {
-                return (base_dir, resolved_id);
-            }
-            if let Ok(fallback_id) = ImageAssetId::new(wiki_target) {
-                return (base_dir, fallback_id);
-            }
-        }
-        (base_dir, asset_id.clone())
+            .unwrap_or_default()
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
+fn resolve_vfs_image_path(cleaned_target: &str, active_vfs: Option<&VfsPath>) -> Option<VfsPath> {
+    let trimmed = cleaned_target.trim().replace('\\', "/");
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(stripped) = trimmed.strip_prefix('/') {
+        return VfsPath::parse(stripped.trim_matches('/'))
+            .ok()
+            .filter(|path| !path.is_root());
+    }
+    if let Some(doc_vfs) = active_vfs {
+        return doc_vfs.resolve_relative_link(&trimmed);
+    }
+    VfsPath::parse_user_input(&trimmed)
+        .ok()
+        .filter(|path| !path.is_root())
+}
+
+fn strip_query_and_fragment(raw: &str) -> &str {
+    raw.split(['?', '#']).next().unwrap_or(raw).trim()
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && let Some(hex) = bytes.get(index + 1..index + 3)
+            && let (Some(high), Some(low)) = (hex_nibble(hex[0]), hex_nibble(hex[1]))
+        {
+            decoded.push((high << 4) | low);
+            index += 3;
+            continue;
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8(decoded).unwrap_or_else(|_| input.to_owned())
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn is_http_url(value: &str) -> bool {
     let trimmed = value.trim();
     trimmed
@@ -97,6 +164,57 @@ fn is_http_url(value: &str) -> bool {
         || trimmed
             .get(..8)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+}
+
+fn has_uri_scheme(value: &str) -> bool {
+    let Some((scheme, rest)) = value.split_once(':') else {
+        return false;
+    };
+    !scheme.is_empty()
+        && !rest.is_empty()
+        && scheme
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+}
+
+async fn load_image_from_backend(
+    backend: Arc<dyn DirectoryBackend>,
+    vfs_path: VfsPath,
+    asset_id: ImageAssetId,
+) -> Result<ImageAssetData, ImageAssetError> {
+    let read = backend
+        .read_file(&vfs_path)
+        .await
+        .map_err(|error| match error {
+            StorageError::NotFound(_) => ImageAssetError::not_found(asset_id.clone()),
+            other => ImageAssetError::provider(asset_id.clone(), other.to_string()),
+        })?;
+    let format = infer_image_format_from_bytes(&read.bytes)
+        .or_else(|| infer_image_format(vfs_path.as_str()))
+        .ok_or_else(|| {
+            ImageAssetError::decode(
+                asset_id,
+                format!("unsupported image format for '{}'", vfs_path.as_str()),
+            )
+        })?;
+    Ok(ImageAssetData::encoded(format, read.bytes))
+}
+
+async fn probe_dimensions_from_backend(
+    backend: Arc<dyn DirectoryBackend>,
+    vfs_path: VfsPath,
+    asset_id: ImageAssetId,
+) -> Result<Option<ImageDimensions>, ImageAssetError> {
+    let read = backend
+        .read_file(&vfs_path)
+        .await
+        .map_err(|error| match error {
+            StorageError::NotFound(_) => ImageAssetError::not_found(asset_id.clone()),
+            other => ImageAssetError::provider(asset_id.clone(), other.to_string()),
+        })?;
+    let format_hint = infer_image_format_from_bytes(&read.bytes)
+        .or_else(|| infer_image_format(vfs_path.as_str()));
+    Ok(probe_image_dimensions_from_bytes(format_hint, &read.bytes))
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -138,7 +256,7 @@ fn spawn_blocking_result<T: Send + 'static>(
         .spawn(move || {
             let result = work();
             if sender.send_blocking(result).is_err() {
-                // Caller dropped the asset future before the HTTP request finished.
+                // Caller dropped the image future before the fetch completed.
             }
         })
     {
@@ -165,7 +283,6 @@ fn fetch_http_image(asset_id: &ImageAssetId, url: &str) -> Result<ImageAssetData
     const MAX_REMOTE_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 
     let agent = http_fetch_agent();
-
     let response = agent.get(url).call().map_err(|error| match error {
         ureq::Error::StatusCode(404) => ImageAssetError::not_found(asset_id.clone()),
         ureq::Error::StatusCode(code) => {
@@ -224,7 +341,6 @@ fn probe_http_image_dimensions(
     const EXPANDED_PROBE_BYTES: usize = 256 * 1024;
 
     let agent = http_probe_agent();
-
     let fetch_prefix = |range_end: Option<usize>,
                         max_read: usize|
      -> Result<(u16, Option<String>, Vec<u8>), ImageAssetError> {
@@ -302,51 +418,6 @@ fn probe_http_image_dimensions(
     Ok(None)
 }
 
-#[cfg(not(target_family = "wasm"))]
-impl AssetProvider for RichmarkAssetProvider {
-    fn load_image(
-        &self,
-        asset_id: &ImageAssetId,
-    ) -> Pin<Box<dyn Future<Output = Result<ImageAssetData, ImageAssetError>> + Send + 'static>>
-    {
-        let raw = asset_id.as_str().trim();
-        let raw = decode_wikilink_image_asset_id(raw).unwrap_or(raw).trim();
-        if is_http_url(raw) {
-            let requested_id = asset_id.clone();
-            let fallback_id = asset_id.clone();
-            let url = raw.to_owned();
-            return spawn_blocking_result(fallback_id, move || {
-                fetch_http_image(&requested_id, &url)
-            });
-        }
-
-        let (base_dir, resolved_id) = self.resolve_file_asset_target(asset_id);
-        gpui_rich::gpui::asset::FileAssetProvider::new(base_dir).load_image(&resolved_id)
-    }
-
-    fn probe_image_dimensions(
-        &self,
-        asset_id: &ImageAssetId,
-    ) -> Pin<
-        Box<dyn Future<Output = Result<Option<ImageDimensions>, ImageAssetError>> + Send + 'static>,
-    > {
-        let raw = asset_id.as_str().trim();
-        let raw = decode_wikilink_image_asset_id(raw).unwrap_or(raw).trim();
-        if is_http_url(raw) {
-            let requested_id = asset_id.clone();
-            let fallback_id = asset_id.clone();
-            let url = raw.to_owned();
-            return spawn_blocking_result(fallback_id, move || {
-                probe_http_image_dimensions(&requested_id, &url)
-            });
-        }
-
-        let (base_dir, resolved_id) = self.resolve_file_asset_target(asset_id);
-        gpui_rich::gpui::asset::FileAssetProvider::new(base_dir)
-            .probe_image_dimensions(&resolved_id)
-    }
-}
-
 #[cfg(target_family = "wasm")]
 async fn fetch_web_image(
     asset_id: &ImageAssetId,
@@ -413,7 +484,6 @@ async fn fetch_web_image(
     Ok(ImageAssetData::encoded(format, bytes))
 }
 
-#[cfg(target_family = "wasm")]
 impl AssetProvider for RichmarkAssetProvider {
     fn load_image(
         &self,
@@ -421,40 +491,92 @@ impl AssetProvider for RichmarkAssetProvider {
     ) -> Pin<Box<dyn Future<Output = Result<ImageAssetData, ImageAssetError>> + Send + 'static>>
     {
         let raw = asset_id.as_str().trim();
-        let raw = decode_wikilink_image_asset_id(raw).unwrap_or(raw).trim();
-        if raw
-            .get(..7)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
-        {
-            let requested_id = asset_id.clone();
-            return Box::pin(async move {
-                Err(ImageAssetError::provider(
-                    requested_id,
-                    "local file:// URLs cannot be loaded in the browser",
-                ))
-            });
+        let unwrapped = decode_wikilink_image_asset_id(raw).unwrap_or(raw).trim();
+
+        if is_http_url(unwrapped) {
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let requested_id = asset_id.clone();
+                let fallback_id = asset_id.clone();
+                let url = unwrapped.to_owned();
+                return spawn_blocking_result(fallback_id, move || {
+                    fetch_http_image(&requested_id, &url)
+                });
+            }
+            #[cfg(target_family = "wasm")]
+            {
+                let (sender, receiver) = async_channel::bounded(1);
+                let requested_id = asset_id.clone();
+                let fallback_id = asset_id.clone();
+                let url = unwrapped.to_owned();
+                wasm_bindgen_futures::spawn_local(async move {
+                    let result = fetch_web_image(&requested_id, &url).await;
+                    if sender.send(result).await.is_err() {
+                        // Caller dropped the image future before the fetch completed.
+                    }
+                });
+                return Box::pin(async move {
+                    receiver.recv().await.unwrap_or_else(|_| {
+                        Err(ImageAssetError::provider(
+                            fallback_id,
+                            "browser image fetch cancelled",
+                        ))
+                    })
+                });
+            }
         }
 
-        let (sender, receiver) = async_channel::bounded(1);
-        let requested_id = asset_id.clone();
-        let fallback_id = asset_id.clone();
-        let url = raw.to_owned();
-        wasm_bindgen_futures::spawn_local(async move {
-            let result = fetch_web_image(&requested_id, &url).await;
-            if sender.send(result).await.is_err() {
-                log::debug!("richmark: image fetch receiver dropped before completion");
-            }
-        });
+        if let Some((backend, vfs_path)) = self.resolve_backend_asset(asset_id) {
+            let requested_id = asset_id.clone();
+            return Box::pin(load_image_from_backend(backend, vfs_path, requested_id));
+        }
 
-        Box::pin(async move {
-            match receiver.recv().await {
-                Ok(result) => result,
-                Err(_) => Err(ImageAssetError::provider(
-                    fallback_id,
-                    "browser image fetch cancelled",
-                )),
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let base_dir = self.standalone_native_base_dir();
+            let resolved_id = decode_wikilink_image_asset_id(raw)
+                .and_then(|target| ImageAssetId::new(target).ok())
+                .unwrap_or_else(|| asset_id.clone());
+            gpui_rich::gpui::asset::FileAssetProvider::new(base_dir).load_image(&resolved_id)
+        }
+
+        #[cfg(target_family = "wasm")]
+        {
+            if unwrapped
+                .get(..7)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))
+            {
+                let requested_id = asset_id.clone();
+                return Box::pin(async move {
+                    Err(ImageAssetError::provider(
+                        requested_id,
+                        "local file:// URLs cannot be loaded in the browser",
+                    ))
+                });
             }
-        })
+            if decode_wikilink_image_asset_id(raw).is_some() {
+                let requested_id = asset_id.clone();
+                return Box::pin(async move { Err(ImageAssetError::not_found(requested_id)) });
+            }
+            let (sender, receiver) = async_channel::bounded(1);
+            let requested_id = asset_id.clone();
+            let fallback_id = asset_id.clone();
+            let url = unwrapped.to_owned();
+            wasm_bindgen_futures::spawn_local(async move {
+                let result = fetch_web_image(&requested_id, &url).await;
+                if sender.send(result).await.is_err() {
+                    // Caller dropped the image future before the fetch completed.
+                }
+            });
+            Box::pin(async move {
+                receiver.recv().await.unwrap_or_else(|_| {
+                    Err(ImageAssetError::provider(
+                        fallback_id,
+                        "browser image fetch cancelled",
+                    ))
+                })
+            })
+        }
     }
 
     fn probe_image_dimensions(
@@ -463,27 +585,85 @@ impl AssetProvider for RichmarkAssetProvider {
     ) -> Pin<
         Box<dyn Future<Output = Result<Option<ImageDimensions>, ImageAssetError>> + Send + 'static>,
     > {
-        let load_future = self.load_image(asset_id);
-        Box::pin(async move {
-            match load_future.await? {
-                ImageAssetData::Encoded { format, bytes } => {
-                    Ok(probe_image_dimensions_from_bytes(Some(format), &bytes))
-                }
-                ImageAssetData::Decoded(image) => {
-                    let native = image.size(0);
-                    Ok(ImageDimensions::new(
-                        native.width.0 as f32,
-                        native.height.0 as f32,
-                    ))
-                }
+        let raw = asset_id.as_str().trim();
+        let unwrapped = decode_wikilink_image_asset_id(raw).unwrap_or(raw).trim();
+
+        if is_http_url(unwrapped) {
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let requested_id = asset_id.clone();
+                let fallback_id = asset_id.clone();
+                let url = unwrapped.to_owned();
+                return spawn_blocking_result(fallback_id, move || {
+                    probe_http_image_dimensions(&requested_id, &url)
+                });
             }
-        })
+            #[cfg(target_family = "wasm")]
+            {
+                let load_future = self.load_image(asset_id);
+                return Box::pin(async move {
+                    match load_future.await? {
+                        ImageAssetData::Encoded { format, bytes } => {
+                            Ok(probe_image_dimensions_from_bytes(Some(format), &bytes))
+                        }
+                        ImageAssetData::Decoded(image) => {
+                            let native = image.size(0);
+                            Ok(ImageDimensions::new(
+                                native.width.0 as f32,
+                                native.height.0 as f32,
+                            ))
+                        }
+                    }
+                });
+            }
+        }
+
+        if let Some((backend, vfs_path)) = self.resolve_backend_asset(asset_id) {
+            let requested_id = asset_id.clone();
+            return Box::pin(probe_dimensions_from_backend(
+                backend,
+                vfs_path,
+                requested_id,
+            ));
+        }
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let base_dir = self.standalone_native_base_dir();
+            let resolved_id = decode_wikilink_image_asset_id(raw)
+                .and_then(|target| ImageAssetId::new(target).ok())
+                .unwrap_or_else(|| asset_id.clone());
+            gpui_rich::gpui::asset::FileAssetProvider::new(base_dir)
+                .probe_image_dimensions(&resolved_id)
+        }
+
+        #[cfg(target_family = "wasm")]
+        {
+            let load_future = self.load_image(asset_id);
+            Box::pin(async move {
+                match load_future.await? {
+                    ImageAssetData::Encoded { format, bytes } => {
+                        Ok(probe_image_dimensions_from_bytes(Some(format), &bytes))
+                    }
+                    ImageAssetData::Decoded(image) => {
+                        let native = image.size(0);
+                        Ok(ImageDimensions::new(
+                            native.width.0 as f32,
+                            native.height.0 as f32,
+                        ))
+                    }
+                }
+            })
+        }
     }
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
+    use crate::book::BookIndex;
+    use crate::markdown::codec::encode_wikilink_image_asset_id;
+    use crate::storage::MemoryDirectoryBackend;
     use gpui_kit::ImageFormat;
     use std::task::{Context, Poll, Waker};
 
@@ -538,6 +718,55 @@ mod tests {
     }
 
     #[test]
+    fn resolves_vfs_relative_and_wikilink_images_from_active_backend() {
+        let mut png_header = Vec::new();
+        png_header.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        png_header.extend_from_slice(&13u32.to_be_bytes());
+        png_header.extend_from_slice(b"IHDR");
+        png_header.extend_from_slice(&320u32.to_be_bytes());
+        png_header.extend_from_slice(&160u32.to_be_bytes());
+
+        let memory = Arc::new(MemoryDirectoryBackend::new("vfs-assets"));
+        let image_path = VfsPath::parse("assets/diagram.png").unwrap();
+        let note_path = VfsPath::parse("chapters/intro.md").unwrap();
+        memory.seed_file(&image_path, png_header.clone()).unwrap();
+        memory.seed_file(&note_path, "# Intro\n").unwrap();
+
+        let active_dir = ActiveDirectoryHandle::new();
+        active_dir.set(Some(Arc::clone(&memory) as Arc<dyn DirectoryBackend>));
+
+        let book_index = BookIndexHandle::new();
+        let index = BookIndex::from_sources_with_images(
+            memory.location().clone(),
+            vec![(note_path.clone(), "# Intro\n".to_owned())],
+            vec![image_path],
+        );
+        book_index.set(Some(Arc::new(index)));
+
+        let doc_loc = DocumentLocation::entry(memory.location().clone(), note_path);
+        let provider =
+            RichmarkAssetProvider::for_document_with_context(Some(doc_loc), book_index, active_dir);
+
+        let relative_id = ImageAssetId::new("../assets/diagram.png").unwrap();
+        assert_eq!(
+            poll_ready(provider.probe_image_dimensions(&relative_id)).unwrap(),
+            Some(ImageDimensions {
+                width: 320.0,
+                height: 160.0
+            })
+        );
+
+        let wiki_id = ImageAssetId::new(&encode_wikilink_image_asset_id("diagram.png")).unwrap();
+        match poll_ready(provider.load_image(&wiki_id)).unwrap() {
+            ImageAssetData::Encoded { format, bytes } => {
+                assert_eq!(format, ImageFormat::Png);
+                assert_eq!(bytes, png_header);
+            }
+            ImageAssetData::Decoded(_) => panic!("expected encoded bytes"),
+        }
+    }
+
+    #[test]
     fn probes_local_and_http_range_image_dimensions_without_full_body() {
         use std::io::{Read as _, Write as _};
         use std::net::TcpListener;
@@ -549,7 +778,6 @@ mod tests {
         png_header.extend_from_slice(&720u32.to_be_bytes());
         png_header.extend_from_slice(&360u32.to_be_bytes());
 
-        // Local file probe.
         let temp_dir = tempfile::tempdir().expect("temp dir");
         std::fs::write(temp_dir.path().join("photo.png"), &png_header).expect("write png header");
         let doc_path = temp_dir.path().join("notes.md");
@@ -563,7 +791,6 @@ mod tests {
             })
         );
 
-        // Remote HTTP range probe.
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind probe listener");
         let address = listener.local_addr().expect("listener address");
         let payload = png_header.clone();

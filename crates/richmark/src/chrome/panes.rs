@@ -29,7 +29,7 @@ const ZOOM_EPSILON: f32 = 0.001;
 pub fn render_binary_notice(tab: &DocumentTab, context: &mut Context<RichmarkApp>) -> AnyElement {
     let theme = context.theme();
     #[cfg(not(target_family = "wasm"))]
-    let path = tab.path().map(std::path::Path::to_path_buf);
+    let path = tab.native_path();
     #[cfg(target_family = "wasm")]
     let _ = tab;
 
@@ -90,6 +90,16 @@ pub fn render_external_change_ribbon(
     let tab_id = app.active_tab_id()?;
     let theme = context.theme();
 
+    let notice_text = if app
+        .active_tab()
+        .and_then(DocumentTab::native_path)
+        .is_some()
+    {
+        "File changed on disk."
+    } else {
+        "File changed externally."
+    };
+
     Some(
         StatusBar::new()
             .bg(theme.warning.opacity(0.12))
@@ -100,7 +110,7 @@ pub fn render_external_change_ribbon(
                     .small()
                     .text_color(theme.warning),
             )
-            .left("File changed on disk.")
+            .left(notice_text)
             .right(
                 Button::new("external-change-reload")
                     .warning()

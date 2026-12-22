@@ -6,15 +6,16 @@ use crate::RichmarkApp;
 #[cfg(not(target_family = "wasm"))]
 use crate::app::commands::LaunchTargetsOverrideSession;
 use crate::app::commands::{
-    ActiveFrontmatterDisplay, ActiveFrontmatterView, ActiveLaunchBehavior,
-    ActivePresentationSettings, ActiveStatusMetric, AlwaysShowTabBar, AppCommand,
-    CollapsibleHeadings, FooterVisible, HardBreakMarkersVisible, LaunchBehavior, SoftBreaksVisible,
-    ThemeSelection, ThemeSettings, ThemeSettingsSnapshot,
+    ActiveDirectoryLocation, ActiveFrontmatterDisplay, ActiveFrontmatterView, ActiveLaunchBehavior,
+    ActivePresentationSettings, ActiveStatusMetric, ActiveStorageUsage, AlwaysShowTabBar,
+    AppCommand, CollapsibleHeadings, FooterVisible, HardBreakMarkersVisible, LaunchBehavior,
+    SoftBreaksVisible, ThemeSelection, ThemeSettings, ThemeSettingsSnapshot,
 };
 use crate::app::persistence::AppSettings;
 use crate::app::presentation::{DocumentLayoutMode, PresentationSettings};
 use crate::document_tab::StatusMetric;
 use crate::frontmatter::{FrontmatterCardView, FrontmatterDisplayMode};
+use crate::storage::{StorageLocation, StorageUsage};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
@@ -53,7 +54,7 @@ impl SettingsCategory {
 
     pub(super) const fn sections(self) -> &'static [SettingsSection] {
         match self {
-            Self::General => &[SettingsSection::Startup],
+            Self::General => &[SettingsSection::Startup, SettingsSection::Storage],
             Self::Appearance => &[SettingsSection::Theme, SettingsSection::Interface],
             Self::Editor => &[
                 SettingsSection::PageLayout,
@@ -69,6 +70,7 @@ impl SettingsCategory {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SettingsSection {
     Startup,
+    Storage,
     Theme,
     Interface,
     PageLayout,
@@ -82,6 +84,7 @@ impl SettingsSection {
     pub(super) const fn label(self) -> &'static str {
         match self {
             Self::Startup => "Startup",
+            Self::Storage => "Storage",
             Self::Theme => "Theme",
             Self::Interface => "Interface",
             Self::PageLayout => "Page & Layout",
@@ -98,6 +101,9 @@ pub(super) enum SettingId {
     LaunchBehavior,
     #[cfg(not(target_family = "wasm"))]
     LaunchTargetsOverrideSession,
+    ActiveStorage,
+    #[cfg(target_family = "wasm")]
+    ClearWebStorage,
     ThemeMode,
     LightTheme,
     DarkTheme,
@@ -148,6 +154,21 @@ pub(super) const SETTING_ITEMS: &[SettingItem] = &[
         section: SettingsSection::Startup,
         title: "Replace session on file or folder launch",
         keywords: "startup launch cli os file folder path override replace persisted session tabs directory",
+    },
+    SettingItem {
+        id: SettingId::ActiveStorage,
+        category: SettingsCategory::General,
+        section: SettingsSection::Storage,
+        title: "Active storage",
+        keywords: "storage folder directory workspace browser localstorage usage quota files",
+    },
+    #[cfg(target_family = "wasm")]
+    SettingItem {
+        id: SettingId::ClearWebStorage,
+        category: SettingsCategory::General,
+        section: SettingsSection::Storage,
+        title: "Clear browser storage",
+        keywords: "storage clear reset delete wipe browser localstorage files",
     },
     SettingItem {
         id: SettingId::ThemeMode,
@@ -352,6 +373,8 @@ pub(super) struct SettingsSnapshot {
     pub(super) launch_behavior: LaunchBehavior,
     #[cfg(not(target_family = "wasm"))]
     pub(super) launch_targets_override_session: bool,
+    pub(super) directory_location: Option<StorageLocation>,
+    pub(super) storage_usage: Option<StorageUsage>,
     pub(super) theme: ThemeSettingsSnapshot,
     pub(super) footer_visible: bool,
     pub(super) always_show_tab_bar: bool,
@@ -370,6 +393,8 @@ impl SettingsSnapshot {
             launch_behavior: app.query(ActiveLaunchBehavior, context),
             #[cfg(not(target_family = "wasm"))]
             launch_targets_override_session: app.query(LaunchTargetsOverrideSession, context),
+            directory_location: app.query(ActiveDirectoryLocation, context),
+            storage_usage: app.query(ActiveStorageUsage, context),
             theme: app.query(ThemeSettings, context),
             footer_visible: app.query(FooterVisible, context),
             always_show_tab_bar: app.query(AlwaysShowTabBar, context),
@@ -393,6 +418,9 @@ impl SettingsSnapshot {
             SettingId::LaunchTargetsOverrideSession => {
                 self.launch_targets_override_session != defaults.launch_targets_override_session
             }
+            SettingId::ActiveStorage => false,
+            #[cfg(target_family = "wasm")]
+            SettingId::ClearWebStorage => false,
             SettingId::ThemeMode => self.theme.selection != defaults.theme_selection,
             SettingId::LightTheme => self.theme.light != self.theme.default_light,
             SettingId::DarkTheme => self.theme.dark != self.theme.default_dark,
@@ -450,6 +478,9 @@ impl SettingsSnapshot {
                     defaults.launch_targets_override_session,
                 ))
             }
+            SettingId::ActiveStorage => None,
+            #[cfg(target_family = "wasm")]
+            SettingId::ClearWebStorage => None,
             SettingId::ThemeMode => Some(AppCommand::SetThemeSelection(defaults.theme_selection)),
             SettingId::LightTheme => Some(AppCommand::AssignTheme {
                 mode: ThemeMode::Light,
@@ -613,6 +644,7 @@ pub(super) fn render_setting_item_row(
 
 fn item_subtitle(id: SettingId, snapshot: &SettingsSnapshot) -> Option<SharedString> {
     match id {
+        SettingId::ActiveStorage => Some(format_active_storage_subtitle(snapshot).into()),
         SettingId::ThemeMode => match snapshot.theme.selection {
             ThemeSelection::Auto => Some(
                 format!(
@@ -641,6 +673,49 @@ fn item_subtitle(id: SettingId, snapshot: &SettingsSnapshot) -> Option<SharedStr
             Some("Applies when frontmatter is shown".into())
         }
         _ => None,
+    }
+}
+
+fn format_active_storage_subtitle(snapshot: &SettingsSnapshot) -> String {
+    match &snapshot.directory_location {
+        Some(StorageLocation::Native { path }) => path.display().to_string(),
+        Some(StorageLocation::WebStorage) => match &snapshot.storage_usage {
+            Some(usage) => {
+                let file_word = if usage.file_count == 1 {
+                    "file"
+                } else {
+                    "files"
+                };
+                match usage.quota_bytes {
+                    Some(quota) => format!(
+                        "{} {file_word}, {} / {}",
+                        usage.file_count,
+                        format_bytes(usage.used_bytes),
+                        format_bytes(quota)
+                    ),
+                    None => format!(
+                        "{} {file_word}, {}",
+                        usage.file_count,
+                        format_bytes(usage.used_bytes)
+                    ),
+                }
+            }
+            None => "Browser Storage".to_owned(),
+        },
+        Some(StorageLocation::Memory { id }) => format!("Memory ({id})"),
+        None => "No folder open".to_owned(),
+    }
+}
+
+fn format_bytes(bytes: usize) -> String {
+    const KILOBYTE: f64 = 1024.0;
+    const MEGABYTE: f64 = 1024.0 * 1024.0;
+    if bytes as f64 >= MEGABYTE {
+        format!("{:.1} MB", bytes as f64 / MEGABYTE)
+    } else if bytes as f64 >= KILOBYTE {
+        format!("{:.1} KB", bytes as f64 / KILOBYTE)
+    } else {
+        format!("{bytes} B")
     }
 }
 

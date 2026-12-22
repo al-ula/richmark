@@ -5,7 +5,6 @@ pub mod book;
 pub mod chrome;
 #[cfg(not(target_family = "wasm"))]
 pub mod cli;
-#[cfg(not(target_family = "wasm"))]
 pub mod directory_tree;
 pub mod document_tab;
 #[cfg(not(target_family = "wasm"))]
@@ -17,6 +16,7 @@ pub mod ipc;
 pub mod markdown;
 pub mod pickers;
 pub mod slash_commands;
+pub mod storage;
 
 #[cfg(target_family = "wasm")]
 pub mod web;

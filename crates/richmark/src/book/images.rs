@@ -1,15 +1,15 @@
 //! Book-level image asset indexing and wikilink image target resolution.
 
-use super::{BookIndex, path_to_posix};
+use super::BookIndex;
 use crate::markdown::codec::is_wikilink_image_extension;
+use crate::storage::VfsPath;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 
 /// Metadata for a single indexed image asset within the open directory book root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BookImageEntry {
-    /// Canonical or normalized absolute path on disk.
-    pub absolute_path: PathBuf,
+    /// Normalized relative path inside the book's storage root.
+    pub path: VfsPath,
     /// Forward-slash path relative to the book root (for example `chapters/assets/flow.svg`).
     pub relative_path: String,
     /// Forward-slash folder prefix ending with `/` (or empty when directly under the book root).
@@ -30,22 +30,21 @@ pub(super) struct BookImageLookupTables {
     pub(super) best_by_name_lower: HashMap<String, usize>,
 }
 
-pub(super) fn build_image_entry(root: &Path, absolute_path: PathBuf) -> Option<BookImageEntry> {
-    let relative = absolute_path.strip_prefix(root).ok()?;
-    let relative_path = path_to_posix(relative);
-    if relative_path.is_empty() || !is_wikilink_image_extension(&relative_path) {
+pub(super) fn build_image_entry(path: VfsPath) -> Option<BookImageEntry> {
+    if path.is_root() {
         return None;
     }
-    let file_name = absolute_path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())?;
-    let file_stem = absolute_path
+    let relative_path = path.as_str().to_owned();
+    if !is_wikilink_image_extension(&relative_path) {
+        return None;
+    }
+    let file_name = path.file_name()?.to_owned();
+    let file_stem = path
         .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
+        .map(str::to_owned)
         .unwrap_or_else(|| file_name.clone());
-    let format_badge = absolute_path
+    let format_badge = path
         .extension()
-        .and_then(|ext| ext.to_str())
         .map(|ext| ext.to_ascii_uppercase())
         .unwrap_or_default();
     let folder = match relative_path.rsplit_once('/') {
@@ -54,7 +53,7 @@ pub(super) fn build_image_entry(root: &Path, absolute_path: PathBuf) -> Option<B
     };
 
     Some(BookImageEntry {
-        absolute_path,
+        path,
         relative_path,
         folder,
         file_name,
@@ -124,17 +123,16 @@ impl BookIndex {
     pub fn resolve_wikilink_image(
         &self,
         raw_target: &str,
-        active_document_path: Option<&Path>,
+        active_document: Option<&VfsPath>,
     ) -> Option<&BookImageEntry> {
         let trimmed = raw_target.trim();
         if trimmed.is_empty() {
             return None;
         }
         let normalized_input = trimmed.replace('\\', "/");
-        let active_dir = active_document_path
-            .and_then(Path::parent)
-            .and_then(|parent| parent.strip_prefix(self.root()).ok())
-            .map(path_to_posix);
+        let active_dir = active_document
+            .and_then(VfsPath::parent)
+            .map(|dir| dir.as_str().to_owned());
 
         if normalized_input.starts_with("./") || normalized_input.starts_with("../") {
             let base = active_dir.as_deref()?;

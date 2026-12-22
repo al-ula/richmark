@@ -2,7 +2,6 @@
 
 mod close_confirm;
 mod command_launcher;
-#[cfg(not(target_family = "wasm"))]
 mod create_note_confirm;
 mod editor_context_menu;
 mod keymap;
@@ -10,12 +9,12 @@ mod menu;
 mod panes;
 mod settings;
 mod sidebar;
+mod storage_dialogs;
 
 pub use self::close_confirm::{
     UnsavedDocumentEntry, open_multi_close_dialog, open_single_close_dialog,
 };
 pub use self::command_launcher::open_command_launcher;
-#[cfg(not(target_family = "wasm"))]
 pub use self::create_note_confirm::open_create_note_dialog;
 pub use self::editor_context_menu::build_editor_context_menu;
 pub use self::keymap::open_keymap_dialog;
@@ -25,11 +24,16 @@ pub use self::panes::{
 };
 pub use self::settings::open_settings_dialog;
 pub use self::sidebar::render_sidebar;
+#[cfg(target_family = "wasm")]
+pub use self::storage_dialogs::{open_clear_web_storage_dialog, open_save_to_vfs_dialog};
+pub use self::storage_dialogs::{open_delete_confirm_dialog, open_move_entry_dialog};
 use crate::RichmarkApp;
-use crate::app::commands::{ActiveTabIsReadOnly, ActiveWindowTitle, AppCommand, SidebarOpen};
+use crate::app::commands::{
+    ActiveTabCanSave, ActiveTabIsReadOnly, ActiveWindowTitle, AppCommand, SidebarOpen,
+};
 use gpui_kit::assets::{IconName, icon_assets};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, TitleBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
@@ -89,6 +93,7 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
     let app_menu = render_app_menu(app, context);
     let theme = context.theme();
     let sidebar_open = app.query(SidebarOpen, context);
+    let can_save = app.query(ActiveTabCanSave, context);
     let active_read_only = app.query(ActiveTabIsReadOnly, context);
     let window_title = app.query(ActiveWindowTitle, context);
 
@@ -148,7 +153,21 @@ pub fn render_title_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
                                     },
                                 )),
                         )
-                        .child(app_menu),
+                        .child(app_menu)
+                        .child(
+                            Button::new("titlebar-save")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Save)
+                                .disabled(!can_save)
+                                .on_click(context.listener(|this, _event, window, context| {
+                                    this.dispatch_command_in_window(
+                                        AppCommand::SaveDocument,
+                                        window,
+                                        context,
+                                    );
+                                })),
+                        ),
                 ),
         )
         .child(

@@ -177,13 +177,22 @@ fn slash_commands_commit_to_markdown_in_one_undo_step() {
 
                 // Wikilink image completion (`![[`) beats `[[` at the same query start, supports
                 // `Tab` into `|` modifier mode, and commits `![[path|width]]`.
-                let book_root = std::path::PathBuf::from("/book");
-                *shared_doc_path.borrow_mut() = Some(book_root.join("chapters/intro.md"));
+                let book_storage = crate::storage::StorageLocation::Native {
+                    path: std::path::PathBuf::from("/book"),
+                };
+                let intro_vfs =
+                    crate::storage::VfsPath::parse("chapters/intro.md").expect("valid vfs path");
+                let arch_vfs = crate::storage::VfsPath::parse("chapters/assets/arch.svg")
+                    .expect("valid vfs path");
+                *shared_doc_path.borrow_mut() = Some(crate::storage::DocumentLocation::Entry {
+                    storage: book_storage.clone(),
+                    path: intro_vfs.clone(),
+                });
                 shared_book_index.set(Some(std::sync::Arc::new(
                     crate::book::BookIndex::from_sources_with_images(
-                        book_root.clone(),
-                        vec![(book_root.join("chapters/intro.md"), "# Overview\n".to_owned())],
-                        vec![book_root.join("chapters/assets/arch.svg")],
+                        book_storage,
+                        vec![(intro_vfs, "# Overview\n".to_owned())],
+                        vec![arch_vfs],
                     ),
                 )));
                 window

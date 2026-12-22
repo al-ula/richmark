@@ -9,6 +9,7 @@ use crate::markdown::codec::{
     decode_wikilink_href, format_wikilink_markdown, split_wikilink_target,
 };
 use crate::pickers::media::open_link_picker_for_edit;
+use crate::storage::DocumentLocation;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::{
@@ -27,7 +28,6 @@ use gpui_rich::gpui::{
 };
 use gpui_rich::model::command::RichCommand;
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 const MAX_COMPLETION_ITEMS: usize = 24;
@@ -36,15 +36,18 @@ const HOVER_POPUP_MAX_WIDTH_PX: f32 = 380.0;
 /// [`ExtensionPlugin`] registering Richmark's `[[` wikilink autocomplete and custom hover popup.
 #[derive(Clone, Debug)]
 pub struct WikilinkExtension {
-    document_path: Rc<RefCell<Option<PathBuf>>>,
+    document_location: Rc<RefCell<Option<DocumentLocation>>>,
     book_index: BookIndexHandle,
 }
 
 impl WikilinkExtension {
-    /// Creates a [`WikilinkExtension`] bound to the active document path and shared book index.
-    pub fn new(document_path: Rc<RefCell<Option<PathBuf>>>, book_index: BookIndexHandle) -> Self {
+    /// Creates a [`WikilinkExtension`] bound to the active document location and shared book index.
+    pub fn new(
+        document_location: Rc<RefCell<Option<DocumentLocation>>>,
+        book_index: BookIndexHandle,
+    ) -> Self {
         Self {
-            document_path,
+            document_location,
             book_index,
         }
     }
@@ -57,22 +60,27 @@ impl ExtensionPlugin for WikilinkExtension {
         view_context: &mut Context<RichDocumentView>,
     ) -> Result<(), ExtensionRegistrationError> {
         let provider = WikilinkCompletionProvider::new(
-            Rc::clone(&self.document_path),
+            Rc::clone(&self.document_location),
             self.book_index.clone(),
         );
         view.register_completion_provider(provider)?;
 
         let image_provider = WikilinkImageCompletionProvider::new(
-            Rc::clone(&self.document_path),
+            Rc::clone(&self.document_location),
             self.book_index.clone(),
         );
         view.register_completion_provider(image_provider)?;
 
-        let hover_doc_path = self.document_path;
+        let hover_doc_location = self.document_location;
         let hover_book_index = self.book_index;
         view.set_hover_popup_renderer(
             Some(Rc::new(move |hover_context, _window, app| {
-                render_wikilink_hover_popup(hover_context, &hover_doc_path, &hover_book_index, app)
+                render_wikilink_hover_popup(
+                    hover_context,
+                    &hover_doc_location,
+                    &hover_book_index,
+                    app,
+                )
             })),
             view_context,
         );
@@ -82,17 +90,20 @@ impl ExtensionPlugin for WikilinkExtension {
 
 struct WikilinkCompletionProvider {
     triggers: [CompletionTrigger; 1],
-    document_path: Rc<RefCell<Option<PathBuf>>>,
+    document_location: Rc<RefCell<Option<DocumentLocation>>>,
     book_index: BookIndexHandle,
 }
 
 impl WikilinkCompletionProvider {
-    fn new(document_path: Rc<RefCell<Option<PathBuf>>>, book_index: BookIndexHandle) -> Self {
+    fn new(
+        document_location: Rc<RefCell<Option<DocumentLocation>>>,
+        book_index: BookIndexHandle,
+    ) -> Self {
         Self {
             triggers: [CompletionTrigger::prefix_with_spaces("[[")
                 .with_boundary(PrefixBoundary::Any)
                 .with_closed_by("]]")],
-            document_path,
+            document_location,
             book_index,
         }
     }
@@ -178,12 +189,14 @@ impl CompletionProvider for WikilinkCompletionProvider {
             let Some(index) = self.book_index.get() else {
                 return CompletionQueryResult::Ready(Vec::new());
             };
-            let active_path = normalized_doc_path(&self.document_path);
+            let active_vfs = current_doc_location(&self.document_location)
+                .as_ref()
+                .and_then(|loc| index.relative_path_for(loc));
             let WikilinkResolution::ResolvedNote {
                 path,
                 canonical_target,
                 ..
-            } = index.resolve_wikilink(trimmed_note, active_path.as_deref())
+            } = index.resolve_wikilink(trimmed_note, active_vfs.as_ref())
             else {
                 return CompletionQueryResult::Ready(Vec::new());
             };
@@ -266,8 +279,13 @@ impl CompletionProvider for WikilinkCompletionProvider {
 
         if !trimmed.is_empty()
             && !has_exact_match
-            && let Some(planned) =
-                index.plan_create_path(trimmed, normalized_doc_path(&self.document_path).as_deref())
+            && let Some(planned) = index.plan_create_path(
+                trimmed,
+                current_doc_location(&self.document_location)
+                    .as_ref()
+                    .and_then(|loc| index.relative_path_for(loc))
+                    .as_ref(),
+            )
         {
             let insert = format!("[[{}{closing}", planned.canonical_target);
             items.push(
@@ -288,7 +306,7 @@ impl CompletionProvider for WikilinkCompletionProvider {
 
 fn render_wikilink_hover_popup(
     hover_context: &HoverPopupContext<'_>,
-    document_path: &Rc<RefCell<Option<PathBuf>>>,
+    document_location: &Rc<RefCell<Option<DocumentLocation>>>,
     book_index: &BookIndexHandle,
     app: &mut App,
 ) -> Option<AnyElement> {
@@ -308,7 +326,7 @@ fn render_wikilink_hover_popup(
     let editing_enabled = view.read(app).policy().editing.enabled;
 
     let (status_label, is_missing) =
-        describe_wikilink_target(&raw_target, &view, document_path, book_index, app);
+        describe_wikilink_target(&raw_target, &view, document_location, book_index, app);
 
     let viewport_width = f32::from(hover_context.viewport_bounds().size.width);
     let max_width = (viewport_width - 16.0).clamp(1.0, HOVER_POPUP_MAX_WIDTH_PX);
@@ -357,7 +375,7 @@ fn render_wikilink_hover_popup(
         let edit_view = view.clone();
         let edit_range = range.clone();
         let edit_target = target.clone();
-        let edit_doc_path = Rc::clone(document_path);
+        let edit_doc_location = Rc::clone(document_location);
         let edit_book = book_index.clone();
         actions = actions.child(hover_action_button(
             "hover-wikilink-edit",
@@ -367,7 +385,7 @@ fn render_wikilink_hover_popup(
             move |_window, cx| {
                 let range = edit_range.clone();
                 let target = edit_target.clone();
-                let doc_path = Rc::clone(&edit_doc_path);
+                let doc_location = Rc::clone(&edit_doc_location);
                 let book = edit_book.clone();
                 edit_view.update(cx, |this, cx| {
                     let label = this
@@ -386,7 +404,7 @@ fn render_wikilink_hover_popup(
                             text: label,
                             target,
                         },
-                        &doc_path,
+                        &doc_location,
                         &book,
                         cx,
                     );
@@ -460,7 +478,7 @@ fn render_wikilink_hover_popup(
 fn describe_wikilink_target(
     raw_target: &str,
     view: &gpui_kit::Entity<RichDocumentView>,
-    document_path: &Rc<RefCell<Option<PathBuf>>>,
+    document_location: &Rc<RefCell<Option<DocumentLocation>>>,
     book_index: &BookIndexHandle,
     app: &App,
 ) -> (String, bool) {
@@ -484,14 +502,14 @@ fn describe_wikilink_target(
     let Some(index) = book_index.get() else {
         return (format!("{raw_target} (no open folder)"), true);
     };
-    let active_path = normalized_doc_path(document_path);
-    if !active_path
-        .as_deref()
-        .is_some_and(|path| index.contains_path(path))
-    {
+    let active_location = current_doc_location(document_location);
+    let Some(active_vfs) = active_location
+        .as_ref()
+        .and_then(|loc| index.relative_path_for(loc))
+    else {
         return (format!("{raw_target} (outside open folder)"), true);
-    }
-    match index.resolve_wikilink(raw_target, active_path.as_deref()) {
+    };
+    match index.resolve_wikilink(raw_target, Some(&active_vfs)) {
         WikilinkResolution::SameDocumentHeading { heading } => (format!("#{heading}"), false),
         WikilinkResolution::ResolvedNote {
             relative_path,
@@ -550,6 +568,8 @@ fn hover_action_button(
         .into_any_element()
 }
 
-pub(super) fn normalized_doc_path(document_path: &Rc<RefCell<Option<PathBuf>>>) -> Option<PathBuf> {
-    document_path.borrow().clone()
+pub(super) fn current_doc_location(
+    document_location: &Rc<RefCell<Option<DocumentLocation>>>,
+) -> Option<DocumentLocation> {
+    document_location.borrow().clone()
 }

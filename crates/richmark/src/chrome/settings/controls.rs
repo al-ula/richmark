@@ -15,11 +15,14 @@ use crate::app::presentation::{
 };
 use crate::document_tab::StatusMetric;
 use crate::frontmatter::{FrontmatterCardView, FrontmatterDisplayMode};
+#[cfg(target_family = "wasm")]
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::label::Label;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{Sizable as _, ThemeMode};
-use gpui_kit::{AnyElement, App, IntoElement, SharedString, WeakEntity, Window};
+use gpui_kit::{AnyElement, App, IntoElement, SharedString, Styled as _, WeakEntity, Window};
 use gpui_rich::model::style::TextAlign;
 
 pub(super) fn render_setting_control(
@@ -65,6 +68,31 @@ pub(super) fn render_setting_control(
                     dispatch_setting(
                         &target_app,
                         AppCommand::SetLaunchTargetsOverrideSession(*checked),
+                        window,
+                        application,
+                    );
+                })
+                .into_any_element()
+        }
+        SettingId::ActiveStorage => {
+            let kind_label = snapshot
+                .directory_location
+                .as_ref()
+                .map(|location| location.kind().label())
+                .unwrap_or("None");
+            Label::new(kind_label).text_xs().into_any_element()
+        }
+        #[cfg(target_family = "wasm")]
+        SettingId::ClearWebStorage => {
+            let target_app = app.clone();
+            Button::new("settings-clear-web-storage")
+                .outline()
+                .small()
+                .label("Clear…")
+                .on_click(move |_, window, application| {
+                    window.close_dialog(application);
+                    crate::chrome::open_clear_web_storage_dialog(
+                        target_app.clone(),
                         window,
                         application,
                     );

@@ -1,18 +1,13 @@
 //! Link navigation history and destination jumping across tabs and book notes.
 
-#[cfg(not(target_family = "wasm"))]
 use super::OpenDestination;
 use crate::RichmarkApp;
 use crate::book::NavigationLocation;
-#[cfg(not(target_family = "wasm"))]
-use crate::directory_tree::normalize_path;
-#[cfg(not(target_family = "wasm"))]
-use crate::document_tab::decode_text_bytes;
-use crate::document_tab::{DocumentTab, resolve_heading_anchor_offset};
+use crate::document_tab::{DocumentTab, decode_text_bytes, resolve_heading_anchor_offset};
+use crate::storage::DocumentLocation;
 use gpui_kit::{App, Context};
 use gpui_rich::model::command::CommandOutcome;
-#[cfg(not(target_family = "wasm"))]
-use std::path::PathBuf;
+use std::sync::Arc;
 
 impl RichmarkApp {
     pub(super) fn jump_to_anchor_in_active_tab(
@@ -45,12 +40,8 @@ impl RichmarkApp {
 
     fn current_navigation_location(&self, context: &App) -> Option<NavigationLocation> {
         let tab = self.active_tab()?;
-        #[cfg(not(target_family = "wasm"))]
-        let path = tab.path().map(normalize_path);
-        #[cfg(target_family = "wasm")]
-        let path = tab.path().map(std::path::Path::to_path_buf);
         Some(NavigationLocation {
-            path,
+            location: tab.location().cloned(),
             tab_id: Some(tab.id()),
             source_offset: tab.cursor_byte_offset(context),
         })
@@ -89,10 +80,9 @@ impl RichmarkApp {
         location: NavigationLocation,
         context: &mut Context<Self>,
     ) -> CommandOutcome {
-        #[cfg(not(target_family = "wasm"))]
-        if let Some(path) = location.path {
-            return self.open_file_path_at_destination(
-                path,
+        if let Some(doc_location) = location.location {
+            return self.open_location_at_destination(
+                doc_location,
                 Some(OpenDestination::SourceOffset(location.source_offset)),
                 false,
                 context,
@@ -115,20 +105,17 @@ impl RichmarkApp {
         CommandOutcome::NoOp
     }
 
-    /// Opens `path` (or focuses an already-open tab) and jumps to `destination` once loaded.
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn open_file_path_at_destination(
+    /// Opens `location` (or focuses an already-open tab) and jumps to `destination` once loaded.
+    pub(crate) fn open_location_at_destination(
         &mut self,
-        path: PathBuf,
+        location: DocumentLocation,
         destination: Option<OpenDestination>,
         preview: bool,
         context: &mut Context<Self>,
     ) -> CommandOutcome {
-        let normalized_target = normalize_path(&path);
-
         if let Some(existing_index) = self.tabs.iter().position(|tab| {
-            tab.path()
-                .is_some_and(|tab_path| normalize_path(tab_path) == normalized_target)
+            tab.location()
+                .is_some_and(|existing| existing.same_document(&location))
         }) {
             if !preview && let Some(tab) = self.tabs.get(existing_index) {
                 tab.promote_preview();
@@ -141,80 +128,134 @@ impl RichmarkApp {
             return CommandOutcome::Executed;
         }
 
-        let read_path = path.clone();
-        context
-            .spawn(async move |weak_app, async_app| {
-                let result = async_app
-                    .background_executor()
-                    .spawn(async move {
-                        let bytes = std::fs::read(&read_path)?;
-                        let read_only = super::super::files::io::is_path_read_only(&read_path);
-                        Ok::<(Vec<u8>, bool), std::io::Error>((bytes, read_only))
-                    })
-                    .await;
-
-                if let Err(error) = weak_app.update(async_app, |app, context| {
-                    if let Some(existing_index) = app.tabs.iter().position(|tab| {
-                        tab.path()
-                            .is_some_and(|tab_path| normalize_path(tab_path) == normalized_target)
-                    }) {
-                        if !preview && let Some(tab) = app.tabs.get(existing_index) {
-                            tab.promote_preview();
-                        }
-                        app.active_tab_index = existing_index;
-                        if let Some(dest) = destination {
-                            app.apply_open_destination_to_active_tab(dest, context);
-                        }
-                        context.notify();
-                        return;
-                    }
-
-                    let (bytes, read_only) = match result {
-                        Ok(loaded) => loaded,
-                        Err(error) => {
-                            app.report_error(
-                                format!("Could not open {}: {error}", path.display()),
-                                context,
-                            );
-                            return;
-                        }
-                    };
-
-                    let title = path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or("Untitled")
-                        .to_string();
-
-                    match decode_text_bytes(bytes) {
-                        Some(source) => {
-                            app.open_document_with_preview(
-                                title,
-                                Some(path),
-                                source,
-                                preview,
-                                read_only,
-                                context,
-                            );
+        if let Some(directory) = self.open_directory.as_ref()
+            && let Some(vfs_path) = location.relative_to(directory.location())
+            && !vfs_path.is_root()
+        {
+            let backend = Arc::clone(directory.backend());
+            let target_location =
+                DocumentLocation::entry(directory.location().clone(), vfs_path.clone());
+            context
+                .spawn(async move |weak_app, async_app| {
+                    let result = backend.read_file(&vfs_path).await;
+                    let _ = weak_app.update(async_app, |app, context| {
+                        if let Some(existing_index) = app.tabs.iter().position(|tab| {
+                            tab.location()
+                                .is_some_and(|existing| existing.same_document(&target_location))
+                        }) {
+                            if !preview && let Some(tab) = app.tabs.get(existing_index) {
+                                tab.promote_preview();
+                            }
+                            app.active_tab_index = existing_index;
                             if let Some(dest) = destination {
                                 app.apply_open_destination_to_active_tab(dest, context);
                             }
+                            context.notify();
+                            return;
                         }
-                        None => {
-                            app.open_binary_tab(title, Some(path.clone()), preview, context);
-                            app.record_recent_file(path);
+
+                        let loaded = match result {
+                            Ok(loaded) => loaded,
+                            Err(error) => {
+                                app.report_error(
+                                    format!(
+                                        "Could not open {}: {error}",
+                                        vfs_path.display_or_root()
+                                    ),
+                                    context,
+                                );
+                                return;
+                            }
+                        };
+                        let title = vfs_path.file_name().unwrap_or("Untitled").to_owned();
+                        match decode_text_bytes(loaded.bytes) {
+                            Some(source) => {
+                                app.open_document_with_preview(
+                                    title,
+                                    Some(target_location),
+                                    source,
+                                    loaded.metadata.revision,
+                                    preview,
+                                    loaded.metadata.read_only,
+                                    context,
+                                );
+                                if let Some(dest) = destination {
+                                    app.apply_open_destination_to_active_tab(dest, context);
+                                }
+                            }
+                            None => {
+                                app.open_binary_tab(title, Some(target_location), preview, context);
+                            }
                         }
+                        app.persist_state_now(context);
+                    });
+                })
+                .detach();
+            return CommandOutcome::Executed;
+        }
+
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(path) = location.native_path() {
+            let read_path = path.clone();
+            context
+                .spawn(async move |weak_app, async_app| {
+                    let result = async_app
+                        .background_executor()
+                        .spawn(async move {
+                            let bytes = std::fs::read(&read_path)?;
+                            let read_only = super::super::files::io::is_path_read_only(&read_path);
+                            Ok::<(Vec<u8>, bool), std::io::Error>((bytes, read_only))
+                        })
+                        .await;
+
+                    if let Err(error) = weak_app.update(async_app, |app, context| {
+                        let (bytes, read_only) = match result {
+                            Ok(loaded) => loaded,
+                            Err(error) => {
+                                app.report_error(
+                                    format!("Could not open {}: {error}", path.display()),
+                                    context,
+                                );
+                                return;
+                            }
+                        };
+                        let title = path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("Untitled")
+                            .to_owned();
+                        match decode_text_bytes(bytes) {
+                            Some(source) => {
+                                app.open_document_with_preview(
+                                    title,
+                                    Some(location),
+                                    source,
+                                    None,
+                                    preview,
+                                    read_only,
+                                    context,
+                                );
+                                if let Some(dest) = destination {
+                                    app.apply_open_destination_to_active_tab(dest, context);
+                                }
+                            }
+                            None => {
+                                app.open_binary_tab(title, Some(location), preview, context);
+                                app.record_recent_file(path);
+                            }
+                        }
+                        app.persist_state_now(context);
+                    }) {
+                        eprintln!("richmark: could not apply opened file: {error}");
                     }
-                    app.persist_state_now(context);
-                }) {
-                    eprintln!("richmark: could not apply opened file: {error}");
-                }
-            })
-            .detach();
-        CommandOutcome::Executed
+                })
+                .detach();
+            return CommandOutcome::Executed;
+        }
+
+        CommandOutcome::NoOp
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn apply_open_destination_to_active_tab(
         &self,
         destination: OpenDestination,

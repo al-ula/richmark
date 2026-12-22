@@ -2,8 +2,12 @@
 
 use crate::RichmarkApp;
 use crate::app::commands::{AppCommand, SidebarPanel, ThemeSelection};
+use crate::chrome::open_move_entry_dialog;
 use crate::frontmatter::{FrontmatterCardView, FrontmatterDisplayMode};
 use crate::slash_commands::InsertCodeBlock;
+#[cfg(not(target_family = "wasm"))]
+use crate::storage::StorageLocation;
+use crate::storage::VfsPath;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ThemeMode;
 use gpui_kit::{Action, App, WeakEntity, Window};
@@ -193,12 +197,14 @@ pub(super) enum LauncherAction {
     #[cfg(not(target_family = "wasm"))]
     OpenDirectory,
     SaveDocument,
-    #[cfg(not(target_family = "wasm"))]
     SaveDocumentAs,
+    #[cfg(target_family = "wasm")]
+    ExportDocument,
     SetReadOnly(bool),
     ReloadFromDisk(u64),
     CloseTab(u64),
-    #[cfg(not(target_family = "wasm"))]
+    RefreshDirectory,
+    MoveActiveFile(VfsPath),
     CloseDirectory,
     SetSourceRevealed(bool),
     SetSidebarOpen(bool),
@@ -248,8 +254,18 @@ pub(super) fn execute_action(
         return;
     };
 
+    if let LauncherAction::MoveActiveFile(from) = action {
+        let known_directories = entity
+            .read(context)
+            .open_directory()
+            .map(|directory| directory.known_directories())
+            .unwrap_or_default();
+        open_move_entry_dialog(app.clone(), from, known_directories, window, context);
+        return;
+    }
+
     entity.update(context, |app, app_context| match action {
-        LauncherAction::OpenSubcommand(_) => {}
+        LauncherAction::OpenSubcommand(_) | LauncherAction::MoveActiveFile(_) => {}
         LauncherAction::NewTab => {
             app.dispatch_command_in_window(AppCommand::NewTab, window, app_context);
         }
@@ -261,11 +277,14 @@ pub(super) fn execute_action(
             app.prompt_open_directory(window, app_context);
         }
         LauncherAction::SaveDocument => {
-            app.dispatch_command(AppCommand::SaveDocument, app_context);
+            app.dispatch_command_in_window(AppCommand::SaveDocument, window, app_context);
         }
-        #[cfg(not(target_family = "wasm"))]
         LauncherAction::SaveDocumentAs => {
-            app.dispatch_command(AppCommand::SaveDocumentAs, app_context);
+            app.dispatch_command_in_window(AppCommand::SaveDocumentAs, window, app_context);
+        }
+        #[cfg(target_family = "wasm")]
+        LauncherAction::ExportDocument => {
+            app.dispatch_command_in_window(AppCommand::ExportDocument, window, app_context);
         }
         LauncherAction::SetReadOnly(read_only) => {
             app.dispatch_command_in_window(AppCommand::SetReadOnly(read_only), window, app_context);
@@ -276,7 +295,9 @@ pub(super) fn execute_action(
         LauncherAction::CloseTab(tab_id) => {
             app.dispatch_command_in_window(AppCommand::CloseTab(tab_id), window, app_context);
         }
-        #[cfg(not(target_family = "wasm"))]
+        LauncherAction::RefreshDirectory => {
+            app.dispatch_command_in_window(AppCommand::RefreshDirectory, window, app_context);
+        }
         LauncherAction::CloseDirectory => {
             app.dispatch_command_in_window(AppCommand::CloseDirectory, window, app_context);
         }
@@ -435,7 +456,11 @@ pub(super) fn execute_action(
         }
         #[cfg(not(target_family = "wasm"))]
         LauncherAction::OpenRecentDirectory(path) => {
-            app.dispatch_command_in_window(AppCommand::OpenDirectory(path), window, app_context);
+            app.dispatch_command_in_window(
+                AppCommand::OpenDirectory(StorageLocation::Native { path }),
+                window,
+                app_context,
+            );
         }
     });
 }

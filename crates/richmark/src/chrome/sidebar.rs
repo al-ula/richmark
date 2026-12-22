@@ -1,8 +1,6 @@
 //! Collapsible sidebar hosting the app-level Files tree and active-tab Outline view.
 
-#[cfg(not(target_family = "wasm"))]
 mod context_menu;
-#[cfg(not(target_family = "wasm"))]
 mod files;
 
 use crate::RichmarkApp;
@@ -10,10 +8,8 @@ use crate::app::commands::{
     ActiveOutlineHeadings, ActiveSidebarPanel, AppCommand, SidebarOpen, SidebarPanel,
 };
 use gpui_kit::component::ActiveTheme as _;
-#[cfg(not(target_family = "wasm"))]
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::scroll::Scrollbar;
-#[cfg(not(target_family = "wasm"))]
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -33,61 +29,39 @@ pub fn render_sidebar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
     let sidebar_bg = context.theme().sidebar;
     let active_panel = app.query(ActiveSidebarPanel, context);
 
-    #[cfg(not(target_family = "wasm"))]
-    let header = {
-        let selected_index = match active_panel {
-            SidebarPanel::Files => 0,
-            SidebarPanel::Outline => 1,
-        };
-        div()
-            .flex_shrink_0()
-            .px_2()
-            .pt_2()
-            .pb_2()
-            .border_b_1()
-            .border_color(border_color)
-            .child(
-                TabBar::new("sidebar-panel-switcher")
-                    .segmented()
-                    .xsmall()
-                    .w_full()
-                    .selected_index(selected_index)
-                    .on_click(context.listener(|this, index: &usize, _window, context| {
-                        let panel = if *index == 0 {
-                            SidebarPanel::Files
-                        } else {
-                            SidebarPanel::Outline
-                        };
-                        this.dispatch_command(AppCommand::SetSidebarPanel(panel), context);
-                    }))
-                    .child(Tab::new().label("Files").flex_1())
-                    .child(Tab::new().label("Outline").flex_1()),
-            )
-            .into_any_element()
+    let selected_index = match active_panel {
+        SidebarPanel::Files => 0,
+        SidebarPanel::Outline => 1,
     };
-
-    #[cfg(target_family = "wasm")]
     let header = div()
         .flex_shrink_0()
-        .px_4()
-        .pt_3()
+        .px_2()
+        .pt_2()
         .pb_2()
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(context.theme().sidebar_foreground)
-        .child("Outline")
+        .border_b_1()
+        .border_color(border_color)
+        .child(
+            TabBar::new("sidebar-panel-switcher")
+                .segmented()
+                .xsmall()
+                .w_full()
+                .selected_index(selected_index)
+                .on_click(context.listener(|this, index: &usize, _window, context| {
+                    let panel = if *index == 0 {
+                        SidebarPanel::Files
+                    } else {
+                        SidebarPanel::Outline
+                    };
+                    this.dispatch_command(AppCommand::SetSidebarPanel(panel), context);
+                }))
+                .child(Tab::new().label("Files").flex_1())
+                .child(Tab::new().label("Outline").flex_1()),
+        )
         .into_any_element();
 
-    #[cfg(not(target_family = "wasm"))]
     let body = match active_panel {
         SidebarPanel::Files => files::render_files_panel(app, context),
         SidebarPanel::Outline => render_outline_panel(app, context),
-    };
-
-    #[cfg(target_family = "wasm")]
-    let body = {
-        let _ = active_panel;
-        render_outline_panel(app, context)
     };
 
     Some(

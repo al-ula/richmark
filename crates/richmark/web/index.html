@@ -88,7 +88,7 @@
     </div>
 
     <script type="module">
-      import init, { dispatch_command_json, query_json, start } from "./pkg/richmark.js";
+      import init, { dispatch_command_json, import_uploaded_file, query_json, start } from "./pkg/richmark.js";
 
       const FONT_SOURCES = [
         {
@@ -210,22 +210,6 @@
         return [primaryBytes, ...otherBytes.filter((bytes) => bytes !== null)];
       }
 
-      function decodeUploadedText(buffer) {
-        const bytes = new Uint8Array(buffer);
-        const sniffLen = Math.min(bytes.length, 8192);
-        for (let index = 0; index < sniffLen; index += 1) {
-          if (bytes[index] === 0) {
-            return null;
-          }
-        }
-        try {
-          // Match the desktop reader: preserve the BOM and reject invalid UTF-8.
-          return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-        } catch (_error) {
-          return null;
-        }
-      }
-
       function openUploadDialog() {
         const input = document.createElement("input");
         input.type = "file";
@@ -235,25 +219,8 @@
             return;
           }
           try {
-            const source = decodeUploadedText(await file.arrayBuffer());
-            if (source === null) {
-              dispatch_command_json(
-                JSON.stringify({
-                  OpenBinaryNotice: {
-                    title: file.name,
-                  },
-                }),
-              );
-            } else {
-              dispatch_command_json(
-                JSON.stringify({
-                  OpenDocument: {
-                    title: file.name,
-                    source,
-                  },
-                }),
-              );
-            }
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            import_uploaded_file(file.name, bytes);
           } catch (error) {
             console.error("Failed to read uploaded file:", error);
           }

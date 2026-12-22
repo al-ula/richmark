@@ -8,7 +8,6 @@ use crate::RichmarkApp;
 use crate::cli::{
     AppearanceOption, LaunchConfig, LaunchFileTarget, SidebarOption, SourceLocation, ViewMode,
 };
-use crate::directory_tree::normalize_path;
 use crate::document_tab::decode_text_bytes;
 use gpui_kit::{AppContext as _, Context, Window};
 use std::path::PathBuf;
@@ -93,7 +92,12 @@ impl RichmarkApp {
         }
 
         if let Some(directory) = config.directory {
-            self.dispatch_command(AppCommand::OpenDirectory(directory), context);
+            self.dispatch_command(
+                AppCommand::OpenDirectory(crate::storage::StorageLocation::Native {
+                    path: directory,
+                }),
+                context,
+            );
         }
 
         if let Some(sidebar) = config.sidebar {
@@ -183,10 +187,10 @@ impl RichmarkApp {
                     file_read_only,
                     location,
                 } => {
-                    let normalized = normalize_path(&path);
+                    let target_location = self.location_for_native_path(path.clone());
                     let existing_index = self.tabs.iter().position(|tab| {
-                        tab.path()
-                            .is_some_and(|tab_path| normalize_path(tab_path) == normalized)
+                        tab.location()
+                            .is_some_and(|existing| existing.same_document(&target_location))
                     });
 
                     if let Some(index) = existing_index {
@@ -195,8 +199,9 @@ impl RichmarkApp {
                         let title = file_title_for_path(&path);
                         self.open_document_with_preview(
                             title,
-                            Some(path),
+                            Some(target_location),
                             source,
+                            None,
                             false,
                             file_read_only || force_read_only,
                             context,
@@ -206,16 +211,16 @@ impl RichmarkApp {
                     self.apply_launch_tab_overrides(view_mode, force_read_only, location, context);
                 }
                 LoadedLaunchTarget::FileBinary { path } => {
-                    let normalized = normalize_path(&path);
+                    let target_location = self.location_for_native_path(path.clone());
                     let existing_index = self.tabs.iter().position(|tab| {
-                        tab.path()
-                            .is_some_and(|tab_path| normalize_path(tab_path) == normalized)
+                        tab.location()
+                            .is_some_and(|existing| existing.same_document(&target_location))
                     });
                     if let Some(index) = existing_index {
                         self.active_tab_index = index;
                     } else {
                         let title = file_title_for_path(&path);
-                        self.open_binary_tab(title, Some(path.clone()), false, context);
+                        self.open_binary_tab(title, Some(target_location), false, context);
                         self.record_recent_file(path);
                     }
                     first_opened_index.get_or_insert(self.active_tab_index);
@@ -230,6 +235,7 @@ impl RichmarkApp {
                         "stdin",
                         None,
                         source,
+                        None,
                         false,
                         force_read_only,
                         context,

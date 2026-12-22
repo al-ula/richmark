@@ -1,13 +1,13 @@
 //! Back/forward navigation history stack for cross-note and heading link jumps.
 
-use std::path::PathBuf;
+use crate::storage::{DocumentLocation, StorageLocation, VfsPath};
 
 const DEFAULT_MAX_HISTORY_ENTRIES: usize = 100;
 
 /// A recorded document location used for back/forward navigation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NavigationLocation {
-    pub path: Option<PathBuf>,
+    pub location: Option<DocumentLocation>,
     pub tab_id: Option<u64>,
     pub source_offset: usize,
 }
@@ -86,20 +86,22 @@ impl NavigationHistory {
         !self.forward_stack.is_empty()
     }
 
-    /// Remaps recorded paths after a file or directory rename.
-    pub fn remap_renamed_paths(&mut self, old_path: &std::path::Path, new_path: &std::path::Path) {
+    /// Remaps recorded locations after a file or directory rename or move inside `storage`.
+    pub fn remap_renamed_paths(
+        &mut self,
+        storage: &StorageLocation,
+        old_path: &VfsPath,
+        new_path: &VfsPath,
+    ) {
         for entry in self
             .back_stack
             .iter_mut()
             .chain(self.forward_stack.iter_mut())
         {
-            let Some(path) = entry.path.as_ref() else {
-                continue;
-            };
-            if path == old_path {
-                entry.path = Some(new_path.to_path_buf());
-            } else if let Ok(suffix) = path.strip_prefix(old_path) {
-                entry.path = Some(new_path.join(suffix));
+            if let Some(location) = entry.location.as_ref()
+                && let Some(remapped) = location.remap_renamed(storage, old_path, new_path)
+            {
+                entry.location = Some(remapped);
             }
         }
     }
