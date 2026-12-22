@@ -1,6 +1,9 @@
 //! Document image [`AssetProvider`] for Richmark tabs on native desktop and WebAssembly.
 
 #[cfg(not(target_family = "wasm"))]
+use crate::book::BookIndexHandle;
+use crate::markdown::codec::decode_wikilink_image_asset_id;
+#[cfg(not(target_family = "wasm"))]
 use gpui_rich::gpui::asset::INITIAL_PROBE_BYTES;
 use gpui_rich::gpui::asset::{
     AssetProvider, ImageAssetData, ImageAssetError, ImageDimensions, infer_image_format,
@@ -23,24 +26,65 @@ use std::pin::Pin;
 pub(crate) struct RichmarkAssetProvider {
     #[cfg(not(target_family = "wasm"))]
     base_dir: Option<PathBuf>,
+    #[cfg(not(target_family = "wasm"))]
+    document_path: Option<PathBuf>,
+    #[cfg(not(target_family = "wasm"))]
+    book_index: BookIndexHandle,
 }
 
 impl RichmarkAssetProvider {
     /// Creates an asset provider rooted at the parent directory of `document_path`, if any.
+    #[allow(dead_code)]
     pub(crate) fn for_document_path(document_path: Option<&Path>) -> Self {
+        Self::for_document_with_book(document_path, BookIndexHandle::new())
+    }
+
+    /// Creates an asset provider with both document-relative resolution and book-wide wikilink
+    /// image resolution.
+    pub(crate) fn for_document_with_book(
+        document_path: Option<&Path>,
+        book_index: BookIndexHandle,
+    ) -> Self {
         #[cfg(not(target_family = "wasm"))]
         {
             let base_dir = document_path
                 .and_then(Path::parent)
                 .filter(|dir| !dir.as_os_str().is_empty())
                 .map(Path::to_path_buf);
-            Self { base_dir }
+            Self {
+                base_dir,
+                document_path: document_path.map(Path::to_path_buf),
+                book_index,
+            }
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = document_path;
+            let _ = (document_path, book_index);
             Self {}
         }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn resolve_file_asset_target(&self, asset_id: &ImageAssetId) -> (PathBuf, ImageAssetId) {
+        let base_dir = self
+            .base_dir
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default();
+        if let Some(wiki_target) = decode_wikilink_image_asset_id(asset_id.as_str()) {
+            if let Some(index) = self.book_index.get()
+                && let Some(entry) =
+                    index.resolve_wikilink_image(wiki_target, self.document_path.as_deref())
+                && let Some(path_str) = entry.absolute_path.to_str()
+                && let Ok(resolved_id) = ImageAssetId::new(path_str)
+            {
+                return (base_dir, resolved_id);
+            }
+            if let Ok(fallback_id) = ImageAssetId::new(wiki_target) {
+                return (base_dir, fallback_id);
+            }
+        }
+        (base_dir, asset_id.clone())
     }
 }
 
@@ -266,6 +310,7 @@ impl AssetProvider for RichmarkAssetProvider {
     ) -> Pin<Box<dyn Future<Output = Result<ImageAssetData, ImageAssetError>> + Send + 'static>>
     {
         let raw = asset_id.as_str().trim();
+        let raw = decode_wikilink_image_asset_id(raw).unwrap_or(raw).trim();
         if is_http_url(raw) {
             let requested_id = asset_id.clone();
             let fallback_id = asset_id.clone();
@@ -275,12 +320,8 @@ impl AssetProvider for RichmarkAssetProvider {
             });
         }
 
-        let base_dir = self
-            .base_dir
-            .clone()
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_default();
-        gpui_rich::gpui::asset::FileAssetProvider::new(base_dir).load_image(asset_id)
+        let (base_dir, resolved_id) = self.resolve_file_asset_target(asset_id);
+        gpui_rich::gpui::asset::FileAssetProvider::new(base_dir).load_image(&resolved_id)
     }
 
     fn probe_image_dimensions(
@@ -290,6 +331,7 @@ impl AssetProvider for RichmarkAssetProvider {
         Box<dyn Future<Output = Result<Option<ImageDimensions>, ImageAssetError>> + Send + 'static>,
     > {
         let raw = asset_id.as_str().trim();
+        let raw = decode_wikilink_image_asset_id(raw).unwrap_or(raw).trim();
         if is_http_url(raw) {
             let requested_id = asset_id.clone();
             let fallback_id = asset_id.clone();
@@ -299,12 +341,9 @@ impl AssetProvider for RichmarkAssetProvider {
             });
         }
 
-        let base_dir = self
-            .base_dir
-            .clone()
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_default();
-        gpui_rich::gpui::asset::FileAssetProvider::new(base_dir).probe_image_dimensions(asset_id)
+        let (base_dir, resolved_id) = self.resolve_file_asset_target(asset_id);
+        gpui_rich::gpui::asset::FileAssetProvider::new(base_dir)
+            .probe_image_dimensions(&resolved_id)
     }
 }
 
@@ -382,6 +421,7 @@ impl AssetProvider for RichmarkAssetProvider {
     ) -> Pin<Box<dyn Future<Output = Result<ImageAssetData, ImageAssetError>> + Send + 'static>>
     {
         let raw = asset_id.as_str().trim();
+        let raw = decode_wikilink_image_asset_id(raw).unwrap_or(raw).trim();
         if raw
             .get(..7)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("file://"))

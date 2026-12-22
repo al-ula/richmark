@@ -137,6 +137,7 @@ impl DocumentTab {
                 )),
                 view_context,
             );
+            let book_index_for_assets = book_index.clone();
             configure_document_view(
                 &mut view,
                 &source_language,
@@ -145,8 +146,9 @@ impl DocumentTab {
                 view_context,
             );
             view.set_asset_provider(
-                Some(Arc::new(RichmarkAssetProvider::for_document_path(
+                Some(Arc::new(RichmarkAssetProvider::for_document_with_book(
                     path.as_deref(),
+                    book_index_for_assets,
                 ))),
                 view_context,
             );
@@ -639,8 +641,9 @@ impl DocumentTab {
         if path_changed && let Some(state) = self.editor_state() {
             *state.document_path.borrow_mut() = self.canonical_path.clone();
             let language = source_language_for_file(self.path.as_deref(), self.title.as_ref());
-            let provider = Arc::new(RichmarkAssetProvider::for_document_path(
+            let provider = Arc::new(RichmarkAssetProvider::for_document_with_book(
                 self.path.as_deref(),
+                state.book_index.clone(),
             ));
             state.document_view.update(context, |view, view_context| {
                 view.set_asset_provider(Some(provider), view_context);
@@ -672,8 +675,9 @@ impl DocumentTab {
         if let Some(state) = self.editor_state() {
             *state.document_path.borrow_mut() = self.canonical_path.clone();
             let language = source_language_for_file(self.path.as_deref(), self.title.as_ref());
-            let provider = Arc::new(RichmarkAssetProvider::for_document_path(
+            let provider = Arc::new(RichmarkAssetProvider::for_document_with_book(
                 self.path.as_deref(),
+                state.book_index.clone(),
             ));
             state.document_view.update(context, |view, view_context| {
                 view.set_asset_provider(Some(provider), view_context);

@@ -10,6 +10,9 @@ use std::ops::Range;
 /// Markdown-specific concepts into `gpui-rich`.
 pub const WIKILINK_SCHEME: &str = "wikilink:";
 
+/// Internal URI scheme used on `ImageAssetId` to identify `![[...]]` wikilink image embeds.
+pub const WIKILINK_IMAGE_SCHEME: &str = "wikilink-image:";
+
 /// Encodes a raw wikilink target (such as `chapters/intro#Setup`) into a `wikilink:` href.
 pub fn encode_wikilink_href(target: &str) -> String {
     format!("{WIKILINK_SCHEME}{}", target.trim())
@@ -18,6 +21,28 @@ pub fn encode_wikilink_href(target: &str) -> String {
 /// Extracts the raw wikilink target from a `wikilink:` href, returning `None` for other links.
 pub fn decode_wikilink_href(href: &str) -> Option<&str> {
     href.strip_prefix(WIKILINK_SCHEME)
+}
+
+/// Encodes a raw wikilink image target (such as `assets/diagram.svg`) into a `wikilink-image:` ID.
+pub fn encode_wikilink_image_asset_id(target: &str) -> String {
+    format!("{WIKILINK_IMAGE_SCHEME}{}", target.trim())
+}
+
+/// Extracts the raw wikilink image target from a `wikilink-image:` asset ID.
+pub fn decode_wikilink_image_asset_id(asset_id: &str) -> Option<&str> {
+    asset_id.strip_prefix(WIKILINK_IMAGE_SCHEME)
+}
+
+/// Returns `true` when `path` ends with a supported raster or SVG image file extension.
+pub fn is_wikilink_image_extension(path: &str) -> bool {
+    let trimmed = path.trim();
+    let Some((_, ext)) = trimmed.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "tif" | "tiff"
+    )
 }
 
 /// Splits a raw wikilink target into `(note_part, optional_heading_part)`.
@@ -164,6 +189,161 @@ fn split_alias_separator(inner: &str) -> (&str, usize, Option<(&str, usize, bool
     (inner, 0, None)
 }
 
+/// Parsed inline wikilink image embed starting at byte 0 of an input slice.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParsedWikilinkImage<'a> {
+    /// Trimmed image target path or filename before any `|` modifier.
+    pub target: &'a str,
+    /// Optional explicit alt text.
+    pub alt: Option<&'a str>,
+    /// Optional explicit display width in CSS pixels.
+    pub width_px: Option<f32>,
+    /// Optional explicit display height in CSS pixels.
+    pub height_px: Option<f32>,
+    /// Byte range of `target` within the input slice.
+    pub target_range: Range<usize>,
+    /// Whether modifiers used escaped pipes (`\|`, GFM table convention).
+    pub escaped_pipe: bool,
+    /// Total bytes consumed from `![[` through `]]` inclusive.
+    pub consumed: usize,
+}
+
+/// Parses a wikilink image embed (`![[target]]`, `![[target|480]]`, `![[target|480x320]]`,
+/// `![[target|Alt text]]`, `![[target|Alt text|480]]`, or `\|` table variants).
+///
+/// Only targets with a supported image extension are parsed so note transclusions (`![[note]]`)
+/// remain untouched literal text.
+pub fn parse_wikilink_image(input: &str) -> Option<ParsedWikilinkImage<'_>> {
+    let after_open = input.strip_prefix("![[")?;
+    let bytes = after_open.as_bytes();
+    let mut cursor = 0usize;
+    let mut close_offset = None;
+
+    while cursor < bytes.len() {
+        match bytes[cursor] {
+            b'\n' | b'\r' | b'[' => return None,
+            b']' => {
+                if bytes.get(cursor + 1) == Some(&b']') {
+                    close_offset = Some(cursor);
+                    break;
+                }
+                return None;
+            }
+            _ => cursor += 1,
+        }
+    }
+
+    let close = close_offset?;
+    let inner = after_open.get(..close)?;
+    if inner.trim().is_empty() {
+        return None;
+    }
+
+    let (raw_target, _, first_rest) = split_alias_separator(inner);
+    let target_trimmed = raw_target.trim();
+    if target_trimmed.is_empty() || !is_wikilink_image_extension(target_trimmed) {
+        return None;
+    }
+
+    let leading_trim = raw_target.len() - raw_target.trim_start().len();
+    let target_start = 3 + leading_trim;
+    let target_end = target_start + target_trimmed.len();
+
+    let mut alt: Option<&str> = None;
+    let mut width_px: Option<f32> = None;
+    let mut height_px: Option<f32> = None;
+    let mut escaped_pipe = false;
+
+    if let Some((after_first, _, first_escaped)) = first_rest {
+        escaped_pipe = first_escaped;
+        let (first_mod, _, second_rest) = split_alias_separator(after_first);
+        if let Some((second_mod, _, second_escaped)) = second_rest {
+            escaped_pipe |= second_escaped;
+            if let Some((w, h)) = parse_wikilink_image_dimensions(second_mod) {
+                let first_trimmed = first_mod.trim();
+                alt = (!first_trimmed.is_empty()).then_some(first_trimmed);
+                width_px = Some(w);
+                height_px = h;
+            } else {
+                let combined = after_first.trim();
+                alt = (!combined.is_empty()).then_some(combined);
+            }
+        } else if let Some((w, h)) = parse_wikilink_image_dimensions(first_mod) {
+            width_px = Some(w);
+            height_px = h;
+        } else {
+            let trimmed_alt = first_mod.trim();
+            alt = (!trimmed_alt.is_empty()).then_some(trimmed_alt);
+        }
+    }
+
+    Some(ParsedWikilinkImage {
+        target: target_trimmed,
+        alt,
+        width_px,
+        height_px,
+        target_range: target_start..target_end,
+        escaped_pipe,
+        consumed: 3 + close + 2,
+    })
+}
+
+/// Formats a wikilink image embed back to Markdown syntax, preserving optional alt text,
+/// CSS pixel dimensions, and escaped pipes (`\|`) when requested.
+pub fn format_wikilink_image_markdown(
+    target: &str,
+    alt: Option<&str>,
+    width_px: Option<f32>,
+    height_px: Option<f32>,
+    escaped_pipe: bool,
+) -> String {
+    let clean_target = target.trim();
+    let separator = if escaped_pipe { "\\|" } else { "|" };
+    let clean_alt = alt.map(str::trim).filter(|text| !text.is_empty());
+    let dim_segment = match (
+        width_px.filter(|&w| w > 0.0),
+        height_px.filter(|&h| h > 0.0),
+    ) {
+        (Some(w), Some(h)) => Some(format!("{}x{}", w.round() as u32, h.round() as u32)),
+        (Some(w), None) => Some(format!("{}", w.round() as u32)),
+        _ => None,
+    };
+
+    let mut out = format!("![[{clean_target}");
+    if let Some(alt_text) = clean_alt {
+        out.push_str(separator);
+        out.push_str(alt_text);
+    }
+    if let Some(dim) = dim_segment {
+        out.push_str(separator);
+        out.push_str(&dim);
+    }
+    out.push_str("]]");
+    out
+}
+
+fn parse_wikilink_image_dimensions(raw: &str) -> Option<(f32, Option<f32>)> {
+    const MAX_DIM: u32 = 10_000;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((w_str, h_str)) = trimmed
+        .split_once('x')
+        .or_else(|| trimmed.split_once('X'))
+        .or_else(|| trimmed.split_once('×'))
+    {
+        let width = w_str.trim().parse::<u32>().ok()?;
+        let height = h_str.trim().parse::<u32>().ok()?;
+        if (1..=MAX_DIM).contains(&width) && (1..=MAX_DIM).contains(&height) {
+            return Some((width as f32, Some(height as f32)));
+        }
+        return None;
+    }
+    let width = trimmed.parse::<u32>().ok()?;
+    ((1..=MAX_DIM).contains(&width)).then_some((width as f32, None))
+}
+
 /// Wikilink occurrence extracted from a full Markdown source document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScannedWikilink {
@@ -182,6 +362,16 @@ pub struct ScannedWikilink {
 /// Scans `source` for all wikilinks outside fenced code blocks, display math blocks, inline code
 /// spans, inline math spans, escaped `\[[`, and `![[` embeds.
 pub fn scan_wikilinks_in_markdown(source: &str) -> Vec<ScannedWikilink> {
+    scan_wikilink_kind_in_markdown(source, false)
+}
+
+/// Scans `source` for all `![[image]]` wikilink embeds outside fenced code blocks, display math
+/// blocks, inline code spans, inline math spans, and escapes.
+pub fn scan_wikilink_images_in_markdown(source: &str) -> Vec<ScannedWikilink> {
+    scan_wikilink_kind_in_markdown(source, true)
+}
+
+fn scan_wikilink_kind_in_markdown(source: &str, images_only: bool) -> Vec<ScannedWikilink> {
     let mut found = Vec::new();
     let mut active_fence: Option<(char, usize)> = None;
     let mut in_display_math = false;
@@ -227,14 +417,19 @@ pub fn scan_wikilinks_in_markdown(source: &str) -> Vec<ScannedWikilink> {
             continue;
         }
 
-        scan_wikilinks_in_line(line, offset, &mut found);
+        scan_wikilinks_in_line(line, offset, images_only, &mut found);
         offset += raw_line.len();
     }
 
     found
 }
 
-fn scan_wikilinks_in_line(line: &str, line_offset: usize, output: &mut Vec<ScannedWikilink>) {
+fn scan_wikilinks_in_line(
+    line: &str,
+    line_offset: usize,
+    images_only: bool,
+    output: &mut Vec<ScannedWikilink>,
+) {
     let bytes = line.as_bytes();
     let mut cursor = 0usize;
 
@@ -272,12 +467,26 @@ fn scan_wikilinks_in_line(line: &str, line_offset: usize, output: &mut Vec<Scann
         }
 
         if rest.starts_with("![[") {
+            if images_only && let Some(parsed) = parse_wikilink_image(rest) {
+                let full_start = line_offset + cursor;
+                output.push(ScannedWikilink {
+                    full_range: full_start..full_start + parsed.consumed,
+                    target_range: full_start + parsed.target_range.start
+                        ..full_start + parsed.target_range.end,
+                    target: parsed.target.to_owned(),
+                    alias: parsed.alt.map(str::to_owned),
+                    escaped_pipe: parsed.escaped_pipe,
+                });
+                cursor += parsed.consumed;
+                continue;
+            }
             // Skip `![[` embed syntax without matching its inner `[[`.
             cursor += 3;
             continue;
         }
 
-        if rest.starts_with("[[")
+        if !images_only
+            && rest.starts_with("[[")
             && let Some(parsed) = parse_wikilink(rest)
         {
             let full_start = line_offset + cursor;

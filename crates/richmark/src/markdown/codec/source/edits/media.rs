@@ -1,4 +1,7 @@
-use super::super::super::links::{decode_wikilink_href, format_wikilink_markdown, parse_wikilink};
+use super::super::super::links::{
+    decode_wikilink_href, decode_wikilink_image_asset_id, format_wikilink_image_markdown,
+    format_wikilink_markdown, parse_wikilink, parse_wikilink_image,
+};
 use gpui_rich::model::source::{SourceBuffer, SourceEdit};
 use gpui_rich::model::style::LinkTarget;
 use std::ops::Range;
@@ -10,20 +13,32 @@ pub(super) fn plan_markdown_image_edit(
     replacement: Option<(&str, &str)>,
 ) -> Option<Vec<SourceEdit>> {
     let text = source.text();
-    let range = expand_markdown_image_range(text, selection)?;
+    let expanded = expand_markdown_image_range(text, selection)?;
     let next_text = match replacement {
         Some((asset_id, alt)) => {
-            let escaped_alt = alt.replace('[', "\\[").replace(']', "\\]");
-            if asset_id.contains(char::is_whitespace) || asset_id.contains(['(', ')']) {
-                format!("![{escaped_alt}](<{asset_id}>)")
+            if let Some(wiki_target) = decode_wikilink_image_asset_id(asset_id) {
+                let (width_px, height_px, escaped_pipe) =
+                    expanded.wikilink_meta.unwrap_or((None, None, false));
+                format_wikilink_image_markdown(
+                    wiki_target,
+                    (!alt.trim().is_empty()).then_some(alt),
+                    width_px,
+                    height_px,
+                    escaped_pipe,
+                )
             } else {
-                format!("![{escaped_alt}]({asset_id})")
+                let escaped_alt = alt.replace('[', "\\[").replace(']', "\\]");
+                if asset_id.contains(char::is_whitespace) || asset_id.contains(['(', ')']) {
+                    format!("![{escaped_alt}](<{asset_id}>)")
+                } else {
+                    format!("![{escaped_alt}]({asset_id})")
+                }
             }
         }
         None => String::new(),
     };
     Some(vec![SourceEdit {
-        range,
+        range: expanded.range,
         text: next_text,
     }])
 }
@@ -72,19 +87,50 @@ struct ExpandedLink {
     escaped_pipe: bool,
 }
 
-fn expand_markdown_image_range(text: &str, selection: Range<usize>) -> Option<Range<usize>> {
+struct ExpandedImage {
+    range: Range<usize>,
+    wikilink_meta: Option<(Option<f32>, Option<f32>, bool)>,
+}
+
+fn expand_markdown_image_range(text: &str, selection: Range<usize>) -> Option<ExpandedImage> {
     let current = text.get(selection.clone())?;
+    if let Some(parsed) = parse_wikilink_image(current)
+        && parsed.consumed == current.len()
+    {
+        return Some(ExpandedImage {
+            range: selection,
+            wikilink_meta: Some((parsed.width_px, parsed.height_px, parsed.escaped_pipe)),
+        });
+    }
     if current.starts_with("![") && (current.ends_with(')') || current.ends_with(']')) {
-        return Some(selection);
+        return Some(ExpandedImage {
+            range: selection,
+            wikilink_meta: None,
+        });
     }
     let before = text.get(..selection.start)?;
+    if let Some(open) = before.rfind("![[")
+        && let Some(after) = text.get(open..)
+        && let Some(parsed) = parse_wikilink_image(after)
+    {
+        let end = open + parsed.consumed;
+        if end >= selection.end {
+            return Some(ExpandedImage {
+                range: open..end,
+                wikilink_meta: Some((parsed.width_px, parsed.height_px, parsed.escaped_pipe)),
+            });
+        }
+    }
     let open = before.rfind("![")?;
     let after = text.get(open..)?;
     let close_bracket = after.find("](")?;
     let rest = after.get(close_bracket + 2..)?;
     let close_paren = rest.find(')')?;
     let end = open + close_bracket + 2 + close_paren + 1;
-    (end >= selection.end).then_some(open..end)
+    (end >= selection.end).then_some(ExpandedImage {
+        range: open..end,
+        wikilink_meta: None,
+    })
 }
 
 fn expand_markdown_link_range(text: &str, selection: Range<usize>) -> Option<ExpandedLink> {

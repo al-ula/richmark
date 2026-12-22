@@ -301,6 +301,13 @@ fn estimate_inline_media_height(
         has_image = true;
         let (mut width, mut height) = if *width_pt > 0.0 && *height_pt > 0.0 {
             (pt_to_px(*width_pt, zoom), pt_to_px(*height_pt, zoom))
+        } else if *width_pt > 0.0 {
+            let target_w = pt_to_px(*width_pt, zoom);
+            let aspect = image_dimensions
+                .get(asset_id)
+                .filter(|size| size.width > 0.0 && size.height > 0.0)
+                .map_or(150.0 / 240.0, |size| size.height / size.width);
+            (target_w, (target_w * aspect).max(1.0))
         } else if let Some(size) = image_dimensions.get(asset_id) {
             (size.width * zoom, size.height * zoom)
         } else {

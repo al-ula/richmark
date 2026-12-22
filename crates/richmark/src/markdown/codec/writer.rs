@@ -1,5 +1,8 @@
 use crate::frontmatter::{FRONTMATTER_KIND, FrontmatterData};
-use crate::markdown::codec::{MarkdownCodecConfig, decode_wikilink_href, format_wikilink_markdown};
+use crate::markdown::codec::{
+    MarkdownCodecConfig, decode_wikilink_href, decode_wikilink_image_asset_id,
+    format_wikilink_image_markdown, format_wikilink_markdown,
+};
 use gpui_rich::model::anchors::{AnchorId, FOOTNOTE_BODY_KIND, footnote_reference_id_from_payload};
 use gpui_rich::model::block::{
     BlockId, BlockKind, BlockNode, Document, ListId, ListKind, TableBlock, block_kinds,
@@ -357,12 +360,32 @@ fn encode_markdown_inline(
                 && let Some(entry) = content.object_at(abs_idx)
             {
                 match &entry.object {
-                    InlineObject::Image { asset_id, alt, .. } => {
-                        inner.push_str("![");
-                        inner.push_str(alt);
-                        inner.push_str("](");
-                        inner.push_str(&format_markdown_destination(asset_id.as_str()));
-                        inner.push(')');
+                    InlineObject::Image {
+                        asset_id,
+                        alt,
+                        width_pt,
+                        height_pt,
+                        ..
+                    } => {
+                        if config.wikilinks
+                            && let Some(target) = decode_wikilink_image_asset_id(asset_id.as_str())
+                        {
+                            let width_px = (*width_pt > 0.0).then_some(*width_pt * (4.0 / 3.0));
+                            let height_px = (*height_pt > 0.0).then_some(*height_pt * (4.0 / 3.0));
+                            inner.push_str(&format_wikilink_image_markdown(
+                                target,
+                                (!alt.is_empty()).then_some(alt.as_str()),
+                                width_px,
+                                height_px,
+                                false,
+                            ));
+                        } else {
+                            inner.push_str("![");
+                            inner.push_str(alt);
+                            inner.push_str("](");
+                            inner.push_str(&format_markdown_destination(asset_id.as_str()));
+                            inner.push(')');
+                        }
                     }
                     InlineObject::SmartChip { label, .. } => {
                         inner.push_str(label);

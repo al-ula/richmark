@@ -299,11 +299,19 @@ impl RichDocumentView {
                             best_prefix = Some((detected, vec![provider_index]));
                         }
                         Some((current, indices)) => {
-                            if detected.trigger_start > current.trigger_start {
+                            let detected_rank = (
+                                detected.query_start,
+                                detected.query_start.saturating_sub(detected.trigger_start),
+                            );
+                            let current_rank = (
+                                current.query_start,
+                                current.query_start.saturating_sub(current.trigger_start),
+                            );
+                            if detected_rank > current_rank {
                                 *current = detected;
                                 indices.clear();
                                 indices.push(provider_index);
-                            } else if detected.trigger_start == current.trigger_start
+                            } else if detected_rank == current_rank
                                 && detected.trigger == current.trigger
                                 && !indices.contains(&provider_index)
                             {

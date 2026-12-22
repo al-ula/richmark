@@ -1,3 +1,6 @@
+mod detail;
+
+use self::detail::{DETAIL_CARD_WIDTH_PX, build_detail_card};
 use super::*;
 
 /// Evaluates whether a key action should be consumed by an active completion session.
@@ -60,6 +63,7 @@ pub(crate) fn build_completion_overlay_spec(
                 context.theme,
                 context.view.clone(),
                 window,
+                cx,
             )
         },
     )
@@ -142,6 +146,7 @@ fn build_default_completion_menu(
     theme: &RichTheme,
     view: Entity<RichDocumentView>,
     window: &Window,
+    cx: &mut App,
 ) -> AnyElement {
     let viewport = window.viewport_size();
     let max_menu_width = px(session.menu_width).min(viewport.width.max(px(1.0)));
@@ -306,7 +311,11 @@ fn build_default_completion_menu(
         .flex()
         .flex_col();
 
-    if session.header_title.starts_with('/') {
+    let show_breadcrumb_header = match &session.trigger {
+        CompletionTriggerKind::Prefix(prefix) => session.header_title.starts_with(prefix.as_ref()),
+        _ => session.header_title.starts_with('/'),
+    };
+    if show_breadcrumb_header {
         list = list.child(
             div()
                 .px(px(pad_sm))
@@ -336,48 +345,13 @@ fn build_default_completion_menu(
     let side_detail = session
         .selected_item()
         .and_then(|entry| entry.item.detail.as_ref());
+    let wide_enough_for_detail = f32::from(viewport.width)
+        >= f32::from(max_menu_width) + DETAIL_CARD_WIDTH_PX + pad_sm + 16.0;
 
-    if let Some(detail) = side_detail {
-        let mut detail_card = div()
-            .w(px(220.0))
-            .p(px((pad_sm * 1.25).max(8.0)))
-            .font_family(theme.ui.font_family.clone())
-            .rounded(px(theme.ui.popover_radius))
-            .bg(theme.ui.popover_background)
-            .border_1()
-            .border_color(theme.ui.popover_border)
-            .shadow(shadow)
-            .flex()
-            .flex_col()
-            .gap(px((pad_xs * 1.25).max(4.0)))
-            .child(
-                div()
-                    .text_size(px(text_sm))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.canvas.text)
-                    .child(detail.title.clone()),
-            )
-            .child(
-                div()
-                    .text_size(px(text_xs))
-                    .text_color(theme.canvas.muted_text)
-                    .child(detail.description.clone()),
-            );
-
-        if let Some(preview) = &detail.preview {
-            detail_card = detail_card.child(
-                div()
-                    .p(px((pad_sm * 0.875).max(6.0)))
-                    .rounded(px(theme.ui.card_radius))
-                    .bg(theme.ui.card_background)
-                    .border_1()
-                    .border_color(theme.ui.card_border)
-                    .text_size(px(text_xs))
-                    .text_color(theme.canvas.text)
-                    .child(preview.clone()),
-            );
-        }
-
+    if let Some(detail) = side_detail
+        && wide_enough_for_detail
+    {
+        let detail_card = build_detail_card(detail, theme, &view, cx);
         return div()
             .flex()
             .items_start()

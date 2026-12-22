@@ -1,5 +1,8 @@
-//! Wikilink `[[` caret completion provider and custom hover popup renderer.
+//! Wikilink `[[` and `![[` image embed caret completion providers and custom hover popup.
 
+mod image_completion;
+
+use self::image_completion::WikilinkImageCompletionProvider;
 use crate::book::{BookIndexHandle, WikilinkResolution};
 use crate::document_tab::{extract_outline_headings, resolve_heading_anchor_offset};
 use crate::markdown::codec::{
@@ -58,6 +61,12 @@ impl ExtensionPlugin for WikilinkExtension {
             self.book_index.clone(),
         );
         view.register_completion_provider(provider)?;
+
+        let image_provider = WikilinkImageCompletionProvider::new(
+            Rc::clone(&self.document_path),
+            self.book_index.clone(),
+        );
+        view.register_completion_provider(image_provider)?;
 
         let hover_doc_path = self.document_path;
         let hover_book_index = self.book_index;
@@ -541,6 +550,6 @@ fn hover_action_button(
         .into_any_element()
 }
 
-fn normalized_doc_path(document_path: &Rc<RefCell<Option<PathBuf>>>) -> Option<PathBuf> {
+pub(super) fn normalized_doc_path(document_path: &Rc<RefCell<Option<PathBuf>>>) -> Option<PathBuf> {
     document_path.borrow().clone()
 }

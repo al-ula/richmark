@@ -12,7 +12,10 @@ use self::image_view::ImagePickerView;
 use self::link_view::LinkPickerView;
 use crate::book::BookIndexHandle;
 use crate::document_tab::{extract_outline_headings, heading_slug};
-use crate::markdown::codec::{decode_wikilink_href, encode_wikilink_href};
+use crate::markdown::codec::{
+    decode_wikilink_href, decode_wikilink_image_asset_id, encode_wikilink_href,
+    encode_wikilink_image_asset_id,
+};
 use crate::slash_commands::{InsertImage, InsertLink};
 use gpui_kit::{AppContext as _, Context, Entity, IntoElement as _};
 use gpui_rich::gpui::{
@@ -301,14 +304,22 @@ pub(super) fn commit_image(
     if url.is_empty() {
         return;
     }
+    let is_wikilink_image = edit_target
+        .and_then(|target| decode_wikilink_image_asset_id(&target.source))
+        .is_some();
     let alt = alt.trim();
-    let effective_alt = if alt.is_empty() {
+    let effective_alt = if alt.is_empty() && !is_wikilink_image {
         fallback_image_alt(url)
     } else {
         alt.to_owned()
     };
     if let Some(target) = edit_target {
-        if let Ok(asset_id) = ImageAssetId::new(url) {
+        let encoded_source = if is_wikilink_image {
+            encode_wikilink_image_asset_id(url)
+        } else {
+            url.to_owned()
+        };
+        if let Ok(asset_id) = ImageAssetId::new(&encoded_source) {
             document_view.dispatch_command(
                 RichCommand::UpdateInlineImage {
                     block_id: target.block_id,

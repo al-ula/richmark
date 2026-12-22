@@ -92,6 +92,13 @@ impl RichmarkApp {
                         return;
                     }
                     app.book_index.set(Some(Arc::new(index)));
+                    for tab in &app.tabs {
+                        if let Some(view) = tab.document_view() {
+                            view.update(context, |view, view_context| {
+                                view.clear_asset_cache(view_context);
+                            });
+                        }
+                    }
                     app.notify_all_editor_views(context);
                     context.notify();
                 }) {

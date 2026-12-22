@@ -468,11 +468,14 @@ https://example.com/a&amp; mailto:dev@example.com [ref][nextline]\n\n\
 #[test]
 fn wikilink_codec_source_projection_and_edit_roundtrip() {
     use gpui_rich::model::command::RichCommand;
+    use gpui_rich::model::inline::{ImageAssetId, InlineObject};
     use gpui_rich::model::source::{SourceBuffer, SourcePresentation};
     use gpui_rich::model::style::LinkTarget;
-    use richmark::markdown::codec::{MarkdownSourcePresentation, encode_wikilink_href};
+    use richmark::markdown::codec::{
+        MarkdownSourcePresentation, encode_wikilink_href, encode_wikilink_image_asset_id,
+    };
 
-    let markdown = "See [[chapters/intro]], [[chapters/intro#Setup|Start Here]], [[#Local]], `[[code]]`, \\[[esc]], and ![[img.png]].";
+    let markdown = "See [[chapters/intro]], [[chapters/intro#Setup|Start Here]], [[#Local]], `[[code]]`, \\[[esc]], ![[other-note]], ![[img.png]], and ![[assets/arch.svg|Flow|480]].";
     let encoded = EncodedDocument::<MarkdownFormat>::from_raw(markdown);
     let doc = MarkdownCodec.decode(&encoded).expect("decode wikilinks");
     let inline = doc.blocks()[0].kind().inline_content().expect("paragraph");
@@ -495,7 +498,29 @@ fn wikilink_codec_source_projection_and_edit_roundtrip() {
     );
     assert!(inline.text.contains("[[code]]"));
     assert!(inline.text.contains("[[esc]]"));
-    assert!(inline.text.contains("![[img.png]]"));
+    assert!(inline.text.contains("![[other-note]]"));
+
+    let images: Vec<(&str, &str, f32, f32)> = inline
+        .objects
+        .iter()
+        .filter_map(|entry| match &entry.object {
+            InlineObject::Image {
+                asset_id,
+                alt,
+                width_pt,
+                height_pt,
+                ..
+            } => Some((asset_id.as_str(), alt.as_str(), *width_pt, *height_pt)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        images,
+        vec![
+            ("wikilink-image:img.png", "", 0.0, 0.0),
+            ("wikilink-image:assets/arch.svg", "Flow", 360.0, 0.0),
+        ]
+    );
 
     let re_encoded = MarkdownCodec.encode(&doc).expect("encode wikilinks");
     assert!(re_encoded.as_str().contains("[[chapters/intro]]"));
@@ -505,6 +530,33 @@ fn wikilink_codec_source_projection_and_edit_roundtrip() {
             .contains("[[chapters/intro#Setup|Start Here]]")
     );
     assert!(re_encoded.as_str().contains("[[#Local]]"));
+    assert!(re_encoded.as_str().contains("![[img.png]]"));
+    assert!(
+        re_encoded
+            .as_str()
+            .contains("![[assets/arch.svg|Flow|480]]")
+    );
+
+    // Updating a wikilink image in source mode preserves `![[...]]` syntax and dimensions.
+    let img_source = SourceBuffer::new("Diagram ![[assets/arch.svg|480]] here.".to_owned());
+    let img_start = img_source.text().find("![[").expect("img start");
+    let img_end = img_start + "![[assets/arch.svg|480]]".len();
+    let img_edit = MarkdownSourcePresentation::default()
+        .with_paragraph_mode(true)
+        .plan_edit(
+            &img_source,
+            img_start..img_end,
+            &RichCommand::UpdateInlineImage {
+                block_id: gpui_rich::model::block::BlockId(0),
+                object_id: gpui_rich::model::inline::InlineObjectId(0),
+                asset_id: ImageAssetId::new(&encode_wikilink_image_asset_id("assets/v2.svg"))
+                    .expect("asset id"),
+                alt: "Updated".to_owned(),
+            },
+        )
+        .expect("plan wikilink image edit");
+    assert_eq!(img_edit.len(), 1);
+    assert_eq!(img_edit[0].text, "![[assets/v2.svg|Updated|480]]");
 
     // Source projection hides `[[` / `[[target|` and `]]` while preserving exact source offsets.
     let mut presentation = MarkdownSourcePresentation::default().with_paragraph_mode(true);

@@ -15,7 +15,7 @@ use crate::gpui::theme::RichTheme;
 use crate::gpui::view::RichDocumentView;
 use crate::model::block::{BlockId, BlockKind};
 use crate::model::command::{CommandEffectKind, CommandOutcome, RichCommand};
-use crate::model::inline::InlineObject;
+use crate::model::inline::{ImageAssetId, InlineObject};
 use crate::model::selection::{Affinity, DocumentSelection};
 use crate::model::style::SharedStr;
 use gpui_kit::base::{Scrollbar, ScrollbarAxis, ScrollbarMode};
@@ -206,6 +206,7 @@ pub struct CompletionDetail {
     pub title: String,
     pub description: String,
     pub preview: Option<String>,
+    pub image: Option<ImageAssetId>,
 }
 
 impl CompletionDetail {
@@ -215,12 +216,19 @@ impl CompletionDetail {
             title: title.into(),
             description: description.into(),
             preview: None,
+            image: None,
         }
     }
 
     /// Attaches an optional preview snippet box to the side detail card.
     pub fn with_preview(mut self, preview: impl Into<String>) -> Self {
         self.preview = Some(preview.into());
+        self
+    }
+
+    /// Attaches an optional image preview resolved through the view's asset pipeline.
+    pub fn with_image(mut self, asset_id: ImageAssetId) -> Self {
+        self.image = Some(asset_id);
         self
     }
 }

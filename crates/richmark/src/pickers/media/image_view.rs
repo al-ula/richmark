@@ -5,6 +5,7 @@ use super::chrome::{
     AutocompletePrefix, render_autocomplete_list, render_autocomplete_row, render_picker_shell,
 };
 use super::{IMAGE_PICKER_OVERLAY_ID, commit_image};
+use crate::markdown::codec::{decode_wikilink_image_asset_id, encode_wikilink_image_asset_id};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Theme as BaseTheme;
 use gpui_kit::component::Icon;
@@ -71,9 +72,17 @@ impl ImagePickerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let is_wikilink_image = edit_target
+            .as_ref()
+            .and_then(|target| decode_wikilink_image_asset_id(&target.source))
+            .is_some();
         let initial_src = edit_target
             .as_ref()
-            .map(|target| target.source.clone())
+            .map(|target| {
+                decode_wikilink_image_asset_id(&target.source)
+                    .unwrap_or(&target.source)
+                    .to_owned()
+            })
             .unwrap_or_default();
         let initial_alt = edit_target
             .as_ref()
@@ -147,7 +156,10 @@ impl ImagePickerView {
             _subscriptions: vec![source_sub, alt_sub],
         };
         let initial_query = picker.source_input.read(cx).value().to_string();
-        picker.schedule_path_candidates(initial_query, cx);
+        picker.schedule_path_candidates(initial_query.clone(), cx);
+        if is_wikilink_image && !initial_query.is_empty() {
+            picker.schedule_preview(initial_query, false, cx);
+        }
         picker
     }
 
@@ -313,7 +325,17 @@ impl ImagePickerView {
             return;
         }
 
-        let Ok(asset_id) = ImageAssetId::new(&trimmed) else {
+        let is_wikilink_image = self
+            .edit_target
+            .as_ref()
+            .and_then(|target| decode_wikilink_image_asset_id(&target.source))
+            .is_some();
+        let asset_source = if is_wikilink_image {
+            encode_wikilink_image_asset_id(&trimmed)
+        } else {
+            trimmed.clone()
+        };
+        let Ok(asset_id) = ImageAssetId::new(&asset_source) else {
             self.preview = ImagePreviewState::Error;
             self._preview_task = None;
             return;

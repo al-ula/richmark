@@ -12,7 +12,7 @@ fn slash_commands_commit_to_markdown_in_one_undo_step() {
     use gpui_kit::{App, AppContext as _, WindowOptions};
     use gpui_rich::gpui::overlay::OverlayId;
     use gpui_rich::gpui::view::RichDocumentView;
-    use gpui_rich::gpui::view::{Enter, register_default_keybindings};
+    use gpui_rich::gpui::view::{Enter, Indent, register_default_keybindings};
     use gpui_rich::model::command::{CommandOutcome, RichCommand};
     use gpui_rich::model::source::SourceBuffer;
 
@@ -21,6 +21,10 @@ fn slash_commands_commit_to_markdown_in_one_undo_step() {
             gpui_kit::init(application);
             register_default_keybindings(application);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let shared_doc_path = std::rc::Rc::new(std::cell::RefCell::new(None));
+                let shared_book_index = crate::book::BookIndexHandle::new();
+                let doc_path_for_view = std::rc::Rc::clone(&shared_doc_path);
+                let book_index_for_view = shared_book_index.clone();
                 let (window, editor) = gpui_kit::open_window(
                     WindowOptions::default(),
                     application,
@@ -37,8 +41,8 @@ fn slash_commands_commit_to_markdown_in_one_undo_step() {
                             configure_document_view(
                                 &mut editor,
                                 "markdown",
-                                std::rc::Rc::new(std::cell::RefCell::new(None)),
-                                crate::book::BookIndexHandle::new(),
+                                doc_path_for_view,
+                                book_index_for_view,
                                 context,
                             );
                             editor
@@ -168,6 +172,39 @@ fn slash_commands_commit_to_markdown_in_one_undo_step() {
                     assert_eq!(
                         editor.source_buffer().expect("source").text(),
                         "# Overview\n\n[[#Overview]]",
+                    );
+                });
+
+                // Wikilink image completion (`![[`) beats `[[` at the same query start, supports
+                // `Tab` into `|` modifier mode, and commits `![[path|width]]`.
+                let book_root = std::path::PathBuf::from("/book");
+                *shared_doc_path.borrow_mut() = Some(book_root.join("chapters/intro.md"));
+                shared_book_index.set(Some(std::sync::Arc::new(
+                    crate::book::BookIndex::from_sources_with_images(
+                        book_root.clone(),
+                        vec![(book_root.join("chapters/intro.md"), "# Overview\n".to_owned())],
+                        vec![book_root.join("chapters/assets/arch.svg")],
+                    ),
+                )));
+                window
+                    .update(application, |_, window, application| {
+                        let focus = editor.read(application).focus_handle.clone();
+                        window.focus(&focus, application);
+                        editor.update(application, |editor, context| {
+                            editor.set_source_buffer(SourceBuffer::new("![[ar".to_owned()), context);
+                            editor.select_source(5, 5, context);
+                            assert!(editor.trigger_completion(context));
+                        });
+                        window.draw(application).clear(application);
+                        focus.dispatch_action(&Indent, window, application);
+                        window.draw(application).clear(application);
+                        focus.dispatch_action(&Enter, window, application);
+                    })
+                    .expect("accept wikilink image completion with tab modifier");
+                editor.update(application, |editor, _context| {
+                    assert_eq!(
+                        editor.source_buffer().expect("source").text(),
+                        "![[chapters/assets/arch.svg|320]]",
                     );
                 });
             }));

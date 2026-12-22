@@ -5,8 +5,9 @@ use self::delimiters::parse_code_span;
 pub(super) use self::entities::{decode_entities_in_string, parse_html_entity};
 use super::MarkdownCodecConfig;
 use super::links::{
-    FootnoteTarget, MarkdownLinkContext, normalize_label, parse_angle_autolink,
-    parse_bare_autolink, parse_footnote_reference, parse_link_or_image, parse_wikilink,
+    FootnoteTarget, MarkdownLinkContext, encode_wikilink_image_asset_id, normalize_label,
+    parse_angle_autolink, parse_bare_autolink, parse_footnote_reference, parse_link_or_image,
+    parse_wikilink, parse_wikilink_image,
 };
 use gpui_rich::model::anchors::footnote_reference;
 use gpui_rich::model::extensions::equation::{InlineEquationData, InlineEquationSpec};
@@ -373,9 +374,30 @@ pub(super) fn parse_markdown_inline_into(
                 continue;
             }
         } else if config.wikilinks && rest.starts_with("![[") {
-            // Keep `![[` out of scope as literal text so its inner `[[` is not parsed as a wikilink.
-            cursor += 3;
-            continue;
+            if let Some(parsed) = parse_wikilink_image(rest)
+                && let Ok(asset_id) =
+                    ImageAssetId::new(&encode_wikilink_image_asset_id(parsed.target))
+            {
+                let width_pt = parsed.width_px.map_or(0.0, |px| px * 0.75);
+                let height_pt = parsed.height_px.map_or(0.0, |px| px * 0.75);
+                let alt = parsed.alt.unwrap_or("").to_owned();
+                flush_literal(output, literal_start, cursor);
+                output.object(offset..offset + parsed.consumed, active_style, || {
+                    InlineObject::Image {
+                        asset_id,
+                        alt,
+                        width_pt,
+                        height_pt,
+                        valign: InlineVAlign::Baseline,
+                    }
+                });
+                parsed.consumed
+            } else {
+                // Keep non-image `![[` (such as note transclusions) as literal text so its
+                // inner `[[` is not parsed as a regular wikilink.
+                cursor += 3;
+                continue;
+            }
         } else if !failed.no_rbracket
             && rest.starts_with("![")
             && let Some((alt, target, consumed)) = parse_link_or_image(rest, 2, links)

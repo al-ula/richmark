@@ -3,8 +3,11 @@ mod wikilinks;
 
 pub(super) use self::autolinks::{parse_angle_autolink, parse_bare_autolink};
 pub use self::wikilinks::{
-    ParsedWikilink, ScannedWikilink, WIKILINK_SCHEME, decode_wikilink_href, encode_wikilink_href,
-    format_wikilink_markdown, parse_wikilink, scan_wikilinks_in_markdown, split_wikilink_target,
+    ParsedWikilink, ParsedWikilinkImage, ScannedWikilink, WIKILINK_IMAGE_SCHEME, WIKILINK_SCHEME,
+    decode_wikilink_href, decode_wikilink_image_asset_id, encode_wikilink_href,
+    encode_wikilink_image_asset_id, format_wikilink_image_markdown, format_wikilink_markdown,
+    is_wikilink_image_extension, parse_wikilink, parse_wikilink_image,
+    scan_wikilink_images_in_markdown, scan_wikilinks_in_markdown, split_wikilink_target,
 };
 use super::MarkdownCodecConfig;
 use super::inline::decode_entities_in_string;

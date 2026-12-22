@@ -159,6 +159,57 @@ fn maintains_backlink_graph_and_rewrites_on_file_and_folder_rename() {
 }
 
 #[test]
+fn resolves_and_rewrites_wikilink_images() {
+    let root = PathBuf::from("/book");
+    let index = BookIndex::from_sources_with_images(
+        root.clone(),
+        vec![(root.join("chapters/intro.md"), "# Intro\n".to_owned())],
+        vec![
+            root.join("chapters/assets/flow.svg"),
+            root.join("assets/logo.png"),
+        ],
+    );
+    let active = root.join("chapters/intro.md");
+
+    assert_eq!(
+        index
+            .resolve_wikilink_image("flow.svg", Some(&active))
+            .map(|entry| entry.relative_path.as_str()),
+        Some("chapters/assets/flow.svg")
+    );
+    assert_eq!(
+        index
+            .resolve_wikilink_image("assets/logo.png", Some(&active))
+            .map(|entry| entry.relative_path.as_str()),
+        Some("assets/logo.png")
+    );
+    assert_eq!(
+        index
+            .resolve_wikilink_image("./assets/flow.svg", Some(&active))
+            .map(|entry| entry.relative_path.as_str()),
+        Some("chapters/assets/flow.svg")
+    );
+
+    let mappings = compute_rename_mappings(
+        &index,
+        &root.join("chapters/assets/flow.svg"),
+        &root.join("chapters/assets/pipeline.svg"),
+    );
+    let (_, updated, count) = plan_wikilink_rewrites_in_source(
+        "Diagram ![[flow.svg|480]] and ![[chapters/assets/flow.svg|Alt|320]].\n",
+        &active,
+        &index,
+        &mappings,
+    )
+    .expect("expected image embed rewrites");
+    assert_eq!(count, 2);
+    assert_eq!(
+        updated,
+        "Diagram ![[chapters/assets/pipeline.svg|480]] and ![[chapters/assets/pipeline.svg|Alt|320]].\n"
+    );
+}
+
+#[test]
 fn navigation_history_tracks_back_and_forward_jumps() {
     let mut history = NavigationHistory::new(4);
     let loc_a = NavigationLocation {

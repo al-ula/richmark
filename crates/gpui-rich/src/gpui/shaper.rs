@@ -186,28 +186,34 @@ impl<'window, 'registry> GpuiShaper<'window, 'registry> {
                         pt_to_px(*height_pt, zoom),
                         *valign,
                     )
-                } else if let Some(LoadedAsset::Ready(render_image)) =
-                    self.image_assets.and_then(|assets| assets.get(asset_id))
-                {
-                    let native = render_image.size(0);
-                    let native_w = native.width.0 as f32;
-                    let native_h = native.height.0 as f32;
-                    if native_w > 0.0 && native_h > 0.0 {
-                        InlineBoxMetrics::new(native_w * zoom, native_h * zoom, *valign)
-                    } else {
-                        InlineBoxMetrics::new(pt_to_px(240.0, zoom), pt_to_px(150.0, zoom), *valign)
-                    }
-                } else if let Some(dimensions) = self
-                    .image_dimensions
-                    .and_then(|dimensions| dimensions.get(asset_id))
-                {
-                    InlineBoxMetrics::new(
-                        dimensions.width * zoom,
-                        dimensions.height * zoom,
-                        *valign,
-                    )
                 } else {
-                    InlineBoxMetrics::new(pt_to_px(240.0, zoom), pt_to_px(150.0, zoom), *valign)
+                    let native = self
+                        .image_assets
+                        .and_then(|assets| assets.get(asset_id))
+                        .and_then(|loaded| match loaded {
+                            LoadedAsset::Ready(image) => {
+                                let size = image.size(0);
+                                let (w, h) = (size.width.0 as f32, size.height.0 as f32);
+                                (w > 0.0 && h > 0.0).then_some((w, h))
+                            }
+                            _ => None,
+                        })
+                        .or_else(|| {
+                            self.image_dimensions
+                                .and_then(|dimensions| dimensions.get(asset_id))
+                                .filter(|dim| dim.width > 0.0 && dim.height > 0.0)
+                                .map(|dim| (dim.width, dim.height))
+                        });
+                    let (w, h) = if *width_pt > 0.0 {
+                        let target_w = pt_to_px(*width_pt, zoom);
+                        let aspect = native.map_or(150.0 / 240.0, |(nw, nh)| nh / nw);
+                        (target_w, (target_w * aspect).max(1.0))
+                    } else if let Some((nw, nh)) = native {
+                        (nw * zoom, nh * zoom)
+                    } else {
+                        (pt_to_px(240.0, zoom), pt_to_px(150.0, zoom))
+                    };
+                    InlineBoxMetrics::new(w, h, *valign)
                 }
             }
             InlineObject::SmartChip { label, .. } => {

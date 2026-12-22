@@ -1,7 +1,9 @@
 //! Automatic wikilink rewriting when renaming Markdown files or folders inside a book.
 
-use super::{BookIndex, WikilinkResolution, canonical_target_from_relative};
-use crate::markdown::codec::{scan_wikilinks_in_markdown, split_wikilink_target};
+use super::{BookIndex, WikilinkResolution, canonical_target_from_relative, path_to_posix};
+use crate::markdown::codec::{
+    scan_wikilink_images_in_markdown, scan_wikilinks_in_markdown, split_wikilink_target,
+};
 use gpui_rich::model::source::SourceEdit;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -41,6 +43,29 @@ pub fn compute_rename_mappings(
                 new_path: target_path,
                 new_canonical_target,
             });
+        }
+    }
+
+    for image in index.images() {
+        let mapped_path = if image.absolute_path == old_path {
+            Some(new_path.to_path_buf())
+        } else if let Ok(suffix) = image.absolute_path.strip_prefix(old_path) {
+            Some(new_path.join(suffix))
+        } else {
+            None
+        };
+
+        if let Some(target_path) = mapped_path
+            && let Ok(relative) = target_path.strip_prefix(index.root())
+        {
+            let new_relative = path_to_posix(relative);
+            if !new_relative.is_empty() {
+                mappings.push(RenameMapping {
+                    old_path: image.absolute_path.clone(),
+                    new_path: target_path,
+                    new_canonical_target: new_relative,
+                });
+            }
         }
     }
 
@@ -99,9 +124,28 @@ pub fn plan_wikilink_rewrites_in_source(
         });
     }
 
+    for image_embed in scan_wikilink_images_in_markdown(source) {
+        let Some(resolved) = index.resolve_wikilink_image(&image_embed.target, Some(source_path))
+        else {
+            continue;
+        };
+        let Some(mapping) = map_by_old.get(resolved.absolute_path.as_path()) else {
+            continue;
+        };
+        if mapping.new_canonical_target == image_embed.target {
+            continue;
+        }
+        edits.push(SourceEdit {
+            range: image_embed.target_range,
+            text: mapping.new_canonical_target.clone(),
+        });
+    }
+
     if edits.is_empty() {
         return None;
     }
+
+    edits.sort_by_key(|edit| edit.range.start);
 
     let link_count = edits.len();
     let mut updated = source.to_owned();

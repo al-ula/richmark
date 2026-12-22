@@ -1,8 +1,9 @@
 //! Wikilink and local Markdown link resolution against the open directory book root.
 
-use super::{BookIndex, BookNoteEntry, path_to_posix, strip_markdown_extension};
+use super::{BookIndex, BookLookupTables, BookNoteEntry, path_to_posix, strip_markdown_extension};
 use crate::document_tab::is_markdown_extension;
 use crate::markdown::codec::{decode_wikilink_href, split_wikilink_target};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Target path planned when creating a missing note inside the book root.
@@ -323,6 +324,122 @@ impl BookIndex {
         target_map
             .get(&readme_stem)
             .and_then(|&idx| self.notes.get(idx))
+    }
+
+    pub(super) fn rebuild_lookup_tables(&mut self) {
+        let count = self.notes.len();
+        let mut tables = BookLookupTables {
+            by_relative_path: HashMap::with_capacity(count),
+            by_relative_path_lower: HashMap::with_capacity(count),
+            by_canonical_target: HashMap::with_capacity(count),
+            by_canonical_target_lower: HashMap::with_capacity(count),
+            best_anywhere_exact: HashMap::with_capacity(count * 2),
+            best_anywhere_lower: HashMap::with_capacity(count * 2),
+        };
+
+        let insert_best = |map: &mut HashMap<String, (u8, usize)>,
+                           notes: &[BookNoteEntry],
+                           key: String,
+                           rank: u8,
+                           index: usize| {
+            let candidate = &notes[index];
+            match map.get(&key).copied() {
+                None => {
+                    map.insert(key, (rank, index));
+                }
+                Some((best_rank, best_index)) => {
+                    let best = &notes[best_index];
+                    if (
+                        rank,
+                        candidate.relative_path.len(),
+                        &candidate.relative_path,
+                    ) < (best_rank, best.relative_path.len(), &best.relative_path)
+                    {
+                        map.insert(key, (rank, index));
+                    }
+                }
+            }
+        };
+
+        for (index, note) in self.notes.iter().enumerate() {
+            tables
+                .by_relative_path
+                .entry(note.relative_path.clone())
+                .or_insert(index);
+            tables
+                .by_relative_path_lower
+                .entry(note.relative_path.to_ascii_lowercase())
+                .or_insert(index);
+            tables
+                .by_canonical_target
+                .entry(note.canonical_target.clone())
+                .or_insert(index);
+            tables
+                .by_canonical_target_lower
+                .entry(note.canonical_target.to_ascii_lowercase())
+                .or_insert(index);
+
+            insert_best(
+                &mut tables.best_anywhere_exact,
+                &self.notes,
+                note.file_name.clone(),
+                0,
+                index,
+            );
+            insert_best(
+                &mut tables.best_anywhere_lower,
+                &self.notes,
+                note.file_name.to_ascii_lowercase(),
+                0,
+                index,
+            );
+
+            let stem_rank = if note.relative_path.ends_with(".md") {
+                1
+            } else {
+                2
+            };
+            insert_best(
+                &mut tables.best_anywhere_exact,
+                &self.notes,
+                note.file_stem.clone(),
+                stem_rank,
+                index,
+            );
+            insert_best(
+                &mut tables.best_anywhere_lower,
+                &self.notes,
+                note.file_stem.to_ascii_lowercase(),
+                stem_rank,
+                index,
+            );
+
+            if let Some((dir, file)) = note.relative_path.rsplit_once('/') {
+                let is_index = file.eq_ignore_ascii_case("index.md")
+                    || file.eq_ignore_ascii_case("readme.md")
+                    || note.file_stem.eq_ignore_ascii_case("index")
+                    || note.file_stem.eq_ignore_ascii_case("readme");
+                if is_index {
+                    let leaf_dir = dir.rsplit('/').next().unwrap_or(dir);
+                    insert_best(
+                        &mut tables.best_anywhere_exact,
+                        &self.notes,
+                        leaf_dir.to_owned(),
+                        3,
+                        index,
+                    );
+                    insert_best(
+                        &mut tables.best_anywhere_lower,
+                        &self.notes,
+                        leaf_dir.to_ascii_lowercase(),
+                        3,
+                        index,
+                    );
+                }
+            }
+        }
+
+        self.lookup = tables;
     }
 
     fn match_stem_anywhere(&self, name: &str, case_insensitive: bool) -> Option<&BookNoteEntry> {
