@@ -18,7 +18,7 @@ use crate::markdown::codec::{
 };
 use crate::slash_commands::{InsertImage, InsertLink};
 use crate::storage::DocumentLocation;
-use gpui_kit::{AppContext as _, Context, Entity, IntoElement as _};
+use gpui_kit::{AppContext as _, Context, Entity, Focusable as _, IntoElement as _};
 use gpui_rich::gpui::{
     extension::{ExtensionPlugin, ExtensionRegistrationError, ReadCommandOutcome},
     overlay::{
@@ -427,9 +427,18 @@ fn build_link_picker_overlay_spec(
                 OverlayKeyResult::Handled
             }
             OverlayKeyAction::Enter => {
-                if let Some(entity) = key_entity.borrow().as_ref() {
-                    entity.update(document_context, |picker, cx| {
-                        picker.handle_enter(window, cx)
+                // Focused inputs already emit PressEnter. When the editor owns the
+                // key, release its entity before the picker submits back to it.
+                if document_view
+                    .focus_handle(document_context)
+                    .is_focused(window)
+                    && let Some(picker) = key_entity.borrow().as_ref().map(Entity::downgrade)
+                {
+                    window.defer(document_context, move |window, application| {
+                        if let Some(picker) = picker.upgrade() {
+                            picker
+                                .update(application, |picker, cx| picker.handle_enter(window, cx));
+                        }
                     });
                 }
                 OverlayKeyResult::Handled
@@ -497,9 +506,16 @@ fn build_image_picker_overlay_spec(
                 OverlayKeyResult::Handled
             }
             OverlayKeyAction::Enter => {
-                if let Some(entity) = key_entity.borrow().as_ref() {
-                    entity.update(document_context, |picker, cx| {
-                        picker.handle_enter(window, cx)
+                if document_view
+                    .focus_handle(document_context)
+                    .is_focused(window)
+                    && let Some(picker) = key_entity.borrow().as_ref().map(Entity::downgrade)
+                {
+                    window.defer(document_context, move |window, application| {
+                        if let Some(picker) = picker.upgrade() {
+                            picker
+                                .update(application, |picker, cx| picker.handle_enter(window, cx));
+                        }
                     });
                 }
                 OverlayKeyResult::Handled
