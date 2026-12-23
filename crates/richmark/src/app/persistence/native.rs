@@ -560,6 +560,7 @@ mod tests {
                 recovery_id: Some("tab-1".to_owned()),
             }],
             workspace_tabs: Vec::new(),
+            empty_workspace: false,
             active_tab_index: 0,
             recent_files: vec![PathBuf::from("/tmp/workspace/README.md")],
             recent_directories: vec![PathBuf::from("/tmp/workspace")],

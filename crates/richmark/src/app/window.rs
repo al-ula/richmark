@@ -9,8 +9,9 @@ use super::commands::{
 };
 use crate::RichmarkApp;
 use crate::chrome::{
-    build_editor_context_menu, render_binary_notice, render_external_change_ribbon,
-    render_footer_bar, render_sidebar, render_tab_bar, render_title_bar,
+    build_editor_context_menu, render_binary_notice, render_empty_workspace,
+    render_external_change_ribbon, render_footer_bar, render_sidebar, render_tab_bar,
+    render_title_bar,
 };
 use gpui_kit::base::FocusableExt as _;
 use gpui_kit::component::ActiveTheme as _;
@@ -51,6 +52,7 @@ impl Render for RichmarkApp {
                 render_binary_notice(tab, context)
             }
         });
+        let active_pane = active_pane.unwrap_or_else(|| render_empty_workspace(self, context));
         let background = context.theme().background;
         let foreground = context.theme().foreground;
 
@@ -156,7 +158,7 @@ impl Render for RichmarkApp {
                                     .min_w_0()
                                     .min_h_0()
                                     .w_full()
-                                    .children(active_pane),
+                                    .child(active_pane),
                             ),
                     ),
             )

@@ -44,6 +44,7 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
     let active_is_binary = app.query(ActiveTabIsBinary, context);
     let active_read_only = app.query(ActiveTabIsReadOnly, context);
     let active_tab_id = app.active_tab_id();
+    let can_edit_document = active_tab_id.is_some() && !active_is_binary;
     let app_focus = app.focus_handle();
     let editor_focus = app
         .editor(context)
@@ -131,7 +132,7 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
                             |menu| {
                                 menu.item(
                                     PopupMenuItem::new("Save").action(Box::new(Save)).disabled(
-                                        active_is_binary
+                                        !can_edit_document
                                             || (file_policy.book.is_some() && active_read_only),
                                     ),
                                 )
@@ -143,7 +144,7 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
                                 menu.item(
                                     PopupMenuItem::new("Save As…")
                                         .action(Box::new(SaveAs))
-                                        .disabled(active_is_binary),
+                                        .disabled(!can_edit_document),
                                 )
                             },
                         );
@@ -155,12 +156,12 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
                             menu.item(
                                 PopupMenuItem::new("Download Markdown…")
                                     .action(Box::new(ExportDocument))
-                                    .disabled(active_is_binary),
+                                    .disabled(!can_edit_document),
                             )
                         },
                     );
 
-                    let read_only_item = if active_is_binary {
+                    let read_only_item = if !can_edit_document {
                         PopupMenuItem::new("Read-Only").disabled(true)
                     } else {
                         command_item("Read-Only", &file_app, move || {

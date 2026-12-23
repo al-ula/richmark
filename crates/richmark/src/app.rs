@@ -137,7 +137,7 @@ impl RichmarkApp {
         window: &mut Window,
         context: &mut Context<Self>,
     ) -> Self {
-        let mut app = Self::from_source(String::new(), window, context);
+        let mut app = Self::new_at_launch(settings.launch_behavior, window, context);
         app.policy = policy;
         #[cfg(not(target_family = "wasm"))]
         let session_lock = persistence::try_acquire_session_lock();
@@ -168,6 +168,23 @@ impl RichmarkApp {
         window: &mut Window,
         context: &mut Context<Self>,
     ) -> Self {
+        Self::with_initial_source(Some(source.into()), window, context)
+    }
+
+    fn new_at_launch(
+        behavior: LaunchBehavior,
+        window: &mut Window,
+        context: &mut Context<Self>,
+    ) -> Self {
+        let source = (behavior != LaunchBehavior::EmptyWindow).then(String::new);
+        Self::with_initial_source(source, window, context)
+    }
+
+    fn with_initial_source(
+        source: Option<String>,
+        window: &mut Window,
+        context: &mut Context<Self>,
+    ) -> Self {
         theme_settings::follow_appearance(window.appearance(), context);
         let appearance_subscription = context
             .observe_window_appearance(window, |_, window, context| {
@@ -190,23 +207,6 @@ impl RichmarkApp {
         let storage_registry = StorageRegistry::new();
         let active_directory = ActiveDirectoryHandle::new();
         let book_index = BookIndexHandle::new();
-        let mut initial_tab = DocumentTab::new_untitled(
-            1,
-            "Untitled",
-            source.into(),
-            false,
-            book_index.clone(),
-            active_directory.clone(),
-            context,
-        );
-        initial_tab.set_link_activated_handler(context, |app, href, context| {
-            app.handle_editor_link_activated(href, context);
-        });
-        if let Some(view) = initial_tab.document_view() {
-            let initial_focus = view.read(context).focus_handle.clone();
-            window.focus(&initial_focus, context);
-        }
-
         let theme_subscription = context.observe_global::<BaseTheme>(|this, context| {
             for tab in &this.tabs {
                 if let Some(view) = tab.document_view() {
@@ -245,12 +245,12 @@ impl RichmarkApp {
             None => (None, None),
         };
 
-        Self {
+        let mut app = Self {
             window: window.window_handle(),
             focus_handle: context.focus_handle(),
-            tabs: vec![initial_tab],
+            tabs: Vec::new(),
             active_tab_index: 0,
-            next_tab_id: 2,
+            next_tab_id: 1,
             next_untitled_number: 2,
             tab_scroll_handle: ScrollHandle::new(),
             outline_scroll_handle: UniformListScrollHandle::new(),
@@ -308,7 +308,24 @@ impl RichmarkApp {
             _app_quit_subscription: None,
             _theme_subscription: theme_subscription,
             _appearance_subscription: appearance_subscription,
+        };
+        if let Some(source) = source {
+            let mut tab = DocumentTab::new_untitled(
+                app.allocate_tab_id(),
+                "Untitled",
+                source,
+                false,
+                app.book_index.clone(),
+                app.active_directory.clone(),
+                context,
+            );
+            tab.set_link_activated_handler(context, |app, href, context| {
+                app.handle_editor_link_activated(href, context);
+            });
+            app.tabs.push(tab);
         }
+        app.focus_active_editor(window, context);
+        app
     }
 
     /// Attaches a per-process IPC server guard and foreground dispatch task to this window.
@@ -623,8 +640,13 @@ impl RichmarkApp {
                 }
             }
             AppCommand::NewTab => {
-                let title = format!("Untitled {}", self.next_untitled_number);
-                self.next_untitled_number += 1;
+                let title = if self.tabs.is_empty() {
+                    "Untitled".to_owned()
+                } else {
+                    let title = format!("Untitled {}", self.next_untitled_number);
+                    self.next_untitled_number += 1;
+                    title
+                };
                 let tab = self.new_untitled_tab(title, context);
                 self.tabs.push(tab);
                 self.active_tab_index = self.tabs.len() - 1;
@@ -1054,17 +1076,12 @@ impl RichmarkApp {
             watcher.unwatch_tab(tab_id);
         }
 
-        if self.tabs.len() <= 1 {
-            let replacement = self.new_untitled_tab("Untitled", context);
-            self.tabs.clear();
-            self.tabs.push(replacement);
-            self.active_tab_index = 0;
+        let previous_count = self.tabs.len();
+        self.tabs.remove(closed_index);
+        self.active_tab_index =
+            next_active_index_after_close(previous_count, self.active_tab_index, closed_index);
+        if self.tabs.is_empty() {
             self.next_untitled_number = 2;
-        } else {
-            let previous_count = self.tabs.len();
-            self.tabs.remove(closed_index);
-            self.active_tab_index =
-                next_active_index_after_close(previous_count, self.active_tab_index, closed_index);
         }
         context.notify();
         CommandOutcome::Executed
@@ -1142,7 +1159,7 @@ impl RichmarkApp {
     pub(crate) fn active_window_title(&self, context: &App) -> SharedString {
         self.active_tab()
             .map(|tab| tab.window_title(context))
-            .unwrap_or_else(|| SharedString::from("Untitled - Richmark"))
+            .unwrap_or_else(|| SharedString::from("Richmark"))
     }
 
     pub(crate) fn sidebar_open(&self) -> bool {

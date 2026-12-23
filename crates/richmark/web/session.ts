@@ -124,7 +124,10 @@ export interface RichmarkOptions {
   workspace?: Workspace;
   /** Customizes built-in chrome visibility and available panels or dialogs. */
   ui?: UiOptions;
-  /** Applies settings in order before the editor is shown. */
+  /**
+   * Applies settings in order before the editor is shown.
+   * Use `{ SetLaunchBehavior: "empty_window" }` to start with zero tabs.
+   */
   initialSettings?: readonly StartupSetting[];
   /** Controls which settings users can change. Book workspaces default to an empty allowlist. */
   editableSettings?: readonly EditableSetting[];
@@ -139,7 +142,7 @@ export interface RichmarkOptions {
 export interface RichmarkSession {
   /** Opens a new tab and makes it active. */
   openMarkdown(markdown: string, name?: string): void;
-  /** Reads the active tab's current Markdown. Throws for binary tabs. */
+  /** Reads the active tab's current Markdown. Throws when there is no active Markdown tab. */
   getMarkdown(): string;
   /**
    * Dispatches a Richmark app command.

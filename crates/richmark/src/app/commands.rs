@@ -65,6 +65,8 @@ pub enum LaunchBehavior {
     RestoreSession,
     /// Start with a blank document without restoring the previous session.
     NewDocument,
+    /// Start with zero tabs without restoring the previous session.
+    EmptyWindow,
 }
 
 /// A change requested by an app control or host integration.
@@ -383,7 +385,7 @@ impl AppQuery for TabCount {
     }
 }
 
-/// Zero-based index of the currently active document tab.
+/// Zero-based index of the active document tab, or zero when there are no tabs.
 pub struct ActiveTabIndex;
 
 impl AppQuery for ActiveTabIndex {
@@ -394,7 +396,7 @@ impl AppQuery for ActiveTabIndex {
     }
 }
 
-/// Centered window title string for the active document tab.
+/// Window title for the active tab or the workspace when no tabs are open.
 pub struct ActiveWindowTitle;
 
 impl AppQuery for ActiveWindowTitle {

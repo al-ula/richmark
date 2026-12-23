@@ -67,7 +67,7 @@ impl RichmarkApp {
             !config.files.is_empty(),
             config.directory.is_some(),
         );
-        let mut app = Self::from_source(String::new(), window, context);
+        let mut app = Self::new_at_launch(settings.launch_behavior, window, context);
         app.initialize_persistence(settings, state, restore_plan, session_lock, window, context);
         app.apply_launch_config(config, window, context);
         app
@@ -247,7 +247,9 @@ impl RichmarkApp {
         }
 
         if let Some(target_index) = first_opened_index {
-            self.dispatch_command_in_window(AppCommand::SelectTab(target_index), window, context);
+            self.active_tab_index = target_index;
+            self.focus_active_editor(window, context);
+            context.notify();
             self.persist_state_now(context);
         }
     }

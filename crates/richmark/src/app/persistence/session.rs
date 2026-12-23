@@ -154,6 +154,10 @@ impl RichmarkApp {
         if should_restore_session {
             self.sidebar_open = state.sidebar.open;
             self.sidebar_panel = state.sidebar.panel;
+            if state.empty_workspace {
+                self.tabs.clear();
+                self.focus_active_editor(window, context);
+            }
 
             #[cfg(not(target_family = "wasm"))]
             {
@@ -719,6 +723,7 @@ impl RichmarkApp {
             directory,
             tabs: persisted_tabs,
             workspace_tabs: Vec::new(),
+            empty_workspace: self.tabs.is_empty(),
             active_tab_index: persisted_active_index,
             recent_files: self.recent_files.clone(),
             recent_directories: self.recent_directories.clone(),
@@ -786,6 +791,7 @@ impl RichmarkApp {
             directory,
             tabs: Vec::new(),
             workspace_tabs,
+            empty_workspace: self.tabs.is_empty(),
             active_tab_index: self.active_tab_index,
             recent_files: Vec::new(),
             recent_directories: Vec::new(),

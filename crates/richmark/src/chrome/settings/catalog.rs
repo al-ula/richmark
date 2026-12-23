@@ -145,7 +145,7 @@ pub(super) const SETTING_ITEMS: &[SettingItem] = &[
         category: SettingsCategory::General,
         section: SettingsSection::Startup,
         title: "On launch",
-        keywords: "startup launch restore session last tabs open new blank document",
+        keywords: "startup launch restore session last tabs open new blank document empty window",
     },
     #[cfg(not(target_family = "wasm"))]
     SettingItem {
@@ -670,7 +670,7 @@ fn item_subtitle(id: SettingId, snapshot: &SettingsSnapshot) -> Option<SharedStr
         },
         #[cfg(not(target_family = "wasm"))]
         SettingId::LaunchTargetsOverrideSession
-            if snapshot.launch_behavior == LaunchBehavior::NewDocument =>
+            if snapshot.launch_behavior != LaunchBehavior::RestoreSession =>
         {
             Some("Applies when restoring session".into())
         }

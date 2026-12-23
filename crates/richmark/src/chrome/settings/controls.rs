@@ -36,6 +36,7 @@ pub(super) fn render_setting_control(
             let selected_index = match snapshot.launch_behavior {
                 LaunchBehavior::RestoreSession => 0,
                 LaunchBehavior::NewDocument => 1,
+                LaunchBehavior::EmptyWindow => 2,
             };
             let target_app = app.clone();
             TabBar::new("settings-launch-behavior")
@@ -45,6 +46,7 @@ pub(super) fn render_setting_control(
                 .on_click(move |index: &usize, window, application| {
                     let behavior = match index {
                         1 => LaunchBehavior::NewDocument,
+                        2 => LaunchBehavior::EmptyWindow,
                         _ => LaunchBehavior::RestoreSession,
                     };
                     dispatch_setting(
@@ -56,6 +58,7 @@ pub(super) fn render_setting_control(
                 })
                 .child(Tab::new().label("Restore session"))
                 .child(Tab::new().label("New document"))
+                .child(Tab::new().label("Empty window"))
                 .into_any_element()
         }
         #[cfg(not(target_family = "wasm"))]

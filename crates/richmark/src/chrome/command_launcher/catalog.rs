@@ -184,6 +184,7 @@ fn append_file_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &s
     let active_read_only = app.query(ActiveTabIsReadOnly, context);
     let external_change_pending = app.query(ActiveExternalChangePending, context);
     let active_tab_id = app.active_tab_id();
+    let can_edit_document = active_tab_id.is_some() && !active_is_binary;
     let directory_location = app.query(ActiveDirectoryLocation, context);
     let directory_capabilities = app.query(ActiveDirectoryCapabilities, context);
 
@@ -238,7 +239,7 @@ fn append_file_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &s
             .label("Save")
             .icon(IconName::Save)
             .action(Box::new(Save))
-            .disabled(active_is_binary),
+            .disabled(!can_edit_document),
         &["file", "write", "store"],
         LauncherAction::SaveDocument,
     );
@@ -249,7 +250,7 @@ fn append_file_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &s
             .label("Save As…")
             .icon(IconName::Save)
             .action(Box::new(SaveAs))
-            .disabled(active_is_binary),
+            .disabled(!can_edit_document),
         &["file", "copy", "rename"],
         LauncherAction::SaveDocumentAs,
     );
@@ -261,7 +262,7 @@ fn append_file_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &s
             .label("Download Markdown…")
             .icon(IconName::Download)
             .action(Box::new(ExportDocument))
-            .disabled(active_is_binary),
+            .disabled(!can_edit_document),
         &["file", "export", "download", "markdown"],
         LauncherAction::ExportDocument,
     );
@@ -272,7 +273,7 @@ fn append_file_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &s
             .label("Toggle Read-Only")
             .icon(IconName::Lock)
             .checked(active_read_only)
-            .disabled(active_is_binary),
+            .disabled(!can_edit_document),
         &["lock", "unlock", "edit", "protect"],
         LauncherAction::SetReadOnly(!active_read_only),
     );

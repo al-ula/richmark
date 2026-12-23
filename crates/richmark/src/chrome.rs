@@ -19,6 +19,7 @@ pub use self::create_note_confirm::open_create_note_dialog;
 pub use self::editor_context_menu::build_editor_context_menu;
 pub use self::keymap::open_keymap_dialog;
 use self::menu::render_app_menu;
+pub(crate) use self::panes::render_empty_workspace;
 pub use self::panes::{
     render_binary_notice, render_external_change_ribbon, render_footer_bar, render_tab_bar,
 };

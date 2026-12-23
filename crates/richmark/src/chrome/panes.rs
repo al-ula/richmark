@@ -25,6 +25,51 @@ const ZOOM_MAX: f32 = 2.0;
 const ZOOM_STEP: f32 = 0.1;
 const ZOOM_EPSILON: f32 = 0.001;
 
+pub(crate) fn render_empty_workspace(
+    app: &RichmarkApp,
+    context: &mut Context<RichmarkApp>,
+) -> AnyElement {
+    let can_create = app.policy.allows_user_command(&AppCommand::NewTab);
+    let can_open = app.policy.allows_local_open();
+    #[cfg(not(target_family = "wasm"))]
+    let open_label = "Open File…";
+    #[cfg(target_family = "wasm")]
+    let open_label = "Import File…";
+
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_wrap()
+        .content_center()
+        .gap_2()
+        .when(can_create, |pane| {
+            pane.child(
+                Button::new("empty-workspace-new-tab")
+                    .label("New Tab")
+                    .primary()
+                    .on_click(context.listener(|app, _, window, context| {
+                        app.dispatch_user_command_in_window(AppCommand::NewTab, window, context);
+                    })),
+            )
+        })
+        .when(can_open, |pane| {
+            pane.child(
+                Button::new("empty-workspace-open-file")
+                    .label(open_label)
+                    .outline()
+                    .on_click(context.listener(|app, _, window, context| {
+                        app.prompt_open_document(window, context);
+                    })),
+            )
+        })
+        .when(!can_create && !can_open, |pane| {
+            pane.child("No document open")
+        })
+        .into_any_element()
+}
+
 /// Renders the centered notice pane shown when an unsupported binary file tab is active.
 pub fn render_binary_notice(tab: &DocumentTab, context: &mut Context<RichmarkApp>) -> AnyElement {
     let theme = context.theme();
@@ -146,7 +191,7 @@ pub fn render_footer_bar(
     app: &RichmarkApp,
     context: &mut Context<RichmarkApp>,
 ) -> Option<AnyElement> {
-    if !app.query(FooterVisible, context) {
+    if app.active_tab().is_none() || !app.query(FooterVisible, context) {
         return None;
     }
 

@@ -282,6 +282,8 @@ pub struct AppState {
     pub tabs: Vec<PersistedTab>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub workspace_tabs: Vec<WebWorkspaceTab>,
+    /// Distinguishes a workspace with zero tabs from older state without restorable documents.
+    pub empty_workspace: bool,
     pub active_tab_index: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub recent_files: Vec<PathBuf>,
@@ -298,6 +300,7 @@ impl Default for AppState {
             directory: None,
             tabs: Vec::new(),
             workspace_tabs: Vec::new(),
+            empty_workspace: false,
             active_tab_index: 0,
             recent_files: Vec::new(),
             recent_directories: Vec::new(),
@@ -567,7 +570,7 @@ mod tests {
             frontmatter_display: FrontmatterDisplayMode::Collapsed,
             frontmatter_view: FrontmatterCardView::Source,
             status_metric: StatusMetric::WordsAndCharacters,
-            launch_behavior: LaunchBehavior::NewDocument,
+            launch_behavior: LaunchBehavior::EmptyWindow,
             launch_targets_override_session: false,
             presentation: PresentationSettings::default(),
         };
@@ -614,13 +617,15 @@ mod tests {
                 restore_directory: false,
             }
         );
-        assert_eq!(
-            resolve_native_restore_plan(LaunchBehavior::NewDocument, false, false, false),
-            NativeRestorePlan {
-                restore_session: false,
-                restore_directory: false,
-            }
-        );
+        for behavior in [LaunchBehavior::NewDocument, LaunchBehavior::EmptyWindow] {
+            assert_eq!(
+                resolve_native_restore_plan(behavior, false, false, false),
+                NativeRestorePlan {
+                    restore_session: false,
+                    restore_directory: false,
+                }
+            );
+        }
     }
 
     #[test]

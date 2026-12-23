@@ -14,18 +14,24 @@ impl RichmarkApp {
         window: &mut Window,
         context: &mut Context<Self>,
     ) -> Self {
+        let startup_behavior =
+            options
+                .initial_settings
+                .iter()
+                .rev()
+                .find_map(|command| match command {
+                    AppCommand::SetLaunchBehavior(behavior) => Some(*behavior),
+                    _ => None,
+                });
         let mut app = match options.workspace {
             PreparedWorkspace::Standalone => {
                 let mut settings = persistence::load_settings();
+                if let Some(behavior) = startup_behavior {
+                    settings.launch_behavior = behavior;
+                }
                 for command in &options.initial_settings {
-                    match command {
-                        AppCommand::SetLaunchBehavior(behavior) => {
-                            settings.launch_behavior = *behavior
-                        }
-                        AppCommand::SetLaunchTargetsOverrideSession(override_session) => {
-                            settings.launch_targets_override_session = *override_session;
-                        }
-                        _ => {}
+                    if let AppCommand::SetLaunchTargetsOverrideSession(override_session) = command {
+                        settings.launch_targets_override_session = *override_session;
                     }
                 }
                 let state = persistence::load_state();
@@ -33,7 +39,8 @@ impl RichmarkApp {
                 Self::new_persisted_with_policy(settings, state, options.policy, window, context)
             }
             _ => {
-                let mut app = Self::from_source(String::new(), window, context);
+                let mut app =
+                    Self::new_at_launch(startup_behavior.unwrap_or_default(), window, context);
                 app.policy = options.policy;
                 app
             }
