@@ -10,22 +10,19 @@ use crate::RichmarkApp;
 use crate::app::commands::ExportDocument;
 use crate::app::commands::{
     ActiveDirectoryCapabilities, ActiveDirectoryLocation, ActiveExternalChangePending,
-    ActiveFrontmatterDisplay, ActiveFrontmatterView, ActiveOutlineHeadings, ActiveSidebarPanel,
-    ActiveTabIsBinary, ActiveTabIsReadOnly, AlwaysShowTabBar, CloseTab, CollapsibleHeadings,
-    FooterVisible, HardBreakMarkersVisible, NewTab, OpenFile, OpenKeymap, OpenSettings,
-    RefreshDirectory, Save, SaveAs, SidebarOpen, SidebarPanel, SoftBreaksVisible, SourceRevealed,
-    ToggleSidebar, ToggleSourceMode,
+    ActiveOutlineHeadings, ActiveTabIsBinary, ActiveTabIsReadOnly, CloseTab, NewTab, OpenFile,
+    OpenKeymap, OpenSettings, RefreshDirectory, Save, SaveAs,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::app::commands::{OpenFolder, RecentDirectories, RecentFiles};
-use crate::frontmatter::{FrontmatterCardView, FrontmatterDisplayMode};
 use crate::storage::{DocumentLocation, StorageMultiplicity};
 use gpui_kit::App;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::command::{CommandGroup, CommandItem};
-use gpui_rich::gpui::view::{ZoomIn, ZoomOut, ZoomReset};
-use gpui_rich::model::command::RichCommand;
+use view::append_view_group;
+
+mod view;
 
 /// Active page inside the command launcher modal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -346,194 +343,6 @@ fn append_file_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &s
             LauncherAction::CloseDirectory,
         );
     }
-
-    group.finish(app, query, catalog);
-}
-
-fn append_view_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &str, context: &App) {
-    let source_revealed = app.query(SourceRevealed, context);
-    let sidebar_open = app.query(SidebarOpen, context);
-    let sidebar_panel = app.query(ActiveSidebarPanel, context);
-    let footer_visible = app.query(FooterVisible, context);
-    let always_show_tab_bar = app.query(AlwaysShowTabBar, context);
-    let collapsible_headings = app.query(CollapsibleHeadings, context);
-    let frontmatter_display = app.query(ActiveFrontmatterDisplay, context);
-    let frontmatter_view = app.query(ActiveFrontmatterView, context);
-    let soft_breaks_visible = app.query(SoftBreaksVisible, context);
-    let hard_break_markers_visible = app.query(HardBreakMarkersVisible, context);
-    let active_is_binary = app.query(ActiveTabIsBinary, context);
-
-    let mut group = RootGroupBuilder::new("View");
-
-    group.push(
-        "Toggle Source Mode",
-        CommandItem::new()
-            .label("Toggle Source Mode")
-            .icon(IconName::Code)
-            .action(Box::new(ToggleSourceMode))
-            .disabled(source_revealed.is_none()),
-        &["markdown", "raw", "rich", "syntax", "preview"],
-        LauncherAction::SetSourceRevealed(!source_revealed.unwrap_or(false)),
-    );
-
-    group.push(
-        "Toggle Sidebar",
-        CommandItem::new()
-            .label("Toggle Sidebar")
-            .icon(if sidebar_open {
-                IconName::PanelLeftClose
-            } else {
-                IconName::PanelLeftOpen
-            })
-            .action(Box::new(ToggleSidebar)),
-        &["outline", "files", "panel", "drawer"],
-        LauncherAction::SetSidebarOpen(!sidebar_open),
-    );
-
-    group.push(
-        "Show Outline Panel",
-        CommandItem::new()
-            .label("Show Outline Panel")
-            .icon(IconName::PanelLeft)
-            .checked(sidebar_open && sidebar_panel == SidebarPanel::Outline),
-        &["headings", "toc", "sidebar", "navigation"],
-        LauncherAction::ShowSidebarPanel(SidebarPanel::Outline),
-    );
-
-    group.push(
-        "Show Files Panel",
-        CommandItem::new()
-            .label("Show Files Panel")
-            .icon(IconName::Folder)
-            .checked(sidebar_open && sidebar_panel == SidebarPanel::Files),
-        &["directory", "tree", "sidebar", "explorer"],
-        LauncherAction::ShowSidebarPanel(SidebarPanel::Files),
-    );
-
-    group.push(
-        "Toggle Status Bar",
-        CommandItem::new()
-            .label("Toggle Status Bar")
-            .icon(IconName::Minus)
-            .checked(footer_visible),
-        &["footer", "word count", "metrics"],
-        LauncherAction::SetFooterVisible(!footer_visible),
-    );
-
-    group.push(
-        "Toggle Always Show Tab Bar",
-        CommandItem::new()
-            .label("Toggle Always Show Tab Bar")
-            .icon(IconName::Minus)
-            .checked(always_show_tab_bar),
-        &["tab", "tabs", "tab bar", "strip", "single", "persist"],
-        LauncherAction::SetAlwaysShowTabBar(!always_show_tab_bar),
-    );
-
-    group.push(
-        "Cycle Status Bar Metric",
-        CommandItem::new()
-            .label("Cycle Status Bar Metric")
-            .icon(IconName::Search),
-        &["words", "characters", "lines", "reading time", "footer"],
-        LauncherAction::CycleStatusMetric,
-    );
-
-    group.push(
-        "Toggle Collapsible Headings",
-        CommandItem::new()
-            .label("Toggle Collapsible Headings")
-            .icon(IconName::ChevronDown)
-            .checked(collapsible_headings),
-        &["fold", "collapse", "headings"],
-        LauncherAction::SetCollapsibleHeadings(!collapsible_headings),
-    );
-
-    for mode in FrontmatterDisplayMode::ALL {
-        let label = format!("Frontmatter: {}", mode.label());
-        group.push(
-            &label,
-            CommandItem::new()
-                .label(label.clone())
-                .icon(IconName::ChevronRight)
-                .checked(frontmatter_display == mode),
-            &["frontmatter", "yaml", "toml", "properties", "metadata"],
-            LauncherAction::SetFrontmatterDisplay(mode),
-        );
-    }
-
-    for card_view in FrontmatterCardView::ALL {
-        let label = format!("Frontmatter View: {}", card_view.label());
-        group.push(
-            &label,
-            CommandItem::new()
-                .label(label.clone())
-                .icon(IconName::Code)
-                .checked(frontmatter_view == card_view),
-            &[
-                "frontmatter",
-                "yaml",
-                "toml",
-                "properties",
-                "fields",
-                "source",
-            ],
-            LauncherAction::SetFrontmatterView(card_view),
-        );
-    }
-
-    group.push(
-        "Toggle Soft Breaks",
-        CommandItem::new()
-            .label("Toggle Soft Breaks")
-            .icon(IconName::Check)
-            .checked(soft_breaks_visible),
-        &["line breaks", "wrap", "newline"],
-        LauncherAction::SetSoftBreaksVisible(!soft_breaks_visible),
-    );
-
-    group.push(
-        "Toggle Hard Break Markers",
-        CommandItem::new()
-            .label("Toggle Hard Break Markers")
-            .icon(IconName::Check)
-            .checked(hard_break_markers_visible),
-        &["line breaks", "markers", "whitespace"],
-        LauncherAction::SetHardBreakMarkersVisible(!hard_break_markers_visible),
-    );
-
-    group.push(
-        "Zoom In",
-        CommandItem::new()
-            .label("Zoom In")
-            .icon(IconName::Plus)
-            .action(Box::new(ZoomIn))
-            .disabled(active_is_binary),
-        &["scale", "font", "larger", "magnify"],
-        LauncherAction::Editor(RichCommand::AdjustZoom(0.1)),
-    );
-
-    group.push(
-        "Zoom Out",
-        CommandItem::new()
-            .label("Zoom Out")
-            .icon(IconName::Minus)
-            .action(Box::new(ZoomOut))
-            .disabled(active_is_binary),
-        &["scale", "font", "smaller"],
-        LauncherAction::Editor(RichCommand::AdjustZoom(-0.1)),
-    );
-
-    group.push(
-        "Reset Zoom",
-        CommandItem::new()
-            .label("Reset Zoom")
-            .icon(IconName::RefreshCw)
-            .action(Box::new(ZoomReset))
-            .disabled(active_is_binary),
-        &["scale", "100%", "default"],
-        LauncherAction::Editor(RichCommand::ResetZoom),
-    );
 
     group.finish(app, query, catalog);
 }

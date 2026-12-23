@@ -52,6 +52,8 @@ icon_assets!(
         Code,
         Copy,
         ExternalLink,
+        Eye,
+        EyeOff,
         File,
         FilePlus,
         Folder,
