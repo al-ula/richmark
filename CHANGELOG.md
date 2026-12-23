@@ -4,6 +4,28 @@ All notable changes to Richmark are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.0] - 2026-12-23
+
+### Added
+
+- Embed Richmark in a web app with the typed `createRichmark` API. Hosts can supply a custom book storage provider, save drafts with revision checks, and control which file actions and settings users can access.
+- Configure the title bar, sidebars, tab bar, footer, dialogs, and editor context menu at startup or during an embedded session. Hosts can also disable individual commands in the UI while retaining programmatic access.
+- Use the Files sidebar with native folders or browser storage. The web app can import files and images, save documents to browser storage, and sync changes across tabs. File operations include moves between folders and confirmation before permanent deletion.
+- Edit YAML or TOML frontmatter in a collapsible properties card with Fields and Source views, parse-error feedback, and display preferences.
+- Embed book images with `![[…]]` wikilinks, including completion previews, width and alt text modifiers, and link updates when images are renamed.
+- Keep the tab bar visible with a single tab using a new appearance setting.
+- Publish the WebAssembly package `@al-ula/richmark-wasm` to GitHub Packages alongside desktop releases.
+
+### Changed
+
+- Desktop CLI launches run in the background by default. Pass `--foreground` to keep the process attached. Opening a file or folder starts a fresh session by default, with a setting to restore the previous session instead.
+- Improved responsiveness when editing large documents and browsing large books through incremental layout and Markdown projection, faster wikilink lookups, virtualized sidebars, and more background I/O.
+
+### Fixed
+
+- Desktop window close prompts for unsaved documents. A clean shutdown clears recovery snapshots and removes discarded untitled tabs from the saved session.
+- Selecting a category, section, or search result in Settings scrolls the content pane to the corresponding section.
+
 ## [0.1.0] - 2026-12-14
 
 ### Added
@@ -43,4 +65,5 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Fixed rich-mode Markdown projection, soft-break handling, decoration run colors, clickable footnote references, and scroll/focus on internal link jumps.
 - Fixed outline sidebar scrolling and inline Markdown labels.
 
+[0.2.0]: https://github.com/al-ula/richmark/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/al-ula/richmark/compare/v0.1.0-pre.3...v0.1.0

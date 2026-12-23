@@ -246,11 +246,14 @@ pub async fn create_session(
     let (assets, fonts) = load_fonts(&fonts)?;
     let slot = SessionSlot::acquire()?;
     let config: BrowserConfig = serde_json::from_str(config).map_err(js_error)?;
-    let options = config
+    let mut options = config
         .into_options(provider)?
         .prepare()
         .await
         .map_err(js_error)?;
+    options
+        .policy
+        .set_host_callbacks(upload.is_some(), download.is_some());
     gpui_kit::platform::web_init();
     let platform = Rc::new(WebPlatform::new_with_backend_and_font_fallback(
         false,

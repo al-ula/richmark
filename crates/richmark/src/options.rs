@@ -234,20 +234,43 @@ impl RichmarkOptions {
                 editable_settings: self.editable_settings.or_else(|| bound.then(Vec::new)),
                 ui,
                 disabled_commands: normalize_disabled_commands(self.disabled_commands),
+                host_upload_available: true,
+                host_download_available: true,
             },
         })
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct SessionPolicy {
     pub book: Option<BookActions>,
     editable_settings: Option<Vec<EditableSetting>>,
     pub ui: UiOptions,
     disabled_commands: BTreeSet<String>,
+    host_upload_available: bool,
+    host_download_available: bool,
+}
+
+impl Default for SessionPolicy {
+    fn default() -> Self {
+        Self {
+            book: None,
+            editable_settings: None,
+            ui: UiOptions::default(),
+            disabled_commands: BTreeSet::new(),
+            host_upload_available: true,
+            host_download_available: true,
+        }
+    }
 }
 
 impl SessionPolicy {
+    #[cfg(any(target_family = "wasm", test))]
+    pub fn set_host_callbacks(&mut self, upload_available: bool, download_available: bool) {
+        self.host_upload_available = upload_available;
+        self.host_download_available = download_available;
+    }
+
     pub fn disabled_commands(&self) -> &BTreeSet<String> {
         &self.disabled_commands
     }
@@ -265,7 +288,7 @@ impl SessionPolicy {
     }
 
     pub fn allows_local_open(&self) -> bool {
-        if self.is_command_disabled(command_ids::OPEN_FILE) {
+        if !self.host_upload_available || self.is_command_disabled(command_ids::OPEN_FILE) {
             return false;
         }
         #[cfg(target_family = "wasm")]
@@ -301,6 +324,9 @@ impl SessionPolicy {
     }
 
     pub fn allows_user_command(&self, command: &AppCommand) -> bool {
+        if matches!(command, AppCommand::ExportDocument) && !self.host_download_available {
+            return false;
+        }
         self.allows_command(command) && self.allows_user_command_id(command.command_id())
     }
 
@@ -456,5 +482,14 @@ mod tests {
         assert!(policy.allows_user_command(&AppCommand::NewTab));
         assert!(policy.allows_local_open());
         assert!(policy.allows_command_palette());
+
+        policy.set_host_callbacks(false, false);
+        assert!(!policy.allows_local_open());
+        assert!(!policy.allows_user_command(&AppCommand::ExportDocument));
+        assert!(policy.allows_command(&AppCommand::ExportDocument));
+
+        policy.set_host_callbacks(true, true);
+        assert!(policy.allows_local_open());
+        assert!(policy.allows_user_command(&AppCommand::ExportDocument));
     }
 }

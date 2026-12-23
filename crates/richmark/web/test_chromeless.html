@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Richmark Chromeless Web Test</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+    body > canvas {
+      position: fixed;
+      inset: 0;
+    }
+  </style>
+</head>
+<body>
+  <script type="module">
+    import { fetchDefaultFonts } from "./fonts.js";
+
+    const [{ createRichmark }, fonts] = await Promise.all([
+      import("./session.js"),
+      fetchDefaultFonts(),
+    ]);
+
+    const session = await createRichmark({
+      fonts,
+      ui: {
+        titleBar: false,
+        sidebar: false,
+        tabBar: "hidden",
+        footer: false,
+      },
+      disabledCommands: [
+        "richmark.new_tab",
+        "richmark.close_tab",
+        "richmark.open_file",
+      ],
+    });
+
+    session.openMarkdown(
+      "# Chromeless Embed Test\n\nTop bar, tab bar, sidebar, and footer are all disabled.\n\n- Edit text directly in the canvas\n- Try `Ctrl+Shift+B` (sidebar) or `Ctrl+N` (new tab)\n",
+      "Chromeless.md",
+    );
+
+    const ui = session.query("UiOptions");
+    const checks = {
+      titleBarHidden: ui.titleBar.visible === false,
+      sidebarDisabled: ui.sidebar.enabled === false,
+      sidebarClosed: session.query("SidebarOpen") === false,
+      tabBarHidden: ui.tabBar === "hidden",
+      footerHidden: ui.footer.visible === false && session.query("FooterVisible") === false,
+      sidebarOpenBlocked: session.dispatch({ SetSidebarOpen: true }) === "rejectedByPolicy",
+      footerShowBlocked: session.dispatch({ SetFooterVisible: true }) === "rejectedByPolicy",
+      disabledCommandsRecorded:
+        JSON.stringify(session.query("DisabledCommands")) ===
+        JSON.stringify(["richmark.close_tab", "richmark.new_tab", "richmark.open_file"]),
+    };
+
+    const passed = Object.values(checks).every(Boolean);
+    window.__chromelessTestResult = { passed, checks, ui };
+    window.richmarkSession = session;
+    document.documentElement.dataset.testStatus = passed ? "passed" : "failed";
+    console.log("Chromeless web test:", window.__chromelessTestResult);
+  </script>
+</body>
+</html>
