@@ -25,17 +25,21 @@ impl RichmarkApp {
     /// selection) and dispatches either [`AppCommand::OpenDirectory`] or [`AppCommand::OpenFilePath`].
     #[cfg(not(target_family = "wasm"))]
     pub fn prompt_open_path(&mut self, window: &mut Window, context: &mut Context<Self>) {
-        if self.policy.book.is_some() {
+        if !self.policy.allows_local_open() && !self.policy.allows_open_folder() {
             return;
         }
-        let allow_directories = context.can_select_mixed_files_and_dirs();
-        let prompt = if allow_directories {
+        let allow_directories =
+            self.policy.allows_open_folder() && context.can_select_mixed_files_and_dirs();
+        let allow_files = self.policy.allows_local_open();
+        let prompt = if allow_files && allow_directories {
             "Open file or folder"
+        } else if allow_directories {
+            "Open folder"
         } else {
             "Open file"
         };
         let receiver = context.prompt_for_paths(gpui_kit::PathPromptOptions {
-            files: true,
+            files: allow_files,
             directories: allow_directories,
             multiple: false,
             prompt: Some(prompt.into()),
@@ -73,7 +77,7 @@ impl RichmarkApp {
                     async_app.update_window(window_handle, |_root, window, application| {
                         if let Some(app_entity) = weak_app.upgrade() {
                             app_entity.update(application, |app, context| {
-                                app.dispatch_command_in_window(command, window, context);
+                                app.dispatch_user_command_in_window(command, window, context);
                             });
                         }
                     });
@@ -87,7 +91,7 @@ impl RichmarkApp {
     /// Opens a native folder picker to set the app-level open directory.
     #[cfg(not(target_family = "wasm"))]
     pub fn prompt_open_directory(&mut self, window: &mut Window, context: &mut Context<Self>) {
-        if self.policy.book.is_some() {
+        if !self.policy.allows_open_folder() {
             return;
         }
         let receiver = context.prompt_for_paths(gpui_kit::PathPromptOptions {
@@ -120,7 +124,7 @@ impl RichmarkApp {
                     async_app.update_window(window_handle, |_root, window, application| {
                         if let Some(app_entity) = weak_app.upgrade() {
                             app_entity.update(application, |app, context| {
-                                app.dispatch_command_in_window(
+                                app.dispatch_user_command_in_window(
                                     AppCommand::OpenDirectory(StorageLocation::Native { path }),
                                     window,
                                     context,

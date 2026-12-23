@@ -95,7 +95,7 @@ pub fn open_single_close_dialog(
                                 window.close_dialog(application);
                                 if let Some(app_entity) = save_app.upgrade() {
                                     app_entity.update(application, |app, context| {
-                                        app.dispatch_command_in_window(
+                                        app.dispatch_user_command_in_window(
                                             AppCommand::SaveAndClose {
                                                 save_tab_ids: vec![tab_id],
                                                 close_tab_id: (!close_window).then_some(tab_id),
@@ -124,7 +124,9 @@ pub fn open_single_close_dialog(
                                         } else {
                                             AppCommand::ForceCloseTab(tab_id)
                                         };
-                                        app.dispatch_command_in_window(command, window, context);
+                                        app.dispatch_user_command_in_window(
+                                            command, window, context,
+                                        );
                                     });
                                 }
                             }),
@@ -345,7 +347,7 @@ pub fn open_multi_close_dialog(
                                 window.close_dialog(application);
                                 if let Some(app_entity) = save_app.upgrade() {
                                     app_entity.update(application, |app, context| {
-                                        app.dispatch_command_in_window(
+                                        app.dispatch_user_command_in_window(
                                             AppCommand::SaveAndClose {
                                                 save_tab_ids,
                                                 close_tab_id: None,
@@ -369,7 +371,7 @@ pub fn open_multi_close_dialog(
                                 window.close_dialog(application);
                                 if let Some(app_entity) = discard_app.upgrade() {
                                     app_entity.update(application, |app, context| {
-                                        app.dispatch_command_in_window(
+                                        app.dispatch_user_command_in_window(
                                             AppCommand::DiscardAndCloseWindow,
                                             window,
                                             context,

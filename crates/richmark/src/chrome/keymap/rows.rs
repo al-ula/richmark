@@ -88,7 +88,7 @@ pub(super) fn dispatch_keymap_command(
 ) {
     if let Some(entity) = app.upgrade() {
         entity.update(application, |app, context| {
-            app.dispatch_command_in_window(command, window, context);
+            app.dispatch_user_command_in_window(command, window, context);
         });
         window.refresh();
     }

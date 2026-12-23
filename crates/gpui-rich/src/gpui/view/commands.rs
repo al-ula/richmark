@@ -105,6 +105,19 @@ impl RichDocumentView {
             CommandResolution::BuiltIn | CommandResolution::RegisteredExtension => {}
         }
 
+        if source == CommandSource::User && self.is_command_disabled(current_command.command_id()) {
+            let outcome = CommandOutcome::RejectedByPolicy;
+            cx.emit(RichDocumentEvent::CommandExecuted {
+                command_id: current_command.command_id(),
+                effect: current_command.effect(),
+                resolution,
+                command: current_command,
+                source,
+                outcome,
+            });
+            return outcome;
+        }
+
         if let Some(rejection) = self.policy.check_command(&current_command, source) {
             cx.emit(RichDocumentEvent::CommandExecuted {
                 command_id: current_command.command_id(),

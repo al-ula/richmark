@@ -54,7 +54,7 @@ pub fn render_sidebar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
                         } else {
                             SidebarPanel::Outline
                         };
-                        this.dispatch_command(AppCommand::SetSidebarPanel(panel), context);
+                        this.dispatch_user_command(AppCommand::SetSidebarPanel(panel), context);
                     }))
                     .child(Tab::new().label("Files").flex_1())
                     .child(Tab::new().label("Outline").flex_1()),
@@ -175,7 +175,7 @@ fn render_outline_panel(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -
                                         })
                                         .on_click(context.listener(
                                             move |this, _event, window, context| {
-                                                this.dispatch_command_in_window(
+                                                this.dispatch_user_command_in_window(
                                                     AppCommand::JumpToOffset(target_offset),
                                                     window,
                                                     context,

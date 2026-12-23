@@ -15,7 +15,7 @@ use crate::frontmatter::FrontmatterDisplayMode;
 #[cfg(not(target_family = "wasm"))]
 use crate::storage::StorageLocation;
 use crate::storage::StorageMultiplicity;
-use crate::{EditableSetting, RichmarkApp, TabBarMode};
+use crate::{RichmarkApp, TabBarMode};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -64,11 +64,11 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
             let file_app = app_entity.clone();
             let file_focus = app_focus.clone();
             let file_policy = policy.clone();
+            let edit_policy = policy.clone();
             let view_policy = policy.clone();
-            let show_command_palette = policy.ui.dialogs.command_palette;
-            let show_settings = policy.ui.dialogs.settings;
-            let show_keymap =
-                policy.ui.dialogs.keymap && policy.allows_setting(EditableSetting::Keymap);
+            let show_command_palette = policy.allows_command_palette();
+            let show_settings = policy.allows_settings_dialog();
+            let show_keymap = policy.allows_keymap_dialog();
             let show_dialog_section = show_command_palette || show_settings || show_keymap;
             let view_app = app_entity.clone();
             let view_focus = app_focus.clone();
@@ -91,30 +91,43 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
 
                     let menu = menu
                         .action_context(file_focus.clone())
-                        .when(file_policy.allows_command(&AppCommand::NewTab), |menu| {
-                            menu.item(PopupMenuItem::new("New Tab").action(Box::new(NewTab)))
-                        })
+                        .when(
+                            file_policy.allows_user_command(&AppCommand::NewTab),
+                            |menu| {
+                                menu.item(PopupMenuItem::new("New Tab").action(Box::new(NewTab)))
+                            },
+                        )
                         .when(file_policy.allows_local_open(), |menu| {
                             menu.item(PopupMenuItem::new(open_label).action(Box::new(OpenFile)))
                         });
 
                     #[cfg(not(target_family = "wasm"))]
-                    let menu = menu.when(file_policy.book.is_none(), |menu| {
-                        let menu = menu
-                            .item(PopupMenuItem::new("Open Folder…").action(Box::new(OpenFolder)));
-                        append_open_recent_menu(
-                            menu,
-                            &file_app,
-                            recent_files.clone(),
-                            recent_directories.clone(),
-                            window,
-                            context,
-                        )
-                    });
+                    let menu = menu
+                        .when(file_policy.allows_open_folder(), |menu| {
+                            menu.item(
+                                PopupMenuItem::new("Open Folder…").action(Box::new(OpenFolder)),
+                            )
+                        })
+                        .when(
+                            file_policy.book.is_none()
+                                && (file_policy.allows_user_command_id("richmark.open_file_path")
+                                    || file_policy
+                                        .allows_user_command_id("richmark.open_directory")),
+                            |menu| {
+                                append_open_recent_menu(
+                                    menu,
+                                    &file_app,
+                                    recent_files.clone(),
+                                    recent_directories.clone(),
+                                    window,
+                                    context,
+                                )
+                            },
+                        );
 
                     let menu = menu
                         .when(
-                            file_policy.allows_command(&AppCommand::SaveDocument),
+                            file_policy.allows_user_command(&AppCommand::SaveDocument),
                             |menu| {
                                 menu.item(
                                     PopupMenuItem::new("Save").action(Box::new(Save)).disabled(
@@ -125,7 +138,7 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
                             },
                         )
                         .when(
-                            file_policy.allows_command(&AppCommand::SaveDocumentAs),
+                            file_policy.allows_user_command(&AppCommand::SaveDocumentAs),
                             |menu| {
                                 menu.item(
                                     PopupMenuItem::new("Save As…")
@@ -137,7 +150,7 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
 
                     #[cfg(target_family = "wasm")]
                     let menu = menu.when(
-                        file_policy.allows_command(&AppCommand::ExportDocument),
+                        file_policy.allows_user_command(&AppCommand::ExportDocument),
                         |menu| {
                             menu.item(
                                 PopupMenuItem::new("Download Markdown…")
@@ -156,21 +169,28 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
                         .checked(active_read_only)
                     };
 
-                    let menu = menu
-                        .when(file_policy.book.is_none(), |menu| {
-                            menu.separator().item(read_only_item)
-                        })
-                        .separator()
-                        .item(
-                            PopupMenuItem::new("Close Tab")
-                                .action(Box::new(CloseTab))
-                                .disabled(active_tab_id.is_none()),
-                        );
-
-                    let is_singular = directory_capabilities.is_some_and(|capabilities| {
+                    let show_close_tab = file_policy.allows_user_command(&AppCommand::CloseTab(0));
+                    let show_close_folder = !directory_capabilities.is_some_and(|capabilities| {
                         capabilities.multiplicity == StorageMultiplicity::Singular
-                    });
-                    if is_singular || file_policy.book.is_some() {
+                    }) && file_policy
+                        .allows_user_command(&AppCommand::CloseDirectory);
+
+                    let menu = menu
+                        .when(
+                            file_policy
+                                .allows_user_command(&AppCommand::SetReadOnly(!active_read_only)),
+                            |menu| menu.separator().item(read_only_item),
+                        )
+                        .when(show_close_tab || show_close_folder, |menu| menu.separator())
+                        .when(show_close_tab, |menu| {
+                            menu.item(
+                                PopupMenuItem::new("Close Tab")
+                                    .action(Box::new(CloseTab))
+                                    .disabled(active_tab_id.is_none()),
+                            )
+                        });
+
+                    if !show_close_folder {
                         menu
                     } else if directory_capabilities.is_some() {
                         menu.item(command_item("Close Folder", &file_app, || {
@@ -184,31 +204,52 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
 
             let menu = if let Some(focus) = editor_focus.clone() {
                 menu.submenu("Edit", window, context, move |menu, _, _| {
+                    let can_undo = !active_read_only
+                        && edit_policy.allows_user_command_id("rich.history.undo");
+                    let can_redo = !active_read_only
+                        && edit_policy.allows_user_command_id("rich.history.redo");
+                    let can_copy = edit_policy.allows_user_command_id("rich.clipboard.copy");
+                    let can_cut = !active_read_only
+                        && can_copy
+                        && edit_policy.allows_user_command_id("rich.edit.delete");
+                    let can_paste = !active_read_only
+                        && (edit_policy.allows_user_command_id("rich.clipboard.paste_text")
+                            || edit_policy.allows_user_command_id("rich.clipboard.paste_html"));
+                    let can_select_all =
+                        edit_policy.allows_user_command_id("rich.selection.select_all");
                     menu.action_context(focus.clone())
                         .item(
                             PopupMenuItem::new("Undo")
                                 .action(Box::new(Undo))
-                                .disabled(active_read_only),
+                                .disabled(!can_undo),
                         )
                         .item(
                             PopupMenuItem::new("Redo")
                                 .action(Box::new(Redo))
-                                .disabled(active_read_only),
+                                .disabled(!can_redo),
                         )
                         .separator()
                         .item(
                             PopupMenuItem::new("Cut")
                                 .action(Box::new(Cut))
-                                .disabled(active_read_only),
+                                .disabled(!can_cut),
                         )
-                        .item(PopupMenuItem::new("Copy").action(Box::new(Copy)))
+                        .item(
+                            PopupMenuItem::new("Copy")
+                                .action(Box::new(Copy))
+                                .disabled(!can_copy),
+                        )
                         .item(
                             PopupMenuItem::new("Paste")
                                 .action(Box::new(Paste))
-                                .disabled(active_read_only),
+                                .disabled(!can_paste),
                         )
                         .separator()
-                        .item(PopupMenuItem::new("Select All").action(Box::new(SelectAll)))
+                        .item(
+                            PopupMenuItem::new("Select All")
+                                .action(Box::new(SelectAll))
+                                .disabled(!can_select_all),
+                        )
                 })
             } else {
                 menu.item(PopupMenuItem::new("Edit").disabled(true))
@@ -222,13 +263,26 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
                     None => PopupMenuItem::new("Source Mode").disabled(true),
                 };
                 let layout_app = view_app.clone();
-                let can_set_layout = view_policy.allows_setting(EditableSetting::Layout);
-                let can_set_size = view_policy.allows_setting(EditableSetting::PageSize);
+                let can_set_layout = view_policy
+                    .allows_user_command(&AppCommand::SetLayoutMode(DocumentLayoutMode::Fill));
+                let can_set_size =
+                    view_policy.allows_user_command(&AppCommand::SetPageSize(PageSizePreset::A4));
+                let can_toggle_source = view_policy.allows_user_command(
+                    &AppCommand::SetSourceRevealed(!source_revealed.unwrap_or(false)),
+                );
+                let can_toggle_collapsible = view_policy.allows_user_command(
+                    &AppCommand::SetCollapsibleHeadings(!collapsible_headings),
+                );
+                let can_set_frontmatter = view_policy
+                    .allows_user_command(&AppCommand::SetFrontmatterDisplay(frontmatter_display));
+                let can_toggle_sidebar = view_policy.ui.sidebar.is_available()
+                    && view_policy.allows_user_command(&AppCommand::SetSidebarOpen(!sidebar_open));
+                let can_toggle_footer =
+                    view_policy.allows_user_command(&AppCommand::SetFooterVisible(!footer_visible));
+                let can_toggle_tab_bar = view_policy
+                    .allows_user_command(&AppCommand::SetAlwaysShowTabBar(!always_show_tab_bar));
                 menu.action_context(view_focus.clone())
-                    .when(
-                        view_policy.allows_setting(EditableSetting::SourceMode),
-                        |menu| menu.item(source_mode_item),
-                    )
+                    .when(can_toggle_source, |menu| menu.item(source_mode_item))
                     .submenu("Layout", window, context, move |menu, _, _| {
                         let is_fill = layout_mode == DocumentLayoutMode::Fill;
                         let menu = [
@@ -266,14 +320,10 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
                             AppCommand::SetCollapsibleHeadings(!collapsible_headings)
                         })
                         .checked(collapsible_headings)
-                        .disabled(
-                            !view_policy.allows_setting(EditableSetting::CollapsibleHeadings),
-                        ),
+                        .disabled(!can_toggle_collapsible),
                     )
                     .submenu("Frontmatter", window, context, {
                         let frontmatter_app = view_app.clone();
-                        let can_set_frontmatter =
-                            view_policy.allows_setting(EditableSetting::FrontmatterDisplay);
                         move |menu, _, _| {
                             FrontmatterDisplayMode::ALL
                                 .into_iter()
@@ -289,12 +339,12 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
                         }
                     })
                     .when(
-                        view_policy.ui.sidebar.is_available()
+                        can_toggle_sidebar
                             || view_policy.ui.footer.visible
                             || view_policy.ui.tab_bar == TabBarMode::Auto,
                         |menu| {
                             menu.separator()
-                                .when(view_policy.ui.sidebar.is_available(), |menu| {
+                                .when(can_toggle_sidebar, |menu| {
                                     menu.item(
                                         PopupMenuItem::new("Sidebar")
                                             .action(Box::new(ToggleSidebar))
@@ -307,9 +357,7 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
                                             AppCommand::SetFooterVisible(!footer_visible)
                                         })
                                         .checked(footer_visible)
-                                        .disabled(
-                                            !view_policy.allows_setting(EditableSetting::Footer),
-                                        ),
+                                        .disabled(!can_toggle_footer),
                                     )
                                 })
                                 .when(view_policy.ui.tab_bar == TabBarMode::Auto, |menu| {
@@ -318,9 +366,7 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
                                             AppCommand::SetAlwaysShowTabBar(!always_show_tab_bar)
                                         })
                                         .checked(always_show_tab_bar)
-                                        .disabled(
-                                            !view_policy.allows_setting(EditableSetting::TabBar),
-                                        ),
+                                        .disabled(!can_toggle_tab_bar),
                                     )
                                 })
                         },
@@ -372,7 +418,7 @@ pub(super) fn append_open_recent_menu(
                 PopupMenuItem::new(label).on_click(move |_, window, application| {
                     if let Some(entity) = target_app.upgrade() {
                         entity.update(application, |app, context| {
-                            app.dispatch_command_in_window(
+                            app.dispatch_user_command_in_window(
                                 AppCommand::OpenFilePath {
                                     path: target_path.clone(),
                                     preview: false,
@@ -398,7 +444,7 @@ pub(super) fn append_open_recent_menu(
                 PopupMenuItem::new(label).on_click(move |_, window, application| {
                     if let Some(entity) = target_app.upgrade() {
                         entity.update(application, |app, context| {
-                            app.dispatch_command_in_window(
+                            app.dispatch_user_command_in_window(
                                 AppCommand::OpenDirectory(StorageLocation::Native {
                                     path: target_path.clone(),
                                 }),
@@ -424,7 +470,7 @@ pub(super) fn command_item(
     PopupMenuItem::new(label).on_click(move |_, window, application| {
         if let Some(entity) = app.upgrade() {
             entity.update(application, |app, context| {
-                app.dispatch_command_in_window(command(), window, context);
+                app.dispatch_user_command_in_window(command(), window, context);
             });
         }
     })

@@ -53,7 +53,7 @@ use gpui_kit::{
     UTF16Selection, Window, actions, div, point, px, size,
 };
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -425,6 +425,7 @@ pub struct RichDocumentView {
     pub(crate) zoom: f32,
     pub(crate) debug_overlay: bool,
     policy: InteractionPolicy,
+    pub(crate) disabled_commands: BTreeSet<String>,
     theme: RichTheme,
     follow_app_theme: bool,
     theme_customizer: Option<ThemeCustomizer>,

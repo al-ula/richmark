@@ -105,7 +105,10 @@ pub(super) fn build_subcommand_page(
     query: &str,
     context: &App,
 ) -> (Vec<CommandGroup>, Vec<Vec<LauncherAction>>) {
-    let entries = collect_subcommand_entries(subcommand, app, query, context);
+    let entries = collect_subcommand_entries(subcommand, app, query, context)
+        .into_iter()
+        .filter(|entry| entry.action.allowed(app))
+        .collect();
     group_entries(entries, None)
 }
 

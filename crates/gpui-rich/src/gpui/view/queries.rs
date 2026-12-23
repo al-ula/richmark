@@ -325,6 +325,9 @@ impl ViewQuery for CommandAllowed<'_> {
     type Output = bool;
 
     fn execute(self, view: &RichDocumentView) -> Self::Output {
+        if view.is_command_disabled(self.0.command_id()) {
+            return false;
+        }
         match view.extensions.resolve_command(self.0) {
             CommandResolution::BuiltIn | CommandResolution::RegisteredExtension => view
                 .policy

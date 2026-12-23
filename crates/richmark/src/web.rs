@@ -134,6 +134,16 @@ impl WebSession {
         })
     }
 
+    /// Replaces the list of command identifiers disabled for user input at runtime.
+    pub fn set_disabled_commands(&self, commands: &str) -> Result<(), JsValue> {
+        let commands = serde_json::from_str::<Vec<String>>(commands).map_err(js_error)?;
+        self.update(|app, _, context| {
+            app.update(context, |app, context| {
+                app.set_disabled_commands(commands, context)
+            });
+        })
+    }
+
     /// Imports a file into the current workspace using the browser app's import flow.
     pub fn import_file(&self, name: String, bytes: Vec<u8>) -> Result<String, JsValue> {
         let outcome = self.update(|app, _, context| {
@@ -314,6 +324,8 @@ struct BrowserConfig {
     editable_settings: Option<Vec<EditableSetting>>,
     #[serde(default)]
     initial_settings: Vec<AppCommand>,
+    #[serde(default)]
+    disabled_commands: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -363,6 +375,7 @@ impl BrowserConfig {
             editable_settings: self.editable_settings,
             initial_settings: self.initial_settings,
             ui: self.ui,
+            disabled_commands: self.disabled_commands,
         })
     }
 }

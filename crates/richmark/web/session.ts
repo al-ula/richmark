@@ -3,11 +3,11 @@ import { bindCustomProvider } from "./provider.js";
 import type { Workspace } from "./provider.js";
 
 import type {
-  AppCommand, AppCommandPayloads, BrowserStorageLocation, JsonValue, SidebarPanel,
+  AppCommand, AppCommandPayloads, BrowserStorageLocation, CommandId, JsonValue, SidebarPanel,
 } from "./commands.js";
 
 export type {
-  AppCommand, BrowserStorageLocation, EditorCommand, JsonValue, SidebarPanel,
+  AppCommand, BrowserStorageLocation, CommandId, EditorCommand, JsonValue, KnownCommandId, SidebarPanel,
 } from "./commands.js";
 
 export type {
@@ -100,6 +100,7 @@ type QueryResults = {
   FooterVisible: boolean;
   AlwaysShowTabBar: boolean;
   UiOptions: UiOptionsSnapshot;
+  DisabledCommands: string[];
   ActiveStatusMetric: AppCommandPayloads["SetStatusMetric"];
   ActiveDocumentStats: JsonValue;
   ActiveOutlineHeadings: JsonValue;
@@ -127,6 +128,8 @@ export interface RichmarkOptions {
   initialSettings?: readonly StartupSetting[];
   /** Controls which settings users can change. Book workspaces default to an empty allowlist. */
   editableSettings?: readonly EditableSetting[];
+  /** Command IDs blocked for user input (shortcuts, menus, toolbars, slash menu, palette). Host dispatch bypasses this list. */
+  disabledCommands?: readonly CommandId[];
   /** Selects the browser workspace when workspace is omitted. */
   restoreWorkspace?: boolean;
   uploadDocument?: () => void;
@@ -148,6 +151,8 @@ export interface RichmarkSession {
   query(query: { Editor: "ToolbarState" }): JsonValue;
   /** Updates built-in chrome visibility and available panels or dialogs at runtime. */
   setUi(ui: UiOptions): void;
+  /** Replaces the list of command IDs blocked for user input at runtime. */
+  setDisabledCommands(commands: readonly CommandId[]): void;
   /** Queues the same file import used by the standalone picker. */
   importFile(name: string, bytes: Uint8Array): CommandOutcome;
   flush(): void;
@@ -177,6 +182,7 @@ export async function createRichmark(options: RichmarkOptions): Promise<Richmark
     ui: options.ui,
     initialSettings: options.initialSettings,
     editableSettings: options.editableSettings,
+    disabledCommands: options.disabledCommands,
   });
   let session: Awaited<ReturnType<typeof create_session>> | undefined = await create_session(
     options.fonts,
@@ -210,6 +216,9 @@ export async function createRichmark(options: RichmarkOptions): Promise<Richmark
       JSON.parse(activeSession().query(JSON.stringify(query))),
     setUi(ui: UiOptions) {
       activeSession().set_ui(JSON.stringify(ui));
+    },
+    setDisabledCommands(commands: readonly CommandId[]) {
+      activeSession().set_disabled_commands(JSON.stringify(commands));
     },
     importFile: (name: string, bytes: Uint8Array) =>
       activeSession().import_file(name, bytes) as CommandOutcome,

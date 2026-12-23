@@ -508,12 +508,13 @@ impl RichmarkApp {
         self.next_untitled_number = max_number + 1;
     }
 
-    /// Attaches link activation and persistence observers to `tab`.
+    /// Attaches link activation, command policy, and persistence observers to `tab`.
     pub(in crate::app) fn attach_tab_persistence(
         &self,
         tab: &mut DocumentTab,
         context: &mut Context<Self>,
     ) {
+        tab.set_disabled_commands(self.policy.disabled_commands(), context);
         tab.set_link_activated_handler(context, |app, href, context| {
             app.handle_editor_link_activated(href, context);
         });

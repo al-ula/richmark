@@ -26,6 +26,8 @@ pub fn build_editor_context_menu(
 ) -> PopupMenu {
     let view = document_view.read(context);
     let editing = view.policy().editing.enabled;
+    let disabled_commands = view.disabled_commands().clone();
+    let allows = |command_id: &str| !disabled_commands.contains(command_id);
     let pointer = window.mouse_position();
     let hit = view.query(HitTestPoint(pointer));
     let has_selection = matches!(
@@ -63,17 +65,26 @@ pub fn build_editor_context_menu(
                         .link_range_at(pos.offset, Some(url.as_str()))
                         .map(|(range, _)| range)
                 });
-                menu = menu
-                    .item(rich_item("Open Link", document_view, move || {
+                let mut added_link_item = false;
+                if allows("rich.navigation.open_link") {
+                    menu = menu.item(rich_item("Open Link", document_view, move || {
                         RichCommand::OpenLink(open_href.clone())
-                    }))
-                    .item(PopupMenuItem::new("Copy Link Address").on_click(
+                    }));
+                    added_link_item = true;
+                }
+                if allows("rich.clipboard.copy") {
+                    menu = menu.item(PopupMenuItem::new("Copy Link Address").on_click(
                         move |_, _window, application| {
                             application
                                 .write_to_clipboard(ClipboardItem::new_string(copy_href.clone()));
                         },
                     ));
-                if editing && let Some(range) = link_range {
+                    added_link_item = true;
+                }
+                if editing
+                    && allows("rich.format.update_link_range")
+                    && let Some(range) = link_range
+                {
                     menu = menu.item(rich_item("Unlink", document_view, move || {
                         RichCommand::UpdateLinkRange {
                             block_id,
@@ -82,11 +93,15 @@ pub fn build_editor_context_menu(
                             target: None,
                         }
                     }));
+                    added_link_item = true;
                 }
-                menu = menu.separator();
+                if added_link_item {
+                    menu = menu.separator();
+                }
             }
             _ => {
                 if editing
+                    && allows("rich.edit.delete_inline_object")
                     && let Some(pos) = hit_info.pos.as_ref()
                     && let Some(block_id) = pos.leaf_block_id()
                     && let Some(entry) = view
@@ -118,75 +133,123 @@ pub fn build_editor_context_menu(
     }
 
     if editing && let Some((table_id, row, col)) = table_target {
-        let table_view = document_view.clone();
-        menu = menu
-            .submenu("Table", window, context, move |sub, _, _| {
-                sub.item(rich_item("Insert Row Above", &table_view, move || {
-                    RichCommand::Grid(GridCommand::InsertRow {
-                        target: TableTarget::row(table_id, row),
-                        after: false,
-                    })
-                }))
-                .item(rich_item("Insert Row Below", &table_view, move || {
-                    RichCommand::Grid(GridCommand::InsertRow {
-                        target: TableTarget::row(table_id, row),
-                        after: true,
-                    })
-                }))
-                .item(rich_item("Remove Row", &table_view, move || {
-                    RichCommand::Grid(GridCommand::DeleteRows {
-                        target: TableTarget::row(table_id, row),
-                    })
-                }))
-                .separator()
-                .item(rich_item("Insert Column Left", &table_view, move || {
-                    RichCommand::Grid(GridCommand::InsertColumn {
-                        target: TableTarget::column(table_id, col),
-                        after: false,
-                    })
-                }))
-                .item(rich_item("Insert Column Right", &table_view, move || {
-                    RichCommand::Grid(GridCommand::InsertColumn {
-                        target: TableTarget::column(table_id, col),
-                        after: true,
-                    })
-                }))
-                .item(rich_item("Remove Column", &table_view, move || {
-                    RichCommand::Grid(GridCommand::DeleteColumns {
-                        target: TableTarget::column(table_id, col),
-                    })
-                }))
-                .separator()
-                .item(rich_item("Align Left", &table_view, move || {
-                    RichCommand::Grid(GridCommand::SetColumnAlign {
-                        target: TableTarget::column(table_id, col),
-                        align: TextAlign::Left,
-                    })
-                }))
-                .item(rich_item("Align Center", &table_view, move || {
-                    RichCommand::Grid(GridCommand::SetColumnAlign {
-                        target: TableTarget::column(table_id, col),
-                        align: TextAlign::Center,
-                    })
-                }))
-                .item(rich_item("Align Right", &table_view, move || {
-                    RichCommand::Grid(GridCommand::SetColumnAlign {
-                        target: TableTarget::column(table_id, col),
-                        align: TextAlign::Right,
-                    })
-                }))
-                .separator()
-                .item(rich_item("Delete Table", &table_view, move || {
-                    RichCommand::Grid(GridCommand::DeleteTable {
-                        target: TableTarget::table(table_id),
-                    })
-                }))
-            })
-            .separator();
+        let can_insert_row = allows("rich.grid.insert_row");
+        let can_delete_rows = allows("rich.grid.delete_rows");
+        let can_insert_col = allows("rich.grid.insert_column");
+        let can_delete_cols = allows("rich.grid.delete_columns");
+        let can_align_col = allows("rich.grid.set_column_align");
+        let can_delete_table = allows("rich.grid.delete_table");
+        if can_insert_row
+            || can_delete_rows
+            || can_insert_col
+            || can_delete_cols
+            || can_align_col
+            || can_delete_table
+        {
+            let table_view = document_view.clone();
+            menu = menu
+                .submenu("Table", window, context, move |mut sub, _, _| {
+                    let mut has_prev = false;
+                    if can_insert_row {
+                        sub = sub
+                            .item(rich_item("Insert Row Above", &table_view, move || {
+                                RichCommand::Grid(GridCommand::InsertRow {
+                                    target: TableTarget::row(table_id, row),
+                                    after: false,
+                                })
+                            }))
+                            .item(rich_item("Insert Row Below", &table_view, move || {
+                                RichCommand::Grid(GridCommand::InsertRow {
+                                    target: TableTarget::row(table_id, row),
+                                    after: true,
+                                })
+                            }));
+                        has_prev = true;
+                    }
+                    if can_delete_rows {
+                        sub = sub.item(rich_item("Remove Row", &table_view, move || {
+                            RichCommand::Grid(GridCommand::DeleteRows {
+                                target: TableTarget::row(table_id, row),
+                            })
+                        }));
+                        has_prev = true;
+                    }
+                    if can_insert_col || can_delete_cols {
+                        if has_prev {
+                            sub = sub.separator();
+                        }
+                        if can_insert_col {
+                            sub = sub
+                                .item(rich_item("Insert Column Left", &table_view, move || {
+                                    RichCommand::Grid(GridCommand::InsertColumn {
+                                        target: TableTarget::column(table_id, col),
+                                        after: false,
+                                    })
+                                }))
+                                .item(rich_item("Insert Column Right", &table_view, move || {
+                                    RichCommand::Grid(GridCommand::InsertColumn {
+                                        target: TableTarget::column(table_id, col),
+                                        after: true,
+                                    })
+                                }));
+                        }
+                        if can_delete_cols {
+                            sub = sub.item(rich_item("Remove Column", &table_view, move || {
+                                RichCommand::Grid(GridCommand::DeleteColumns {
+                                    target: TableTarget::column(table_id, col),
+                                })
+                            }));
+                        }
+                        has_prev = true;
+                    }
+                    if can_align_col {
+                        if has_prev {
+                            sub = sub.separator();
+                        }
+                        sub = sub
+                            .item(rich_item("Align Left", &table_view, move || {
+                                RichCommand::Grid(GridCommand::SetColumnAlign {
+                                    target: TableTarget::column(table_id, col),
+                                    align: TextAlign::Left,
+                                })
+                            }))
+                            .item(rich_item("Align Center", &table_view, move || {
+                                RichCommand::Grid(GridCommand::SetColumnAlign {
+                                    target: TableTarget::column(table_id, col),
+                                    align: TextAlign::Center,
+                                })
+                            }))
+                            .item(rich_item("Align Right", &table_view, move || {
+                                RichCommand::Grid(GridCommand::SetColumnAlign {
+                                    target: TableTarget::column(table_id, col),
+                                    align: TextAlign::Right,
+                                })
+                            }));
+                        has_prev = true;
+                    }
+                    if can_delete_table {
+                        if has_prev {
+                            sub = sub.separator();
+                        }
+                        sub = sub.item(rich_item("Delete Table", &table_view, move || {
+                            RichCommand::Grid(GridCommand::DeleteTable {
+                                target: TableTarget::table(table_id),
+                            })
+                        }));
+                    }
+                    sub
+                })
+                .separator();
+        }
     }
 
     // 2. Clipboard & selection section
-    if editing && has_selection {
+    let can_copy = allows("rich.clipboard.copy");
+    let can_delete = allows("rich.edit.delete");
+    let can_paste_text = allows("rich.clipboard.paste_text");
+    let can_select_all = allows("rich.selection.select_all");
+    let mut has_clipboard_section = false;
+    if editing && has_selection && can_copy && can_delete {
         let cut_view = document_view.clone();
         menu = menu.item(
             PopupMenuItem::new("Cut").on_click(move |_, _window, application| {
@@ -202,13 +265,15 @@ pub fn build_editor_context_menu(
                 });
             }),
         );
+        has_clipboard_section = true;
     }
-    if has_selection {
+    if has_selection && can_copy {
         menu = menu.item(rich_item("Copy", document_view, || {
             RichCommand::CopySelection
         }));
+        has_clipboard_section = true;
     }
-    if editing {
+    if editing && can_paste_text {
         let paste_view = document_view.clone();
         let paste_plain_view = document_view.clone();
         menu = menu
@@ -236,116 +301,212 @@ pub fn build_editor_context_menu(
                     }
                 },
             ));
+        has_clipboard_section = true;
     }
-    menu = menu.item(rich_item("Select All", document_view, || {
-        RichCommand::SelectAll
-    }));
+    if can_select_all {
+        menu = menu.item(rich_item("Select All", document_view, || {
+            RichCommand::SelectAll
+        }));
+        has_clipboard_section = true;
+    }
 
     // 3. Submenus: Format, Turn Into, Insert
     if editing {
-        menu = menu.separator();
+        let can_marks = allows("rich.format.toggle_mark");
+        let can_link = allows("richmark.link.open_picker") && allows("richmark.insert_link");
+        let can_clear = allows("rich.format.clear_formatting");
+        let show_format = has_selection && (can_marks || can_link || can_clear);
 
-        if has_selection {
+        let can_heading = allows("rich.format.set_heading");
+        let can_list = allows("rich.format.toggle_list");
+        let can_blockquote = allows("rich.format.toggle_blockquote");
+        let can_code_block_toggle = allows("rich.format.toggle_code_block");
+        let show_turn_into = table_target.is_none()
+            && (can_heading || can_list || can_blockquote || can_code_block_toggle);
+
+        let can_table = allows("richmark.table.open_picker") && allows("rich.table.insert");
+        let can_insert_code = allows("richmark.insert_code_block");
+        let can_equation = allows("equation.insert_block");
+        let can_mermaid = allows("mermaid.insert");
+        let can_flowchart = allows("flowchart.insert");
+        let can_image = allows("richmark.image.open_picker") && allows("richmark.insert_image");
+        let can_footnote = allows("richmark.footnote.open_picker");
+        let can_hr = allows("rich.edit.insert_horizontal_rule");
+        let show_insert = table_target.is_none()
+            && (can_table
+                || can_insert_code
+                || can_equation
+                || can_mermaid
+                || can_flowchart
+                || can_image
+                || can_link
+                || can_footnote
+                || can_hr);
+
+        if has_clipboard_section && (show_format || show_turn_into || show_insert) {
+            menu = menu.separator();
+        }
+
+        if show_format {
             let fmt_view = document_view.clone();
-            menu = menu.submenu("Format", window, context, move |sub, _, _| {
-                let link_view = fmt_view.clone();
-                sub.item(rich_item("Bold", &fmt_view, || {
-                    RichCommand::ToggleMark(MarkKind::Bold)
-                }))
-                .item(rich_item("Italic", &fmt_view, || {
-                    RichCommand::ToggleMark(MarkKind::Italic)
-                }))
-                .item(rich_item("Strikethrough", &fmt_view, || {
-                    RichCommand::ToggleMark(MarkKind::Strikethrough)
-                }))
-                .item(rich_item("Inline Code", &fmt_view, || {
-                    RichCommand::ToggleMark(MarkKind::InlineCode)
-                }))
-                .separator()
-                .item(
-                    PopupMenuItem::new("Link…").on_click(move |_, _window, application| {
-                        link_view.update(application, |editor, cx| {
-                            editor.dispatch_extension_command(OpenLinkPicker, cx);
-                        });
-                    }),
-                )
-                .item(rich_item("Clear Formatting", &fmt_view, || {
-                    RichCommand::ClearFormatting
-                }))
+            menu = menu.submenu("Format", window, context, move |mut sub, _, _| {
+                if can_marks {
+                    sub = sub
+                        .item(rich_item("Bold", &fmt_view, || {
+                            RichCommand::ToggleMark(MarkKind::Bold)
+                        }))
+                        .item(rich_item("Italic", &fmt_view, || {
+                            RichCommand::ToggleMark(MarkKind::Italic)
+                        }))
+                        .item(rich_item("Strikethrough", &fmt_view, || {
+                            RichCommand::ToggleMark(MarkKind::Strikethrough)
+                        }))
+                        .item(rich_item("Inline Code", &fmt_view, || {
+                            RichCommand::ToggleMark(MarkKind::InlineCode)
+                        }));
+                    if can_link || can_clear {
+                        sub = sub.separator();
+                    }
+                }
+                if can_link {
+                    let link_view = fmt_view.clone();
+                    sub = sub.item(PopupMenuItem::new("Link…").on_click(
+                        move |_, _window, application| {
+                            link_view.update(application, |editor, cx| {
+                                editor.dispatch_extension_command(OpenLinkPicker, cx);
+                            });
+                        },
+                    ));
+                }
+                if can_clear {
+                    sub = sub.item(rich_item("Clear Formatting", &fmt_view, || {
+                        RichCommand::ClearFormatting
+                    }));
+                }
+                sub
             });
         }
 
-        if table_target.is_none() {
+        if show_turn_into {
             let turn_view = document_view.clone();
-            menu = menu.submenu("Turn Into", window, context, move |sub, _, _| {
-                sub.item(rich_item("Paragraph", &turn_view, || {
-                    RichCommand::SetHeading(None)
-                }))
-                .item(rich_item("Heading 1", &turn_view, || {
-                    RichCommand::SetHeading(Some(1))
-                }))
-                .item(rich_item("Heading 2", &turn_view, || {
-                    RichCommand::SetHeading(Some(2))
-                }))
-                .item(rich_item("Heading 3", &turn_view, || {
-                    RichCommand::SetHeading(Some(3))
-                }))
-                .item(rich_item("Heading 4", &turn_view, || {
-                    RichCommand::SetHeading(Some(4))
-                }))
-                .item(rich_item("Heading 5", &turn_view, || {
-                    RichCommand::SetHeading(Some(5))
-                }))
-                .item(rich_item("Heading 6", &turn_view, || {
-                    RichCommand::SetHeading(Some(6))
-                }))
-                .separator()
-                .item(rich_item("Bullet List", &turn_view, || {
-                    RichCommand::ToggleList(ListKind::Bullet)
-                }))
-                .item(rich_item("Ordered List", &turn_view, || {
-                    RichCommand::ToggleList(ListKind::Ordered(NumberStyle::Decimal))
-                }))
-                .item(rich_item("Checklist", &turn_view, || {
-                    RichCommand::ToggleList(ListKind::Checklist)
-                }))
-                .separator()
-                .item(rich_item("Blockquote", &turn_view, || {
-                    RichCommand::ToggleBlockquote
-                }))
-                .item(rich_item("Code Block", &turn_view, || {
-                    RichCommand::ToggleCodeBlock
-                }))
+            menu = menu.submenu("Turn Into", window, context, move |mut sub, _, _| {
+                let mut has_prev = false;
+                if can_heading {
+                    sub = sub
+                        .item(rich_item("Paragraph", &turn_view, || {
+                            RichCommand::SetHeading(None)
+                        }))
+                        .item(rich_item("Heading 1", &turn_view, || {
+                            RichCommand::SetHeading(Some(1))
+                        }))
+                        .item(rich_item("Heading 2", &turn_view, || {
+                            RichCommand::SetHeading(Some(2))
+                        }))
+                        .item(rich_item("Heading 3", &turn_view, || {
+                            RichCommand::SetHeading(Some(3))
+                        }))
+                        .item(rich_item("Heading 4", &turn_view, || {
+                            RichCommand::SetHeading(Some(4))
+                        }))
+                        .item(rich_item("Heading 5", &turn_view, || {
+                            RichCommand::SetHeading(Some(5))
+                        }))
+                        .item(rich_item("Heading 6", &turn_view, || {
+                            RichCommand::SetHeading(Some(6))
+                        }));
+                    has_prev = true;
+                }
+                if can_list {
+                    if has_prev {
+                        sub = sub.separator();
+                    }
+                    sub = sub
+                        .item(rich_item("Bullet List", &turn_view, || {
+                            RichCommand::ToggleList(ListKind::Bullet)
+                        }))
+                        .item(rich_item("Ordered List", &turn_view, || {
+                            RichCommand::ToggleList(ListKind::Ordered(NumberStyle::Decimal))
+                        }))
+                        .item(rich_item("Checklist", &turn_view, || {
+                            RichCommand::ToggleList(ListKind::Checklist)
+                        }));
+                    has_prev = true;
+                }
+                if can_blockquote || can_code_block_toggle {
+                    if has_prev {
+                        sub = sub.separator();
+                    }
+                    if can_blockquote {
+                        sub = sub.item(rich_item("Blockquote", &turn_view, || {
+                            RichCommand::ToggleBlockquote
+                        }));
+                    }
+                    if can_code_block_toggle {
+                        sub = sub.item(rich_item("Code Block", &turn_view, || {
+                            RichCommand::ToggleCodeBlock
+                        }));
+                    }
+                }
+                sub
             });
+        }
 
+        if show_insert {
             let ins_view = document_view.clone();
-            menu = menu.submenu("Insert", window, context, move |sub, _, _| {
-                sub.item(ext_item("Table…", &ins_view, OpenTablePicker::default))
-                    .item(ext_item("Code Block", &ins_view, || {
+            menu = menu.submenu("Insert", window, context, move |mut sub, _, _| {
+                let mut has_block_inserts = false;
+                if can_table {
+                    sub = sub.item(ext_item("Table…", &ins_view, OpenTablePicker::default));
+                    has_block_inserts = true;
+                }
+                if can_insert_code {
+                    sub = sub.item(ext_item("Code Block", &ins_view, || {
                         InsertCodeBlock::new(None)
-                    }))
-                    .item(ext_item("Equation Block", &ins_view, || {
+                    }));
+                    has_block_inserts = true;
+                }
+                if can_equation {
+                    sub = sub.item(ext_item("Equation Block", &ins_view, || {
                         InsertEquationBlock::new("")
-                    }))
-                    .item(ext_item("Mermaid Diagram", &ins_view, || {
+                    }));
+                    has_block_inserts = true;
+                }
+                if can_mermaid {
+                    sub = sub.item(ext_item("Mermaid Diagram", &ins_view, || {
                         InsertMermaidDiagram::new("graph TD\n    A --> B")
-                    }))
-                    .item(ext_item("Flowchart", &ins_view, || {
+                    }));
+                    has_block_inserts = true;
+                }
+                if can_flowchart {
+                    sub = sub.item(ext_item("Flowchart", &ins_view, || {
                         InsertFlowchartDiagram {
                             source: "st=>start: Start\ne=>end: End\nst->e".to_owned(),
                         }
-                    }))
-                    .separator()
-                    .item(ext_item("Image…", &ins_view, || OpenImagePicker))
-                    .item(ext_item("Link…", &ins_view, || OpenLinkPicker))
-                    .item(ext_item(
+                    }));
+                    has_block_inserts = true;
+                }
+                if has_block_inserts && (can_image || can_link || can_footnote || can_hr) {
+                    sub = sub.separator();
+                }
+                if can_image {
+                    sub = sub.item(ext_item("Image…", &ins_view, || OpenImagePicker));
+                }
+                if can_link {
+                    sub = sub.item(ext_item("Link…", &ins_view, || OpenLinkPicker));
+                }
+                if can_footnote {
+                    sub = sub.item(ext_item(
                         "Footnote…",
                         &ins_view,
                         OpenFootnotePicker::default,
-                    ))
-                    .item(rich_item("Horizontal Rule", &ins_view, || {
+                    ));
+                }
+                if can_hr {
+                    sub = sub.item(rich_item("Horizontal Rule", &ins_view, || {
                         RichCommand::InsertHorizontalRule
-                    }))
+                    }));
+                }
+                sub
             });
         }
     }

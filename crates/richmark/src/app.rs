@@ -40,7 +40,7 @@ use gpui_kit::{
     UniformListScrollHandle, Window,
 };
 use gpui_rich::gpui::view::RichDocumentView;
-use gpui_rich::model::command::CommandOutcome;
+use gpui_rich::model::command::{CommandOutcome, CommandSource};
 #[cfg(not(target_family = "wasm"))]
 use std::path::PathBuf;
 
@@ -158,6 +158,7 @@ impl RichmarkApp {
             window,
             context,
         );
+        app.sync_disabled_commands_to_tabs(context);
         app
     }
 
@@ -317,13 +318,38 @@ impl RichmarkApp {
         self._ipc_task = Some(task);
     }
 
-    /// Executes an app action, preserving the editor's outcome for delegated commands.
+    /// Executes a programmatic host app action, preserving the editor's outcome for delegated commands.
+    ///
+    /// Programmatic dispatch enforces workspace, chrome, and editable-setting policy while bypassing
+    /// user-only `disabled_commands`.
     pub fn dispatch_command(
         &mut self,
         command: AppCommand,
         context: &mut Context<Self>,
     ) -> CommandOutcome {
-        if !self.policy.allows_command(&command) {
+        self.dispatch_command_with_source(command, CommandSource::Programmatic, context)
+    }
+
+    /// Executes a user-initiated app action, enforcing `disabled_commands` in addition to session policy.
+    pub fn dispatch_user_command(
+        &mut self,
+        command: AppCommand,
+        context: &mut Context<Self>,
+    ) -> CommandOutcome {
+        self.dispatch_command_with_source(command, CommandSource::User, context)
+    }
+
+    fn dispatch_command_with_source(
+        &mut self,
+        command: AppCommand,
+        source: CommandSource,
+        context: &mut Context<Self>,
+    ) -> CommandOutcome {
+        let allowed = match source {
+            CommandSource::User => self.policy.allows_user_command(&command),
+            CommandSource::Programmatic => self.policy.allows_command(&command),
+        };
+        if !allowed {
             return CommandOutcome::RejectedByPolicy;
         }
         let persist_settings = matches!(
@@ -391,7 +417,7 @@ impl RichmarkApp {
         };
         let is_editor_command = matches!(command, AppCommand::Editor(_));
 
-        let outcome = self.execute_command(command, context);
+        let outcome = self.execute_command(command, source, context);
         if outcome == CommandOutcome::Executed {
             if persist_settings {
                 self.persist_settings_now(context);
@@ -411,6 +437,7 @@ impl RichmarkApp {
     fn execute_command(
         &mut self,
         command: AppCommand,
+        source: CommandSource,
         context: &mut Context<Self>,
     ) -> CommandOutcome {
         match command {
@@ -903,7 +930,7 @@ impl RichmarkApp {
                 context.notify();
                 CommandOutcome::Executed
             }
-            AppCommand::ActivateLink(href) => self.activate_link_command(href, context),
+            AppCommand::ActivateLink(href) => self.activate_link_command(href, source, context),
             AppCommand::CreateBookNote {
                 path,
                 relative_path,
@@ -914,21 +941,53 @@ impl RichmarkApp {
                 let Some(view) = self.active_tab().and_then(DocumentTab::document_view) else {
                     return CommandOutcome::Unsupported;
                 };
-                view.update(context, |view, view_context| {
-                    view.dispatch_command(command, view_context)
+                view.update(context, |view, view_context| match source {
+                    CommandSource::User => view.dispatch_command(command, view_context),
+                    CommandSource::Programmatic => {
+                        view.dispatch_programmatic_command(command, view_context)
+                    }
                 })
             }
         }
     }
 
-    /// Executes an app command and updates editor focus when the active tab changes.
+    /// Executes a programmatic host app command and updates editor focus when the active tab changes.
     pub fn dispatch_command_in_window(
         &mut self,
         command: AppCommand,
         window: &mut Window,
         context: &mut Context<Self>,
     ) -> CommandOutcome {
-        if !self.policy.allows_command(&command) {
+        self.dispatch_command_in_window_with_source(
+            command,
+            CommandSource::Programmatic,
+            window,
+            context,
+        )
+    }
+
+    /// Executes a user-initiated app command and updates editor focus when the active tab changes.
+    pub fn dispatch_user_command_in_window(
+        &mut self,
+        command: AppCommand,
+        window: &mut Window,
+        context: &mut Context<Self>,
+    ) -> CommandOutcome {
+        self.dispatch_command_in_window_with_source(command, CommandSource::User, window, context)
+    }
+
+    fn dispatch_command_in_window_with_source(
+        &mut self,
+        command: AppCommand,
+        source: CommandSource,
+        window: &mut Window,
+        context: &mut Context<Self>,
+    ) -> CommandOutcome {
+        let allowed = match source {
+            CommandSource::User => self.policy.allows_user_command(&command),
+            CommandSource::Programmatic => self.policy.allows_command(&command),
+        };
+        if !allowed {
             return CommandOutcome::RejectedByPolicy;
         }
         match command {
@@ -974,7 +1033,7 @@ impl RichmarkApp {
         if always_focus {
             self.focus_active_editor(window, context);
         }
-        let outcome = self.dispatch_command(command, context);
+        let outcome = self.dispatch_command_with_source(command, source, context);
         if always_focus || (focus_on_execute && outcome == CommandOutcome::Executed) {
             self.focus_active_editor(window, context);
         }
@@ -1013,7 +1072,7 @@ impl RichmarkApp {
 
     /// Opens the modal settings dialog for configuring application preferences.
     pub fn open_settings(&mut self, window: &mut Window, context: &mut Context<Self>) {
-        if !self.policy.ui.dialogs.settings {
+        if !self.policy.allows_settings_dialog() {
             return;
         }
         #[cfg(not(target_family = "wasm"))]
@@ -1033,16 +1092,14 @@ impl RichmarkApp {
 
     /// Opens the modal keymap dialog for viewing and customizing keyboard shortcuts.
     pub fn open_keymap(&mut self, window: &mut Window, context: &mut Context<Self>) {
-        if self.policy.ui.dialogs.keymap
-            && self.policy.allows_setting(crate::EditableSetting::Keymap)
-        {
+        if self.policy.allows_keymap_dialog() {
             crate::chrome::open_keymap_dialog(context.entity().downgrade(), window, context);
         }
     }
 
     /// Opens the modal command launcher palette.
     pub fn open_command_launcher(&mut self, window: &mut Window, context: &mut Context<Self>) {
-        if !self.policy.ui.dialogs.command_palette {
+        if !self.policy.allows_command_palette() {
             return;
         }
         crate::chrome::open_command_launcher(context.entity().downgrade(), window, context);
@@ -1103,6 +1160,18 @@ impl RichmarkApp {
     /// Returns the resolved chrome customization configuration for this window.
     pub fn ui_options(&self) -> crate::UiOptions {
         self.policy.ui
+    }
+
+    /// Returns the sorted list of command identifiers currently disabled for user input.
+    pub fn disabled_commands(&self) -> Vec<String> {
+        self.policy.disabled_commands().iter().cloned().collect()
+    }
+
+    pub(crate) fn sync_disabled_commands_to_tabs(&self, context: &mut Context<Self>) {
+        let disabled = self.policy.disabled_commands();
+        for tab in &self.tabs {
+            tab.set_disabled_commands(disabled, context);
+        }
     }
 
     pub(crate) fn open_directory(&self) -> Option<&OpenDirectory> {

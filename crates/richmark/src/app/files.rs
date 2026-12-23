@@ -56,7 +56,7 @@ impl RichmarkApp {
                         async_app.update_window(window_handle, |_root, window, application| {
                             if let Some(app_entity) = weak_app.upgrade() {
                                 app_entity.update(application, |app, context| {
-                                    app.dispatch_command_in_window(
+                                    app.dispatch_user_command_in_window(
                                         AppCommand::OpenFilePath {
                                             path,
                                             preview: false,

@@ -146,7 +146,9 @@ pub fn open_settings_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, c
 
         let app_view = app_entity.read(context);
         let snapshot = SettingsSnapshot::read(app_view, context);
-        let can_reset = app_view.policy.allows_command(&AppCommand::ResetSettings);
+        let can_reset = app_view
+            .policy
+            .allows_user_command(&AppCommand::ResetSettings);
         let dialog_state = state.read(context);
         let query = dialog_state.search_input.read(context).value().to_string();
         let searching = !query.trim().is_empty();

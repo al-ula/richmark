@@ -37,7 +37,7 @@ pub(super) fn render_files_panel(
 
     let Some(directory) = app.open_directory() else {
         #[cfg(not(target_family = "wasm"))]
-        let action_button = Some(
+        let action_button = app.policy.allows_open_folder().then(|| {
             Button::new("sidebar-open-folder")
                 .outline()
                 .small()
@@ -45,8 +45,8 @@ pub(super) fn render_files_panel(
                 .label("Open Folder…")
                 .on_click(context.listener(|this, _event, window, context| {
                     this.prompt_open_directory(window, context);
-                })),
-        );
+                }))
+        });
         #[cfg(target_family = "wasm")]
         let action_button: Option<Button> = None;
 
@@ -71,9 +71,14 @@ pub(super) fn render_files_panel(
     };
 
     let capabilities = directory.capabilities();
+    let policy = app.policy.clone();
     let can_close = capabilities.multiplicity != StorageMultiplicity::Singular
-        && app.policy.allows_command(&AppCommand::CloseDirectory);
-    let book_actions = app.policy.book;
+        && policy.allows_user_command(&AppCommand::CloseDirectory);
+    let can_create_file = policy.allows_user_command(&AppCommand::CreateDirectoryFile {
+        parent: VfsPath::root(),
+        name: String::new(),
+    });
+    let can_refresh = policy.allows_user_command(&AppCommand::RefreshDirectory);
     let folder_name = directory.display_name().clone();
     let active_vfs_path = app.active_tab_vfs_path();
     let rows = directory.visible_rows();
@@ -111,6 +116,9 @@ pub(super) fn render_files_panel(
     let scroll_handle = app.files_scroll_handle.clone();
     let header_app = app_entity.clone();
     let tree_app = app_entity.clone();
+    let list_policy = policy.clone();
+    let header_policy = policy.clone();
+    let tree_policy = policy;
 
     let list_body: AnyElement = if total_items == 0 {
         div()
@@ -268,7 +276,7 @@ pub(super) fn render_files_panel(
                                 DirectoryEntryKind::Directory => {
                                     item = item.on_click(context.listener(
                                         move |this, _event, _window, context| {
-                                            this.dispatch_command(
+                                            this.dispatch_user_command(
                                                 AppCommand::ToggleDirectoryEntry(row_path.clone()),
                                                 context,
                                             );
@@ -281,7 +289,7 @@ pub(super) fn render_files_panel(
                                         .on_click(context.listener(
                                             move |this, event: &ClickEvent, window, context| {
                                                 let preview = event.click_count() < 2;
-                                                this.dispatch_command_in_window(
+                                                this.dispatch_user_command_in_window(
                                                     AppCommand::OpenEntry {
                                                         path: row_path.clone(),
                                                         preview,
@@ -295,7 +303,7 @@ pub(super) fn render_files_panel(
                                             MouseButton::Middle,
                                             context.listener(
                                                 move |this, _event, window, context| {
-                                                    this.dispatch_command_in_window(
+                                                    this.dispatch_user_command_in_window(
                                                         AppCommand::OpenEntry {
                                                             path: middle_path.clone(),
                                                             preview: false,
@@ -309,6 +317,7 @@ pub(super) fn render_files_panel(
                                 }
                             }
 
+                            let row_policy = list_policy.clone();
                             let wrapped = div()
                                 .id(("dir-entry-ctx", row_index))
                                 .w_full()
@@ -323,7 +332,7 @@ pub(super) fn render_files_panel(
                                             context_path.clone(),
                                             parent,
                                             row_capabilities,
-                                            book_actions,
+                                            &row_policy,
                                             context_app.clone(),
                                         )
                                     }
@@ -331,7 +340,7 @@ pub(super) fn render_files_panel(
                                         menu,
                                         context_path.clone(),
                                         row_capabilities,
-                                        book_actions,
+                                        &row_policy,
                                         context_app.clone(),
                                     ),
                                 });
@@ -385,35 +394,37 @@ pub(super) fn render_files_panel(
                         .flex()
                         .items_center()
                         .gap_0p5()
-                        .when(
-                            book_actions.is_none_or(|actions| actions.create),
-                            |actions| {
-                                actions.child(
-                                    Button::new("sidebar-new-file")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::FilePlus)
-                                        .on_click(context.listener(
-                                            |this, _event, window, context| {
-                                                this.begin_new_directory_file(
-                                                    VfsPath::root(),
-                                                    window,
-                                                    context,
-                                                );
-                                            },
-                                        )),
-                                )
-                            },
-                        )
-                        .child(
-                            Button::new("sidebar-refresh-dir")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::RefreshCw)
-                                .on_click(context.listener(|this, _event, _window, context| {
-                                    this.dispatch_command(AppCommand::RefreshDirectory, context);
-                                })),
-                        )
+                        .when(can_create_file, |actions| {
+                            actions.child(
+                                Button::new("sidebar-new-file")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::FilePlus)
+                                    .on_click(context.listener(|this, _event, window, context| {
+                                        this.begin_new_directory_file(
+                                            VfsPath::root(),
+                                            window,
+                                            context,
+                                        );
+                                    })),
+                            )
+                        })
+                        .when(can_refresh, |actions| {
+                            actions.child(
+                                Button::new("sidebar-refresh-dir")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::RefreshCw)
+                                    .on_click(context.listener(
+                                        |this, _event, _window, context| {
+                                            this.dispatch_user_command(
+                                                AppCommand::RefreshDirectory,
+                                                context,
+                                            );
+                                        },
+                                    )),
+                            )
+                        })
                         .when(can_close, |actions| {
                             actions.child(
                                 Button::new("sidebar-close-dir")
@@ -422,7 +433,7 @@ pub(super) fn render_files_panel(
                                     .icon(IconName::X)
                                     .on_click(context.listener(
                                         |this, _event, _window, context| {
-                                            this.dispatch_command(
+                                            this.dispatch_user_command(
                                                 AppCommand::CloseDirectory,
                                                 context,
                                             );
@@ -432,7 +443,7 @@ pub(super) fn render_files_panel(
                         }),
                 )
                 .context_menu(move |menu, _window, _context| {
-                    build_root_context_menu(menu, capabilities, book_actions, header_app.clone())
+                    build_root_context_menu(menu, capabilities, &header_policy, header_app.clone())
                 }),
         )
         .child(
@@ -445,7 +456,7 @@ pub(super) fn render_files_panel(
                 .flex_col()
                 .child(list_body)
                 .context_menu(move |menu, _window, _context| {
-                    build_root_context_menu(menu, capabilities, book_actions, tree_app.clone())
+                    build_root_context_menu(menu, capabilities, &tree_policy, tree_app.clone())
                 }),
         )
         .into_any_element()

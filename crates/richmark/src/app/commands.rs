@@ -521,6 +521,17 @@ impl AppQuery for ActiveUiOptions {
     }
 }
 
+/// Command identifiers currently disabled for user-initiated actions.
+pub struct ActiveDisabledCommands;
+
+impl AppQuery for ActiveDisabledCommands {
+    type Output = Vec<String>;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.disabled_commands()
+    }
+}
+
 /// Document metric currently shown in the footer status bar.
 pub struct ActiveStatusMetric;
 

@@ -98,10 +98,18 @@ pub fn render_title_bar(
         return None;
     }
 
-    let show_sidebar_toggle = ui.title_bar.sidebar_toggle && ui.sidebar.is_available();
+    let show_sidebar_toggle = ui.title_bar.sidebar_toggle
+        && ui.sidebar.is_available()
+        && app
+            .policy
+            .allows_user_command_id("richmark.set_sidebar_open");
     let show_app_menu = ui.title_bar.app_menu;
-    let show_save_button = ui.title_bar.save_button;
+    let show_save_button =
+        ui.title_bar.save_button && app.policy.allows_user_command(&AppCommand::SaveDocument);
     let show_title = ui.title_bar.title;
+    let can_unlock_read_only = app
+        .policy
+        .allows_user_command(&AppCommand::SetReadOnly(false));
     let app_menu = show_app_menu.then(|| render_app_menu(app, context));
     let theme = context.theme();
     let sidebar_open = app.query(SidebarOpen, context);
@@ -126,7 +134,7 @@ pub fn render_title_bar(
                     .on_close_window(move |_, window, application| {
                         if let Some(entity) = close_app.upgrade() {
                             entity.update(application, |app, context| {
-                                app.dispatch_command_in_window(
+                                app.dispatch_user_command_in_window(
                                     AppCommand::RequestCloseWindow,
                                     window,
                                     context,
@@ -160,7 +168,7 @@ pub fn render_title_bar(
                                         })
                                         .on_click(context.listener(
                                             move |this, _event, _window, context| {
-                                                this.dispatch_command(
+                                                this.dispatch_user_command(
                                                     AppCommand::SetSidebarOpen(!sidebar_open),
                                                     context,
                                                 );
@@ -178,7 +186,7 @@ pub fn render_title_bar(
                                         .disabled(!can_save)
                                         .on_click(context.listener(
                                             |this, _event, window, context| {
-                                                this.dispatch_command_in_window(
+                                                this.dispatch_user_command_in_window(
                                                     AppCommand::SaveDocument,
                                                     window,
                                                     context,
@@ -221,9 +229,12 @@ pub fn render_title_bar(
                                             .xsmall()
                                             .icon(IconName::Lock)
                                             .label("Read-only")
-                                            .tooltip("Unlock")
+                                            .disabled(!can_unlock_read_only)
+                                            .when(can_unlock_read_only, |button| {
+                                                button.tooltip("Unlock")
+                                            })
                                             .on_click(context.listener(|this, _, _, context| {
-                                                this.dispatch_command(
+                                                this.dispatch_user_command(
                                                     AppCommand::SetReadOnly(false),
                                                     context,
                                                 );

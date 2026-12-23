@@ -561,13 +561,13 @@ pub(super) fn setting_is_visible(
     policy: &crate::options::SessionPolicy,
 ) -> bool {
     if let Some(command) = snapshot.reset_command(item.id) {
-        return policy.allows_command(&command);
+        return policy.allows_user_command(&command);
     }
     match item.id {
         #[cfg(target_family = "wasm")]
-        SettingId::ClearWebStorage => policy.allows_command(&AppCommand::ClearWebStorage),
+        SettingId::ClearWebStorage => policy.allows_user_command(&AppCommand::ClearWebStorage),
         #[cfg(not(target_family = "wasm"))]
-        SettingId::ThemeDirectory => policy.allows_command(&AppCommand::OpenThemeDirectory),
+        SettingId::ThemeDirectory => policy.allows_user_command(&AppCommand::OpenThemeDirectory),
         _ => true,
     }
 }
@@ -738,7 +738,7 @@ pub(super) fn dispatch_setting(
 ) {
     if let Some(entity) = app.upgrade() {
         entity.update(application, |app, context| {
-            app.dispatch_command_in_window(command, window, context);
+            app.dispatch_user_command_in_window(command, window, context);
         });
         window.refresh();
     }

@@ -58,7 +58,7 @@ pub fn open_create_note_dialog(
                                 window.close_dialog(application);
                                 if let Some(app_entity) = create_app.upgrade() {
                                     app_entity.update(application, |app, context| {
-                                        app.dispatch_command_in_window(
+                                        app.dispatch_user_command_in_window(
                                             AppCommand::CreateBookNote {
                                                 path: create_path.clone(),
                                                 relative_path: create_relative.clone(),

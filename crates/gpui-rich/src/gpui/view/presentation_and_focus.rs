@@ -181,6 +181,39 @@ impl RichDocumentView {
         self.middleware.len() != previous_len
     }
 
+    /// Replaces the set of command identifiers disabled for user-initiated dispatch.
+    ///
+    /// Programmatic commands dispatched with [`Self::dispatch_programmatic_command`] bypass this set.
+    pub fn set_disabled_commands(
+        &mut self,
+        command_ids: impl IntoIterator<Item = impl Into<String>>,
+        cx: &mut Context<Self>,
+    ) {
+        let next: BTreeSet<String> = command_ids
+            .into_iter()
+            .map(Into::into)
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty())
+            .collect();
+        if self.disabled_commands == next {
+            return;
+        }
+        self.disabled_commands = next;
+        self.dismiss_completion(cx);
+        self.sync_selection_toolbar(cx);
+        cx.notify();
+    }
+
+    /// Returns the set of command identifiers currently disabled for user-initiated dispatch.
+    pub fn disabled_commands(&self) -> &BTreeSet<String> {
+        &self.disabled_commands
+    }
+
+    /// Returns true when `command_id` is disabled for user-initiated dispatch on this view.
+    pub fn is_command_disabled(&self, command_id: &str) -> bool {
+        self.disabled_commands.contains(command_id)
+    }
+
     /// Builder method attaching an ephemeral [`DecorationProvider`].
     pub fn with_decoration_provider(mut self, provider: impl DecorationProvider + 'static) -> Self {
         self.add_decoration_provider(provider);

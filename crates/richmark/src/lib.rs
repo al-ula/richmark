@@ -31,5 +31,5 @@ pub use options::{
     BookActions, DialogsUi, DialogsUiFields, DialogsUiPatch, EditableSetting, FooterUi,
     FooterUiFields, FooterUiPatch, PreparedRichmarkOptions, RichmarkOptions, SidebarUi,
     SidebarUiFields, SidebarUiPatch, TabBarMode, TitleBarUi, TitleBarUiFields, TitleBarUiPatch,
-    UiOptions, UiPatch, WorkspaceOptions,
+    UiOptions, UiPatch, WorkspaceOptions, command_ids,
 };

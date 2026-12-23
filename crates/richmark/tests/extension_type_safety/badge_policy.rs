@@ -426,4 +426,26 @@ pub(super) fn verify_two_views_badge_policy_middleware_and_clipboard(cx: &mut Ap
         find_first_badge(view_three.read(cx).document()).is_none(),
         "plain-text paste must ignore private structured clipboard metadata"
     );
+
+    // Disabled user commands must block user dispatch and CommandAllowed while allowing programmatic dispatch.
+    view_three.update(cx, |view, cx| {
+        let table_command = RichCommand::InsertTable {
+            rows: 2,
+            columns: 2,
+            with_header: true,
+        };
+        assert!(view.query(gpui_rich::gpui::view::CommandAllowed(&table_command)));
+        view.set_disabled_commands([table_command.command_id()], cx);
+        assert!(!view.query(gpui_rich::gpui::view::CommandAllowed(&table_command)));
+        assert_eq!(
+            view.dispatch_command(table_command.clone(), cx),
+            CommandOutcome::RejectedByPolicy
+        );
+        assert_eq!(
+            view.dispatch_programmatic_command(table_command.clone(), cx),
+            CommandOutcome::Executed
+        );
+        view.set_disabled_commands(std::iter::empty::<&str>(), cx);
+        assert!(view.query(gpui_rich::gpui::view::CommandAllowed(&table_command)));
+    });
 }

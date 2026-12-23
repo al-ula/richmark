@@ -46,6 +46,15 @@ impl RichmarkApp {
         window: &mut Window,
         context: &mut Context<Self>,
     ) {
+        if !self
+            .policy
+            .allows_user_command(&AppCommand::CreateDirectoryFile {
+                parent: parent.clone(),
+                name: String::new(),
+            })
+        {
+            return;
+        }
         self.expand_parent_for_inline_edit(&parent, context);
         self.start_directory_edit(
             DirectoryEditKind::NewFile { parent },
@@ -63,6 +72,15 @@ impl RichmarkApp {
         window: &mut Window,
         context: &mut Context<Self>,
     ) {
+        if !self
+            .policy
+            .allows_user_command(&AppCommand::CreateDirectoryFolder {
+                parent: parent.clone(),
+                name: String::new(),
+            })
+        {
+            return;
+        }
         self.expand_parent_for_inline_edit(&parent, context);
         self.start_directory_edit(
             DirectoryEditKind::NewFolder { parent },
@@ -81,6 +99,15 @@ impl RichmarkApp {
         window: &mut Window,
         context: &mut Context<Self>,
     ) {
+        if !self
+            .policy
+            .allows_user_command(&AppCommand::RenameDirectoryEntry {
+                path: path.clone(),
+                new_name: String::new(),
+            })
+        {
+            return;
+        }
         let initial_name = path.file_name().unwrap_or_default().to_owned();
         self.start_directory_edit(
             DirectoryEditKind::Rename { path, kind },
@@ -122,7 +149,7 @@ impl RichmarkApp {
                 new_name: value,
             },
         };
-        self.dispatch_command_in_window(command, window, context);
+        self.dispatch_user_command_in_window(command, window, context);
         context.notify();
     }
 

@@ -1,7 +1,10 @@
 //! Startup configuration shared by native and browser hosts.
 
+pub mod commands;
 mod ui;
 
+use self::commands::normalize_disabled_commands;
+pub use commands as command_ids;
 pub(crate) use ui::UiStateUpdate;
 pub use ui::{
     DialogsUi, DialogsUiFields, DialogsUiPatch, FooterUi, FooterUiFields, FooterUiPatch, SidebarUi,
@@ -14,6 +17,7 @@ use crate::document_tab::decode_text_bytes;
 use crate::storage::{DirEntry, DirectoryBackend, Revision, StorageError, VfsPath};
 use gpui_rich::model::command::RichCommand;
 use serde::Deserialize;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// The storage available to a Richmark window.
@@ -145,6 +149,10 @@ pub struct RichmarkOptions {
     pub initial_settings: Vec<AppCommand>,
     /// Visibility and feature customization for built-in application chrome.
     pub ui: UiPatch,
+    /// Stable command identifiers disabled for user-triggered actions across shortcuts, menus,
+    /// toolbars, slash completions, and the command palette. Programmatic host dispatch bypasses
+    /// this list.
+    pub disabled_commands: Vec<String>,
 }
 
 pub struct PreparedRichmarkOptions {
@@ -225,6 +233,7 @@ impl RichmarkOptions {
                 book: bound.then_some(self.book_actions),
                 editable_settings: self.editable_settings.or_else(|| bound.then(Vec::new)),
                 ui,
+                disabled_commands: normalize_disabled_commands(self.disabled_commands),
             },
         })
     }
@@ -235,10 +244,30 @@ pub(crate) struct SessionPolicy {
     pub book: Option<BookActions>,
     editable_settings: Option<Vec<EditableSetting>>,
     pub ui: UiOptions,
+    disabled_commands: BTreeSet<String>,
 }
 
 impl SessionPolicy {
+    pub fn disabled_commands(&self) -> &BTreeSet<String> {
+        &self.disabled_commands
+    }
+
+    pub fn set_disabled_commands(&mut self, commands: impl IntoIterator<Item = String>) {
+        self.disabled_commands = normalize_disabled_commands(commands);
+    }
+
+    pub fn is_command_disabled(&self, command_id: &str) -> bool {
+        self.disabled_commands.contains(command_id)
+    }
+
+    pub fn allows_user_command_id(&self, command_id: &str) -> bool {
+        !self.is_command_disabled(command_id)
+    }
+
     pub fn allows_local_open(&self) -> bool {
+        if self.is_command_disabled(command_ids::OPEN_FILE) {
+            return false;
+        }
         #[cfg(target_family = "wasm")]
         {
             self.book.is_none_or(|book| book.upload)
@@ -247,6 +276,32 @@ impl SessionPolicy {
         {
             self.book.is_none()
         }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub fn allows_open_folder(&self) -> bool {
+        self.book.is_none()
+            && self.allows_user_command_id(command_ids::OPEN_FOLDER)
+            && self.allows_user_command_id("richmark.open_directory")
+    }
+
+    pub fn allows_settings_dialog(&self) -> bool {
+        self.ui.dialogs.settings && self.allows_user_command_id(command_ids::OPEN_SETTINGS)
+    }
+
+    pub fn allows_keymap_dialog(&self) -> bool {
+        self.ui.dialogs.keymap
+            && self.allows_setting(EditableSetting::Keymap)
+            && self.allows_user_command_id(command_ids::OPEN_KEYMAP)
+    }
+
+    pub fn allows_command_palette(&self) -> bool {
+        self.ui.dialogs.command_palette
+            && self.allows_user_command_id(command_ids::OPEN_COMMAND_PALETTE)
+    }
+
+    pub fn allows_user_command(&self, command: &AppCommand) -> bool {
+        self.allows_command(command) && self.allows_user_command_id(command.command_id())
     }
 
     pub fn allows_setting(&self, setting: EditableSetting) -> bool {
@@ -361,5 +416,45 @@ mod tests {
         );
         assert!(!policy.allows_command(&AppCommand::SetSidebarOpen(true)));
         assert!(policy.allows_command(&AppCommand::SetSidebarOpen(false)));
+    }
+
+    #[test]
+    fn disabled_commands_blocks_user_actions_without_blocking_host_dispatch() {
+        let mut policy = SessionPolicy::default();
+        policy.set_disabled_commands([
+            " richmark.new_tab ".to_owned(),
+            "richmark.close_tab".to_owned(),
+            "richmark.open_file".to_owned(),
+            "richmark.open_command_palette".to_owned(),
+            "rich.table.insert".to_owned(),
+            String::new(),
+        ]);
+
+        assert!(policy.allows_command(&AppCommand::NewTab));
+        assert!(!policy.allows_user_command(&AppCommand::NewTab));
+        assert!(policy.allows_command(&AppCommand::CloseTab(1)));
+        assert!(!policy.allows_user_command(&AppCommand::CloseTab(1)));
+        assert!(!policy.allows_local_open());
+        assert!(!policy.allows_command_palette());
+        assert!(policy.allows_settings_dialog());
+        assert!(
+            !policy.allows_user_command(&AppCommand::Editor(RichCommand::InsertTable {
+                rows: 2,
+                columns: 2,
+                with_header: true,
+            }))
+        );
+        assert!(
+            policy.allows_command(&AppCommand::Editor(RichCommand::InsertTable {
+                rows: 2,
+                columns: 2,
+                with_header: true,
+            }))
+        );
+
+        policy.set_disabled_commands(Vec::new());
+        assert!(policy.allows_user_command(&AppCommand::NewTab));
+        assert!(policy.allows_local_open());
+        assert!(policy.allows_command_palette());
     }
 }

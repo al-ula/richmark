@@ -58,38 +58,49 @@ impl Render for RichmarkApp {
             .key_context(RICHMARK_KEY_CONTEXT)
             .track_focus(&self.focus_handle())
             .on_action(context.listener(|this, _: &NewTab, window, context| {
-                this.dispatch_command_in_window(AppCommand::NewTab, window, context);
+                this.dispatch_user_command_in_window(AppCommand::NewTab, window, context);
             }))
             .on_action(context.listener(|this, _: &OpenFile, window, context| {
                 this.prompt_open_document(window, context);
             }))
             .on_action(context.listener(|this, _: &CloseTab, window, context| {
                 if let Some(tab_id) = this.active_tab_id() {
-                    this.dispatch_command_in_window(AppCommand::CloseTab(tab_id), window, context);
+                    this.dispatch_user_command_in_window(
+                        AppCommand::CloseTab(tab_id),
+                        window,
+                        context,
+                    );
                 }
             }))
             .on_action(context.listener(|this, _: &Save, window, context| {
-                this.dispatch_command_in_window(AppCommand::SaveDocument, window, context);
+                this.dispatch_user_command_in_window(AppCommand::SaveDocument, window, context);
             }))
             .on_action(context.listener(|this, _: &SaveAs, window, context| {
-                this.dispatch_command_in_window(AppCommand::SaveDocumentAs, window, context);
+                this.dispatch_user_command_in_window(AppCommand::SaveDocumentAs, window, context);
             }))
             .on_action(
                 context.listener(|this, _: &RefreshDirectory, window, context| {
-                    this.dispatch_command_in_window(AppCommand::RefreshDirectory, window, context);
+                    this.dispatch_user_command_in_window(
+                        AppCommand::RefreshDirectory,
+                        window,
+                        context,
+                    );
                 }),
             )
             .on_action(
                 context.listener(|this, _: &ToggleSourceMode, _window, context| {
                     if let Some(revealed) = this.query(SourceRevealed, context) {
-                        this.dispatch_command(AppCommand::SetSourceRevealed(!revealed), context);
+                        this.dispatch_user_command(
+                            AppCommand::SetSourceRevealed(!revealed),
+                            context,
+                        );
                     }
                 }),
             )
             .on_action(
                 context.listener(|this, _: &ToggleSidebar, _window, context| {
                     let open = this.query(SidebarOpen, context);
-                    this.dispatch_command(AppCommand::SetSidebarOpen(!open), context);
+                    this.dispatch_user_command(AppCommand::SetSidebarOpen(!open), context);
                 }),
             )
             .on_action(context.listener(|this, _: &OpenSettings, window, context| {
@@ -110,7 +121,7 @@ impl Render for RichmarkApp {
         #[cfg(target_family = "wasm")]
         let root = root.on_action(
             context.listener(|this, _: &ExportDocument, window, context| {
-                this.dispatch_command_in_window(AppCommand::ExportDocument, window, context);
+                this.dispatch_user_command_in_window(AppCommand::ExportDocument, window, context);
             }),
         );
 

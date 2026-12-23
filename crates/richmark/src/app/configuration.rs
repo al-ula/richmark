@@ -4,6 +4,7 @@ use crate::directory_tree::OpenDirectory;
 use crate::options::{PreparedRichmarkOptions, PreparedWorkspace, UiPatch, UiStateUpdate};
 use crate::storage::{DocumentLocation, StorageRegistry};
 use gpui_kit::{Context, Window};
+use gpui_rich::model::command::CommandSource;
 use std::sync::Arc;
 
 impl RichmarkApp {
@@ -65,9 +66,10 @@ impl RichmarkApp {
         }
         app.apply_ui_state(options.initial_ui_state);
         for command in options.initial_settings {
-            app.execute_command(command, context);
+            app.execute_command(command, CommandSource::Programmatic, context);
         }
         app.reconcile_ui_state();
+        app.sync_disabled_commands_to_tabs(context);
         app.focus_active_editor(window, context);
         app
     }
@@ -77,6 +79,17 @@ impl RichmarkApp {
         let state = self.policy.ui.apply_patch(patch);
         self.apply_ui_state(state);
         self.reconcile_ui_state();
+        context.notify();
+    }
+
+    /// Replaces the set of user-disabled command identifiers at runtime and syncs open tabs.
+    pub fn set_disabled_commands(
+        &mut self,
+        commands: impl IntoIterator<Item = String>,
+        context: &mut Context<Self>,
+    ) {
+        self.policy.set_disabled_commands(commands);
+        self.sync_disabled_commands_to_tabs(context);
         context.notify();
     }
 

@@ -65,7 +65,7 @@ pub fn render_binary_notice(tab: &DocumentTab, context: &mut Context<RichmarkApp
                     .small()
                     .label("Open in Default App")
                     .on_click(context.listener(move |this, _event, _window, context| {
-                        this.dispatch_command(
+                        this.dispatch_user_command(
                             AppCommand::OpenInDefaultApp(target_path.clone()),
                             context,
                         );
@@ -118,7 +118,7 @@ pub fn render_external_change_ribbon(
                     .icon(IconName::RefreshCw)
                     .label("Reload")
                     .on_click(context.listener(move |this, _event, window, context| {
-                        this.dispatch_command_in_window(
+                        this.dispatch_user_command_in_window(
                             AppCommand::ReloadFromDisk(tab_id),
                             window,
                             context,
@@ -131,7 +131,10 @@ pub fn render_external_change_ribbon(
                     .xsmall()
                     .label("Keep")
                     .on_click(context.listener(move |this, _event, _window, context| {
-                        this.dispatch_command(AppCommand::DismissExternalChange(tab_id), context);
+                        this.dispatch_user_command(
+                            AppCommand::DismissExternalChange(tab_id),
+                            context,
+                        );
                     })),
             )
             .into_any_element(),
@@ -168,12 +171,12 @@ pub fn render_footer_bar(
 
     let mut left_items: Vec<AnyElement> = Vec::new();
     if footer_ui.source_toggle {
+        let can_toggle_source = app
+            .policy
+            .allows_user_command(&AppCommand::SetSourceRevealed(!source_revealed));
         left_items.push(
             Button::new("footer-toggle-source")
-                .disabled(
-                    !app.policy
-                        .allows_setting(crate::EditableSetting::SourceMode),
-                )
+                .disabled(!can_toggle_source)
                 .ghost()
                 .xsmall()
                 .icon(IconName::Code)
@@ -184,7 +187,10 @@ pub fn render_footer_bar(
                         .text_color(theme.secondary_foreground)
                 })
                 .on_click(context.listener(move |this, _event, _window, context| {
-                    this.dispatch_command(AppCommand::SetSourceRevealed(!source_revealed), context);
+                    this.dispatch_user_command(
+                        AppCommand::SetSourceRevealed(!source_revealed),
+                        context,
+                    );
                 }))
                 .into_any_element(),
         );
@@ -207,28 +213,36 @@ pub fn render_footer_bar(
 
     let mut right_items: Vec<AnyElement> = Vec::new();
     if footer_ui.status_metric {
+        let can_cycle_metric = app
+            .policy
+            .allows_user_command(&AppCommand::CycleStatusMetric);
         right_items.push(
             Button::new("footer-stats")
                 .ghost()
                 .xsmall()
                 .label(metric_label)
-                .tooltip("Switch metric")
+                .disabled(!can_cycle_metric)
+                .when(can_cycle_metric, |button| button.tooltip("Switch metric"))
                 .on_click(context.listener(|this, _event, _window, context| {
-                    this.dispatch_command(AppCommand::CycleStatusMetric, context);
+                    this.dispatch_user_command(AppCommand::CycleStatusMetric, context);
                 }))
                 .into_any_element(),
         );
     }
     if read_only {
+        let can_unlock = app
+            .policy
+            .allows_user_command(&AppCommand::SetReadOnly(false));
         right_items.push(
             Button::new("footer-read-only")
                 .ghost()
                 .xsmall()
                 .icon(IconName::Lock)
                 .label("Read-only")
-                .tooltip("Unlock")
+                .disabled(!can_unlock)
+                .when(can_unlock, |button| button.tooltip("Unlock"))
                 .on_click(context.listener(|this, _event, _window, context| {
-                    this.dispatch_command(AppCommand::SetReadOnly(false), context);
+                    this.dispatch_user_command(AppCommand::SetReadOnly(false), context);
                 }))
                 .into_any_element(),
         );
@@ -237,6 +251,8 @@ pub fn render_footer_bar(
         right_items.push(div().child("UTF-8").into_any_element());
     }
     if footer_ui.zoom {
+        let can_adjust_zoom = app.policy.allows_user_command_id("rich.view.adjust_zoom");
+        let can_reset_zoom = app.policy.allows_user_command_id("rich.view.reset_zoom");
         right_items.push(
             div()
                 .flex()
@@ -247,9 +263,9 @@ pub fn render_footer_bar(
                         .ghost()
                         .xsmall()
                         .icon(IconName::Minus)
-                        .disabled(zoom <= ZOOM_MIN + ZOOM_EPSILON)
+                        .disabled(!can_adjust_zoom || zoom <= ZOOM_MIN + ZOOM_EPSILON)
                         .on_click(context.listener(|this, _event, _window, context| {
-                            this.dispatch_command(
+                            this.dispatch_user_command(
                                 AppCommand::Editor(RichCommand::AdjustZoom(-ZOOM_STEP)),
                                 context,
                             );
@@ -261,9 +277,12 @@ pub fn render_footer_bar(
                         .xsmall()
                         .min_w(px(40.0))
                         .label(zoom_label)
-                        .when(!is_default_zoom, |button| button.tooltip("Reset zoom"))
+                        .disabled(!can_reset_zoom)
+                        .when(can_reset_zoom && !is_default_zoom, |button| {
+                            button.tooltip("Reset zoom")
+                        })
                         .on_click(context.listener(|this, _event, _window, context| {
-                            this.dispatch_command(
+                            this.dispatch_user_command(
                                 AppCommand::Editor(RichCommand::ResetZoom),
                                 context,
                             );
@@ -274,9 +293,9 @@ pub fn render_footer_bar(
                         .ghost()
                         .xsmall()
                         .icon(IconName::Plus)
-                        .disabled(zoom >= ZOOM_MAX - ZOOM_EPSILON)
+                        .disabled(!can_adjust_zoom || zoom >= ZOOM_MAX - ZOOM_EPSILON)
                         .on_click(context.listener(|this, _event, _window, context| {
-                            this.dispatch_command(
+                            this.dispatch_user_command(
                                 AppCommand::Editor(RichCommand::AdjustZoom(ZOOM_STEP)),
                                 context,
                             );
@@ -320,6 +339,7 @@ pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
 
     let theme = context.theme();
     let active_index = app.query(ActiveTabIndex, context);
+    let allow_close_tab = app.policy.allows_user_command(&AppCommand::CloseTab(0));
 
     let tabs: Vec<Tab> = app
         .tabs()
@@ -343,7 +363,7 @@ pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
                     tab_item.on_click(context.listener(
                         move |this, event: &ClickEvent, window, context| {
                             if event.click_count() >= 2 {
-                                this.dispatch_command_in_window(
+                                this.dispatch_user_command_in_window(
                                     AppCommand::PromotePreviewTab(tab_id),
                                     window,
                                     context,
@@ -352,39 +372,42 @@ pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
                         },
                     ))
                 })
-                .on_mouse_down(
-                    MouseButton::Middle,
-                    context.listener(move |this, _event, window, context| {
-                        context.stop_propagation();
-                        this.dispatch_command_in_window(
-                            AppCommand::CloseTab(tab_id),
-                            window,
-                            context,
-                        );
-                    }),
-                )
-                .suffix(
-                    div()
-                        .pl_1()
-                        .on_mouse_down(MouseButton::Left, |_event, _window, application| {
-                            application.stop_propagation();
-                        })
-                        .child(
-                            Button::new(("close-tab", tab_id))
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::X)
-                                .on_click(context.listener(
-                                    move |this, _event, window, context| {
-                                        this.dispatch_command_in_window(
-                                            AppCommand::CloseTab(tab_id),
-                                            window,
-                                            context,
-                                        );
-                                    },
-                                )),
-                        ),
-                )
+                .when(allow_close_tab, |tab_item| {
+                    tab_item
+                        .on_mouse_down(
+                            MouseButton::Middle,
+                            context.listener(move |this, _event, window, context| {
+                                context.stop_propagation();
+                                this.dispatch_user_command_in_window(
+                                    AppCommand::CloseTab(tab_id),
+                                    window,
+                                    context,
+                                );
+                            }),
+                        )
+                        .suffix(
+                            div()
+                                .pl_1()
+                                .on_mouse_down(MouseButton::Left, |_event, _window, application| {
+                                    application.stop_propagation();
+                                })
+                                .child(
+                                    Button::new(("close-tab", tab_id))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::X)
+                                        .on_click(context.listener(
+                                            move |this, _event, window, context| {
+                                                this.dispatch_user_command_in_window(
+                                                    AppCommand::CloseTab(tab_id),
+                                                    window,
+                                                    context,
+                                                );
+                                            },
+                                        )),
+                                ),
+                        )
+                })
         })
         .collect();
 
@@ -408,7 +431,7 @@ pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
                         .track_scroll(app.tab_scroll_handle())
                         .selected_index(active_index)
                         .on_click(context.listener(|this, index: &usize, window, context| {
-                            this.dispatch_command_in_window(
+                            this.dispatch_user_command_in_window(
                                 AppCommand::SelectTab(*index),
                                 window,
                                 context,
@@ -417,14 +440,18 @@ pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
                         .children(tabs),
                 ),
             )
-            .when(app.policy.allows_command(&AppCommand::NewTab), |bar| {
+            .when(app.policy.allows_user_command(&AppCommand::NewTab), |bar| {
                 bar.child(
                     Button::new("new-tab")
                         .ghost()
                         .small()
                         .icon(IconName::Plus)
                         .on_click(context.listener(|this, _event, window, context| {
-                            this.dispatch_command_in_window(AppCommand::NewTab, window, context);
+                            this.dispatch_user_command_in_window(
+                                AppCommand::NewTab,
+                                window,
+                                context,
+                            );
                         })),
                 )
             })

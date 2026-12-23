@@ -580,6 +580,19 @@ impl DocumentTab {
         });
     }
 
+    pub(crate) fn set_disabled_commands<V: 'static>(
+        &self,
+        command_ids: &std::collections::BTreeSet<String>,
+        context: &mut Context<V>,
+    ) {
+        let Some(state) = self.editor_state() else {
+            return;
+        };
+        state.document_view.update(context, |view, view_context| {
+            view.set_disabled_commands(command_ids.iter().cloned(), view_context);
+        });
+    }
+
     pub(crate) fn set_source_revealed<V: 'static>(
         &self,
         revealed: bool,

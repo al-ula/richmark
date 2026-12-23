@@ -11,7 +11,7 @@ use crate::markdown::codec::{decode_wikilink_href, split_wikilink_target};
 use crate::storage::{VfsPath, WriteCondition};
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::{App, Context, SharedString};
-use gpui_rich::model::command::{CommandOutcome, RichCommand};
+use gpui_rich::model::command::{CommandOutcome, CommandSource, RichCommand};
 use std::sync::Arc;
 
 struct WikilinkErrorToast;
@@ -142,22 +142,27 @@ impl RichmarkApp {
         href: String,
         context: &mut Context<Self>,
     ) -> CommandOutcome {
-        self.activate_link_internal(href, false, context)
+        if !self.policy.allows_user_command_id("richmark.activate_link") {
+            return CommandOutcome::RejectedByPolicy;
+        }
+        self.activate_link_internal(href, false, CommandSource::User, context)
     }
 
     /// Handles an explicit `AppCommand::ActivateLink` invocation (including external URIs).
     pub(crate) fn activate_link_command(
         &mut self,
         href: String,
+        source: CommandSource,
         context: &mut Context<Self>,
     ) -> CommandOutcome {
-        self.activate_link_internal(href, true, context)
+        self.activate_link_internal(href, true, source, context)
     }
 
     fn activate_link_internal(
         &mut self,
         href: String,
         forward_external: bool,
+        source: CommandSource,
         context: &mut Context<Self>,
     ) -> CommandOutcome {
         let trimmed = href.trim();
@@ -166,7 +171,7 @@ impl RichmarkApp {
         }
 
         if let Some(wiki_target) = decode_wikilink_href(trimmed) {
-            return self.activate_wikilink(wiki_target.to_owned(), context);
+            return self.activate_wikilink(wiki_target.to_owned(), source, context);
         }
 
         if trimmed.starts_with('#') {
@@ -196,8 +201,13 @@ impl RichmarkApp {
             let Some(view) = self.active_tab().and_then(DocumentTab::document_view) else {
                 return CommandOutcome::Unsupported;
             };
-            return view.update(context, |view, view_context| {
-                view.dispatch_command(RichCommand::OpenLink(href), view_context)
+            return view.update(context, |view, view_context| match source {
+                CommandSource::User => {
+                    view.dispatch_command(RichCommand::OpenLink(href), view_context)
+                }
+                CommandSource::Programmatic => {
+                    view.dispatch_programmatic_command(RichCommand::OpenLink(href), view_context)
+                }
             });
         }
 
@@ -207,6 +217,7 @@ impl RichmarkApp {
     fn activate_wikilink(
         &mut self,
         raw_target: String,
+        source: CommandSource,
         context: &mut Context<Self>,
     ) -> CommandOutcome {
         let (note_part, heading_part) = split_wikilink_target(&raw_target);
@@ -253,7 +264,12 @@ impl RichmarkApp {
                 planned: Some(planned),
                 ..
             }) => {
-                if self.policy.book.is_some_and(|actions| !actions.create) {
+                let create_blocked = self.policy.book.is_some_and(|actions| !actions.create)
+                    || (source == CommandSource::User
+                        && !self
+                            .policy
+                            .allows_user_command_id("richmark.create_book_note"));
+                if create_blocked {
                     self.report_wikilink_error(
                         format!("Wikilink target \"{raw_target}\" was not found."),
                         context,

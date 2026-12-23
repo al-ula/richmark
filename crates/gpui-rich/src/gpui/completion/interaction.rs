@@ -231,14 +231,20 @@ impl RichDocumentView {
         &self,
         items: Vec<CompletionItem>,
     ) -> Vec<CompletionItem> {
-        if self.policy().editing.enabled {
-            items
-        } else {
-            items
-                .into_iter()
-                .filter(|item| !item.accept.requires_editing())
-                .collect()
-        }
+        items
+            .into_iter()
+            .filter(|item| {
+                if !self.policy().editing.enabled && item.accept.requires_editing() {
+                    return false;
+                }
+                if let CompletionAccept::RunCommand { command, .. } = &item.accept
+                    && self.is_command_disabled(command.command_id())
+                {
+                    return false;
+                }
+                true
+            })
+            .collect()
     }
 
     pub(super) fn evaluate_completions(

@@ -68,7 +68,7 @@ pub fn open_delete_confirm_dialog(
                                 window.close_dialog(application);
                                 if let Some(app_entity) = confirm_app.upgrade() {
                                     app_entity.update(application, |app, context| {
-                                        app.dispatch_command_in_window(
+                                        app.dispatch_user_command_in_window(
                                             AppCommand::DeleteDirectoryEntry(confirm_path.clone()),
                                             window,
                                             context,
@@ -129,7 +129,7 @@ pub fn open_move_entry_dialog(
                     window.close_dialog(context);
                     if let Some(app_entity) = submit_app.upgrade() {
                         app_entity.update(context, |app, app_context| {
-                            app.dispatch_command_in_window(
+                            app.dispatch_user_command_in_window(
                                 AppCommand::MoveDirectoryEntry {
                                     from: submit_from.clone(),
                                     to_parent: dest_parent,
@@ -228,7 +228,7 @@ pub fn open_move_entry_dialog(
                                 window.close_dialog(application);
                                 if let Some(app_entity) = confirm_app.upgrade() {
                                     app_entity.update(application, |app, context| {
-                                        app.dispatch_command_in_window(
+                                        app.dispatch_user_command_in_window(
                                             AppCommand::MoveDirectoryEntry {
                                                 from: confirm_from.clone(),
                                                 to_parent: dest_parent,
@@ -399,7 +399,7 @@ pub fn open_clear_web_storage_dialog(
                                 window.close_dialog(application);
                                 if let Some(app_entity) = clear_app.upgrade() {
                                     app_entity.update(application, |app, context| {
-                                        app.dispatch_command_in_window(
+                                        app.dispatch_user_command_in_window(
                                             AppCommand::ClearWebStorage,
                                             window,
                                             context,

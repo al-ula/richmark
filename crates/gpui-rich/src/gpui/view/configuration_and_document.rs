@@ -18,6 +18,7 @@ impl RichDocumentView {
             zoom: 1.0,
             debug_overlay: false,
             policy: InteractionPolicy::viewer(),
+            disabled_commands: BTreeSet::new(),
             theme: RichTheme::light(),
             follow_app_theme: false,
             theme_customizer: None,

@@ -1,13 +1,13 @@
 //! Shared JSON RPC protocol for live Richmark sessions across native IPC and WebAssembly.
 
 use super::commands::{
-    ActiveDirectoryLocation, ActiveDocumentStats, ActiveExternalChangePending,
-    ActiveFrontmatterDisplay, ActiveFrontmatterView, ActiveLaunchBehavior, ActiveOutlineHeadings,
-    ActiveSidebarPanel, ActiveStatusMetric, ActiveStorageUsage, ActiveTabIndex, ActiveTabIsBinary,
-    ActiveTabIsReadOnly, ActiveUiOptions, ActiveWindowTitle, AlwaysShowTabBar, CollapsibleHeadings,
-    EditorQuery, FooterVisible, HardBreakMarkersVisible, KeymapSettings,
-    LaunchTargetsOverrideSession, SidebarOpen, SoftBreaksVisible, SourceRevealed, TabCount,
-    ThemeSettings,
+    ActiveDirectoryLocation, ActiveDisabledCommands, ActiveDocumentStats,
+    ActiveExternalChangePending, ActiveFrontmatterDisplay, ActiveFrontmatterView,
+    ActiveLaunchBehavior, ActiveOutlineHeadings, ActiveSidebarPanel, ActiveStatusMetric,
+    ActiveStorageUsage, ActiveTabIndex, ActiveTabIsBinary, ActiveTabIsReadOnly, ActiveUiOptions,
+    ActiveWindowTitle, AlwaysShowTabBar, CollapsibleHeadings, EditorQuery, FooterVisible,
+    HardBreakMarkersVisible, KeymapSettings, LaunchTargetsOverrideSession, SidebarOpen,
+    SoftBreaksVisible, SourceRevealed, TabCount, ThemeSettings,
 };
 #[cfg(not(target_family = "wasm"))]
 use super::commands::{
@@ -51,6 +51,7 @@ pub enum RemoteQuery {
     FooterVisible,
     AlwaysShowTabBar,
     UiOptions,
+    DisabledCommands,
     ActiveStatusMetric,
     ActiveDocumentStats,
     ActiveOutlineHeadings,
@@ -175,6 +176,9 @@ pub fn execute_remote_query(
         RemoteQuery::FooterVisible => serde_json::to_value(app.query(FooterVisible, context)),
         RemoteQuery::AlwaysShowTabBar => serde_json::to_value(app.query(AlwaysShowTabBar, context)),
         RemoteQuery::UiOptions => serde_json::to_value(app.query(ActiveUiOptions, context)),
+        RemoteQuery::DisabledCommands => {
+            serde_json::to_value(app.query(ActiveDisabledCommands, context))
+        }
         RemoteQuery::ActiveStatusMetric => {
             serde_json::to_value(app.query(ActiveStatusMetric, context))
         }
