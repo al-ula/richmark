@@ -1,6 +1,6 @@
 {
   "name": "@al-ula/richmark-wasm",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Richmark's browser-based Markdown editor and WebAssembly session API",
   "type": "module",
   "exports": {

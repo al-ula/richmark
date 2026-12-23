@@ -4,6 +4,17 @@ All notable changes to Richmark are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.1] - 2026-12-23
+
+### Added
+
+- Choose **Empty window** as the startup setting on desktop and web. Closing the last tab leaves the workspace empty, and session restore preserves that state.
+
+### Fixed
+
+- The command launcher shows **Frontmatter: Show** or **Frontmatter: Hide** based on the current display mode. Showing frontmatter opens the expanded properties card.
+- Pressing Enter in the link and image pickers reliably applies edits, including changes to wikilink aliases.
+
 ## [0.2.0] - 2026-12-23
 
 ### Added
@@ -65,5 +76,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Fixed rich-mode Markdown projection, soft-break handling, decoration run colors, clickable footnote references, and scroll/focus on internal link jumps.
 - Fixed outline sidebar scrolling and inline Markdown labels.
 
+[0.2.1]: https://github.com/al-ula/richmark/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/al-ula/richmark/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/al-ula/richmark/compare/v0.1.0-pre.3...v0.1.0
