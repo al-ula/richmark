@@ -19,6 +19,9 @@ while [[ $# -gt 0 ]]; do
       PROFILE="release"
       CARGO_FLAGS+=("--release")
       ;;
+    --locked)
+      CARGO_FLAGS+=("--locked")
+      ;;
     --fetch-fonts)
       FETCH_FONTS=1
       ;;
@@ -39,6 +42,7 @@ Usage: ./web/build.sh [options]
 
 Options:
   --release            Build the WebAssembly binary in release mode
+  --locked             Build using the existing Cargo.lock
   --fetch-fonts        Download fonts into web/fonts/ for offline local serving
   --serve              Start a local HTTP server after building
   --port PORT          Port for --serve (default: 8080)

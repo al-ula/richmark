@@ -1,0 +1,28 @@
+{
+  "name": "@al-ula/richmark-wasm",
+  "version": "0.1.0",
+  "description": "Richmark's browser-based Markdown editor and WebAssembly session API",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./session.d.ts",
+      "default": "./session.js"
+    }
+  },
+  "files": [
+    "session.js",
+    "session.d.ts",
+    "provider.js",
+    "provider.d.ts",
+    "commands.d.ts",
+    "pkg/"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/al-ula/richmark.git",
+    "directory": "crates/richmark/web"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  }
+}

@@ -95,3 +95,40 @@ jobs:
             --title "Richmark ${GITHUB_REF_NAME}" \
             --notes-file dist/RELEASE_NOTES.md \
             "${prerelease_args[@]}"
+
+  publish-wasm:
+    name: Publish Richmark WASM to GitHub Packages
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          registry-url: https://npm.pkg.github.com
+          scope: '@al-ula'
+      - name: Install WASM build tools
+        run: |
+          rustup toolchain install nightly --profile minimal --target wasm32-unknown-unknown
+          wasm_bindgen_version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/"/, "", $3); print $3; exit }' Cargo.lock)
+          cargo +nightly install wasm-bindgen-cli --version "=$wasm_bindgen_version" --locked -j 4
+          npm install --global typescript@7.0.2
+      - name: Build Richmark WASM
+        run: ./crates/richmark/web/build.sh --release --locked
+      - name: Publish npm package
+        working-directory: crates/richmark/web
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          npm version "$version" --no-git-tag-version --allow-same-version
+          dist_tag=latest
+          if [[ "${version%%+*}" == *-* ]]; then
+            dist_tag=next
+          fi
+          npm publish --tag "$dist_tag"
