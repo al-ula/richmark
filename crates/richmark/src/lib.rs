@@ -26,6 +26,8 @@ pub use app::RichmarkApp;
 pub use app::commands::register_keybindings;
 pub use app::keymap::init_keymap;
 pub use app::theme_settings::register_bundled_themes;
+#[cfg(not(target_family = "wasm"))]
+pub use chrome::register_app_menus;
 
 pub use options::{
     BookActions, DialogsUi, DialogsUiFields, DialogsUiPatch, EditableSetting, FooterUi,

@@ -5,9 +5,9 @@ use super::commands::{
     ActiveExternalChangePending, ActiveFrontmatterDisplay, ActiveFrontmatterView,
     ActiveLaunchBehavior, ActiveOutlineHeadings, ActiveSidebarPanel, ActiveStatusMetric,
     ActiveStorageUsage, ActiveTabIndex, ActiveTabIsBinary, ActiveTabIsReadOnly, ActiveUiOptions,
-    ActiveWindowTitle, AlwaysShowTabBar, CollapsibleHeadings, EditorQuery, FooterVisible,
-    HardBreakMarkersVisible, KeymapSettings, LaunchTargetsOverrideSession, SidebarOpen,
-    SoftBreaksVisible, SourceRevealed, TabCount, ThemeSettings,
+    ActiveWindowDecorations, ActiveWindowTitle, AlwaysShowTabBar, CollapsibleHeadings, EditorQuery,
+    FooterVisible, HardBreakMarkersVisible, KeymapSettings, LaunchTargetsOverrideSession,
+    SidebarOpen, SoftBreaksVisible, SourceRevealed, TabCount, ThemeSettings,
 };
 #[cfg(not(target_family = "wasm"))]
 use super::commands::{
@@ -50,6 +50,7 @@ pub enum RemoteQuery {
     ActiveSidebarPanel,
     FooterVisible,
     AlwaysShowTabBar,
+    ActiveWindowDecorations,
     UiOptions,
     DisabledCommands,
     ActiveStatusMetric,
@@ -175,6 +176,9 @@ pub fn execute_remote_query(
         }
         RemoteQuery::FooterVisible => serde_json::to_value(app.query(FooterVisible, context)),
         RemoteQuery::AlwaysShowTabBar => serde_json::to_value(app.query(AlwaysShowTabBar, context)),
+        RemoteQuery::ActiveWindowDecorations => {
+            serde_json::to_value(app.query(ActiveWindowDecorations, context))
+        }
         RemoteQuery::UiOptions => serde_json::to_value(app.query(ActiveUiOptions, context)),
         RemoteQuery::DisabledCommands => {
             serde_json::to_value(app.query(ActiveDisabledCommands, context))

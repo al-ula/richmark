@@ -12,7 +12,7 @@ mod web;
 #[cfg(not(target_family = "wasm"))]
 mod worker;
 
-use super::commands::{LaunchBehavior, SidebarPanel, ThemeSelection};
+use super::commands::{LaunchBehavior, SidebarPanel, ThemeSelection, WindowDecorationsMode};
 use super::presentation::PresentationSettings;
 use crate::document_tab::StatusMetric;
 use crate::frontmatter::{FrontmatterCardView, FrontmatterDisplayMode};
@@ -51,6 +51,8 @@ pub struct AppSettings {
     pub footer_visible: bool,
     /// Whether the tab bar remains visible when only one tab is open.
     pub always_show_tab_bar: bool,
+    /// Window decoration preference (server-side or client-side) on Linux.
+    pub window_decorations: WindowDecorationsMode,
     /// Whether soft line breaks display as visible line breaks in Rich mode.
     pub soft_breaks_visible: bool,
     /// Whether Markdown hard line break markers display in Rich mode.
@@ -80,6 +82,7 @@ impl Default for AppSettings {
             dark_theme: None,
             footer_visible: true,
             always_show_tab_bar: false,
+            window_decorations: WindowDecorationsMode::default(),
             soft_breaks_visible: false,
             hard_break_markers_visible: false,
             collapsible_headings: true,
@@ -564,6 +567,7 @@ mod tests {
             dark_theme: Some("Catppuccin Mocha".to_owned()),
             footer_visible: false,
             always_show_tab_bar: true,
+            window_decorations: WindowDecorationsMode::Client,
             soft_breaks_visible: true,
             hard_break_markers_visible: true,
             collapsible_headings: false,

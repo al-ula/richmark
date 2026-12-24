@@ -7,6 +7,8 @@ use crate::app::commands::{
     AlwaysShowTabBar, CollapsibleHeadings, FooterVisible, HardBreakMarkersVisible, SidebarOpen,
     SidebarPanel, SoftBreaksVisible, SourceRevealed, ToggleSidebar, ToggleSourceMode,
 };
+#[cfg(target_os = "linux")]
+use crate::app::commands::{ActiveWindowDecorations, WindowDecorationsMode};
 use crate::frontmatter::{FrontmatterCardView, FrontmatterDisplayMode};
 use gpui_kit::App;
 use gpui_kit::assets::IconName;
@@ -26,6 +28,8 @@ pub(super) fn append_view_group(
     let sidebar_panel = app.query(ActiveSidebarPanel, context);
     let footer_visible = app.query(FooterVisible, context);
     let always_show_tab_bar = app.query(AlwaysShowTabBar, context);
+    #[cfg(target_os = "linux")]
+    let window_decorations = app.query(ActiveWindowDecorations, context);
     let collapsible_headings = app.query(CollapsibleHeadings, context);
     let frontmatter_display = app.query(ActiveFrontmatterDisplay, context);
     let frontmatter_view = app.query(ActiveFrontmatterView, context);
@@ -99,6 +103,42 @@ pub(super) fn append_view_group(
         &["tab", "tabs", "tab bar", "strip", "single", "persist"],
         LauncherAction::SetAlwaysShowTabBar(!always_show_tab_bar),
     );
+
+    #[cfg(target_os = "linux")]
+    {
+        group.push(
+            "Window Decorations: System (SSD)",
+            CommandItem::new()
+                .label("Window Decorations: System (SSD)")
+                .icon(IconName::Monitor)
+                .checked(window_decorations == WindowDecorationsMode::Server),
+            &[
+                "window",
+                "decorations",
+                "ssd",
+                "server",
+                "native",
+                "title bar",
+            ],
+            LauncherAction::SetWindowDecorations(WindowDecorationsMode::Server),
+        );
+        group.push(
+            "Window Decorations: Client (CSD)",
+            CommandItem::new()
+                .label("Window Decorations: Client (CSD)")
+                .icon(IconName::Monitor)
+                .checked(window_decorations == WindowDecorationsMode::Client),
+            &[
+                "window",
+                "decorations",
+                "csd",
+                "client",
+                "custom",
+                "title bar",
+            ],
+            LauncherAction::SetWindowDecorations(WindowDecorationsMode::Client),
+        );
+    }
 
     group.push(
         "Cycle Status Bar Metric",

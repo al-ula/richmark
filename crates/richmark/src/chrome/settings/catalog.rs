@@ -11,6 +11,8 @@ use crate::app::commands::{
     AppCommand, CollapsibleHeadings, FooterVisible, HardBreakMarkersVisible, LaunchBehavior,
     SoftBreaksVisible, ThemeSelection, ThemeSettings, ThemeSettingsSnapshot,
 };
+#[cfg(target_os = "linux")]
+use crate::app::commands::{ActiveWindowDecorations, WindowDecorationsMode};
 use crate::app::persistence::AppSettings;
 use crate::app::presentation::{DocumentLayoutMode, PresentationSettings};
 use crate::document_tab::StatusMetric;
@@ -112,6 +114,8 @@ pub(super) enum SettingId {
     StatusBar,
     StatusBarMetric,
     AlwaysShowTabBar,
+    #[cfg(target_os = "linux")]
+    WindowDecorations,
     UiFontFamily,
     UiFontSize,
     LayoutMode,
@@ -219,6 +223,14 @@ pub(super) const SETTING_ITEMS: &[SettingItem] = &[
         section: SettingsSection::Interface,
         title: "Always show tab bar",
         keywords: "tab bar strip single tab persist hide auto visibility",
+    },
+    #[cfg(target_os = "linux")]
+    SettingItem {
+        id: SettingId::WindowDecorations,
+        category: SettingsCategory::Appearance,
+        section: SettingsSection::Interface,
+        title: "Window decorations",
+        keywords: "window decorations title bar ssd csd server client native system border",
     },
     SettingItem {
         id: SettingId::UiFontFamily,
@@ -378,6 +390,8 @@ pub(super) struct SettingsSnapshot {
     pub(super) theme: ThemeSettingsSnapshot,
     pub(super) footer_visible: bool,
     pub(super) always_show_tab_bar: bool,
+    #[cfg(target_os = "linux")]
+    pub(super) window_decorations: WindowDecorationsMode,
     pub(super) status_metric: StatusMetric,
     pub(super) soft_breaks_visible: bool,
     pub(super) hard_break_markers_visible: bool,
@@ -398,6 +412,8 @@ impl SettingsSnapshot {
             theme: app.query(ThemeSettings, context),
             footer_visible: app.query(FooterVisible, context),
             always_show_tab_bar: app.query(AlwaysShowTabBar, context),
+            #[cfg(target_os = "linux")]
+            window_decorations: app.query(ActiveWindowDecorations, context),
             status_metric: app.query(ActiveStatusMetric, context),
             soft_breaks_visible: app.query(SoftBreaksVisible, context),
             hard_break_markers_visible: app.query(HardBreakMarkersVisible, context),
@@ -429,6 +445,8 @@ impl SettingsSnapshot {
             SettingId::StatusBar => self.footer_visible != defaults.footer_visible,
             SettingId::StatusBarMetric => self.status_metric != defaults.status_metric,
             SettingId::AlwaysShowTabBar => self.always_show_tab_bar != defaults.always_show_tab_bar,
+            #[cfg(target_os = "linux")]
+            SettingId::WindowDecorations => self.window_decorations != defaults.window_decorations,
             SettingId::UiFontFamily => p.ui_font_family != dp.ui_font_family,
             SettingId::UiFontSize => p.ui_font_size_px != dp.ui_font_size_px,
             SettingId::LayoutMode => p.layout_mode != dp.layout_mode,
@@ -496,6 +514,10 @@ impl SettingsSnapshot {
             SettingId::StatusBarMetric => Some(AppCommand::SetStatusMetric(defaults.status_metric)),
             SettingId::AlwaysShowTabBar => Some(AppCommand::SetAlwaysShowTabBar(
                 defaults.always_show_tab_bar,
+            )),
+            #[cfg(target_os = "linux")]
+            SettingId::WindowDecorations => Some(AppCommand::SetWindowDecorations(
+                defaults.window_decorations,
             )),
             SettingId::UiFontFamily => Some(AppCommand::SetUiFontFamily(dp.ui_font_family)),
             SettingId::UiFontSize => Some(AppCommand::SetUiFontSize(dp.ui_font_size_px)),

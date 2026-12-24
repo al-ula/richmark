@@ -68,6 +68,7 @@ fn main() {
             );
             Theme::set_scrollbar_mode(ScrollbarMode::Hover, context);
             richmark::init_keymap(initial_keymap, context);
+            richmark::register_app_menus(context);
 
             let window_bounds = initial_state
                 .window
@@ -79,9 +80,13 @@ fn main() {
                         context,
                     ))
                 });
+            #[cfg(target_os = "linux")]
+            let window_decorations = Some(initial_settings.window_decorations.to_gpui());
             let options = WindowOptions {
                 window_bounds: Some(window_bounds),
                 app_id: Some("io.github.al_ula.Richmark".to_owned()),
+                #[cfg(target_os = "linux")]
+                window_decorations,
                 ..TitleBar::window_options()
             };
 

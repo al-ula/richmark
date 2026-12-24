@@ -16,6 +16,7 @@ These apply to `crates/richmark`:
 
 * Use `gpui-kit` components for UI instead of building custom equivalents.
 * Back user-facing app actions with app commands wherever practical. UI handlers dispatch commands for changes and read state through queries. Delegate editor operations to `gpui-rich`.
+* Keep command and setting coverage complete across Richmark surfaces: whenever adding a user-facing setting or command, wire it through `AppCommand` / `AppQuery`, stable `command_id()` + `EditableSetting` policy, `AppSettings` persistence (when persisted), the Settings dialog, the Command Palette, and `RemoteQuery` as applicable.
 * Verify UI changes against `just web-serve` with a headless browser. Prefer the harness browser, falling back to installed headless Chromium.
 
 ### Dependency Note (Linux + `gpui-kit`)

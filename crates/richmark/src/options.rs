@@ -78,6 +78,7 @@ pub enum EditableSetting {
     Footer,
     StatusMetric,
     TabBar,
+    WindowDecorations,
     UiFontFamily,
     UiFontSize,
     Layout,
@@ -112,6 +113,7 @@ impl EditableSetting {
             Command::SetFooterVisible(_) => Self::Footer,
             Command::SetStatusMetric(_) | Command::CycleStatusMetric => Self::StatusMetric,
             Command::SetAlwaysShowTabBar(_) => Self::TabBar,
+            Command::SetWindowDecorations(_) => Self::WindowDecorations,
             Command::SetUiFontFamily(_) => Self::UiFontFamily,
             Command::SetUiFontSize(_) => Self::UiFontSize,
             Command::SetLayoutMode(_) | Command::Editor(RichCommand::SetHorizontalLayout(_)) => {

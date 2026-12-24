@@ -36,7 +36,7 @@ gpui_kit::actions!(
     ]
 );
 #[cfg(not(target_family = "wasm"))]
-gpui_kit::actions!(richmark, [OpenFolder]);
+gpui_kit::actions!(richmark, [OpenFolder, Quit]);
 #[cfg(target_family = "wasm")]
 gpui_kit::actions!(richmark, [ExportDocument]);
 
@@ -67,6 +67,28 @@ pub enum LaunchBehavior {
     NewDocument,
     /// Start with zero tabs without restoring the previous session.
     EmptyWindow,
+}
+
+/// Window decoration style requested on Linux desktops.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowDecorationsMode {
+    /// Use native server-side window decorations when the desktop supports them.
+    #[default]
+    Server,
+    /// Render client-side window decorations inside Richmark's title bar.
+    Client,
+}
+
+#[cfg(target_os = "linux")]
+impl WindowDecorationsMode {
+    /// Converts this preference into GPUI's window decoration hint.
+    pub const fn to_gpui(self) -> gpui_kit::WindowDecorations {
+        match self {
+            Self::Server => gpui_kit::WindowDecorations::Server,
+            Self::Client => gpui_kit::WindowDecorations::Client,
+        }
+    }
 }
 
 /// A change requested by an app control or host integration.
@@ -210,6 +232,8 @@ pub enum AppCommand {
     SetFooterVisible(bool),
     /// Show the tab bar even when only one document tab is open.
     SetAlwaysShowTabBar(bool),
+    /// Select server-side or client-side window decorations on Linux.
+    SetWindowDecorations(WindowDecorationsMode),
     /// Select the document metric shown in the footer status bar.
     SetStatusMetric(StatusMetric),
     /// Cycle the document metric shown in the footer status bar.
@@ -509,6 +533,17 @@ impl AppQuery for AlwaysShowTabBar {
 
     fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
         app.always_show_tab_bar()
+    }
+}
+
+/// Active window decoration preference (server-side or client-side) on Linux.
+pub struct ActiveWindowDecorations;
+
+impl AppQuery for ActiveWindowDecorations {
+    type Output = WindowDecorationsMode;
+
+    fn execute(self, app: &RichmarkApp, _context: &App) -> Self::Output {
+        app.window_decorations()
     }
 }
 

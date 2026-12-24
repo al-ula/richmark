@@ -501,7 +501,9 @@ fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::commands::{LaunchBehavior, SidebarPanel, ThemeSelection};
+    use crate::app::commands::{
+        LaunchBehavior, SidebarPanel, ThemeSelection, WindowDecorationsMode,
+    };
     use crate::app::persistence::{DirectoryState, PersistedTab, SidebarState};
     use crate::document_tab::StatusMetric;
     use crate::storage::{StorageLocation, VfsPath};
@@ -526,6 +528,7 @@ mod tests {
             dark_theme: Some("Gruvbox Dark".to_owned()),
             footer_visible: false,
             always_show_tab_bar: true,
+            window_decorations: WindowDecorationsMode::Client,
             soft_breaks_visible: true,
             hard_break_markers_visible: false,
             collapsible_headings: false,

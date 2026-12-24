@@ -366,9 +366,7 @@ pub fn render_footer_bar(
     Some(status_bar.into_any_element())
 }
 
-/// Renders the document tab strip and new-tab button when multiple tabs are open or the tab bar is
-/// configured to stay visible with a single tab.
-pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> Option<AnyElement> {
+fn build_document_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> Option<TabBar> {
     if app.tabs().is_empty() {
         return None;
     }
@@ -457,6 +455,79 @@ pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
         .collect();
 
     Some(
+        TabBar::new("document-tabs")
+            .segmented()
+            .small()
+            .max_width(px(200.0))
+            .track_scroll(app.tab_scroll_handle())
+            .selected_index(active_index)
+            .on_click(context.listener(|this, index: &usize, window, context| {
+                this.dispatch_user_command_in_window(
+                    AppCommand::SelectTab(*index),
+                    window,
+                    context,
+                );
+            }))
+            .children(tabs),
+    )
+}
+
+/// Renders the document tab strip inside a bordered container for embedding in the SSD top bar.
+pub(crate) fn render_inline_tab_bar(
+    app: &RichmarkApp,
+    context: &mut Context<RichmarkApp>,
+) -> Option<AnyElement> {
+    let tab_bar = build_document_tab_bar(app, context)?;
+    let theme = context.theme();
+    let allow_new_tab = app.policy.allows_user_command(&AppCommand::NewTab);
+
+    Some(
+        div()
+            .flex_1()
+            .min_w_0()
+            .mx_2()
+            .px(px(3.0))
+            .py(px(2.0))
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .flex()
+            .items_center()
+            .gap_1()
+            .on_mouse_down(MouseButton::Left, |_event, _window, application| {
+                application.stop_propagation();
+            })
+            .on_mouse_up(MouseButton::Left, |_event, _window, application| {
+                application.stop_propagation();
+            })
+            .child(div().min_w_0().child(tab_bar))
+            .when(allow_new_tab, |bar| {
+                bar.child(
+                    Button::new("new-tab")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Plus)
+                        .on_click(context.listener(|this, _event, window, context| {
+                            this.dispatch_user_command_in_window(
+                                AppCommand::NewTab,
+                                window,
+                                context,
+                            );
+                        })),
+                )
+            })
+            .into_any_element(),
+    )
+}
+
+/// Renders the document tab strip and new-tab button when multiple tabs are open or the tab bar is
+/// configured to stay visible with a single tab.
+pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> Option<AnyElement> {
+    let tab_bar = build_document_tab_bar(app, context)?;
+    let theme = context.theme();
+
+    Some(
         div()
             .w_full()
             .border_b_1()
@@ -467,24 +538,7 @@ pub fn render_tab_bar(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> 
             .flex()
             .items_center()
             .gap_1()
-            .child(
-                div().min_w_0().child(
-                    TabBar::new("document-tabs")
-                        .segmented()
-                        .small()
-                        .max_width(px(200.0))
-                        .track_scroll(app.tab_scroll_handle())
-                        .selected_index(active_index)
-                        .on_click(context.listener(|this, index: &usize, window, context| {
-                            this.dispatch_user_command_in_window(
-                                AppCommand::SelectTab(*index),
-                                window,
-                                context,
-                            );
-                        }))
-                        .children(tabs),
-                ),
-            )
+            .child(div().min_w_0().child(tab_bar))
             .when(app.policy.allows_user_command(&AppCommand::NewTab), |bar| {
                 bar.child(
                     Button::new("new-tab")

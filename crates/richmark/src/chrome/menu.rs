@@ -9,7 +9,7 @@ use crate::app::commands::{
     OpenSettings, Save, SaveAs, SidebarOpen, SourceRevealed, ToggleSidebar, ToggleSourceMode,
 };
 #[cfg(not(target_family = "wasm"))]
-use crate::app::commands::{OpenFolder, RecentDirectories, RecentFiles};
+use crate::app::commands::{OpenFolder, Quit, RecentDirectories, RecentFiles};
 use crate::app::presentation::{DocumentLayoutMode, PageSizePreset};
 use crate::frontmatter::FrontmatterDisplayMode;
 #[cfg(not(target_family = "wasm"))]
@@ -25,12 +25,12 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{Anchor, AnyElement, Context, IntoElement, WeakEntity};
 #[cfg(not(target_family = "wasm"))]
-use gpui_kit::{SharedString, Window, px};
+use gpui_kit::{App, Menu, MenuItem, OsAction, SharedString, SystemMenuType, Window, px};
 use gpui_rich::gpui::view::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 #[cfg(not(target_family = "wasm"))]
 use std::path::{Path, PathBuf};
 
-/// Renders the top-left application hamburger menu button and its dropdown tree.
+/// Renders the top-right application hamburger menu button and its dropdown tree.
 pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkApp>) -> AnyElement {
     let sidebar_open = app.query(SidebarOpen, context);
     let source_revealed = app.query(SourceRevealed, context);
@@ -61,7 +61,7 @@ pub(super) fn render_app_menu(app: &RichmarkApp, context: &mut Context<RichmarkA
         .ghost()
         .small()
         .icon(IconName::Menu)
-        .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, context| {
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, context| {
             let file_app = app_entity.clone();
             let file_focus = app_focus.clone();
             let file_policy = policy.clone();
@@ -494,4 +494,62 @@ fn recent_directory_label(path: &Path) -> SharedString {
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| path.display().to_string());
     format!("{name}/").into()
+}
+
+/// Registers Richmark's native application menu hierarchy with GPUI.
+#[cfg(not(target_family = "wasm"))]
+pub fn register_app_menus(context: &mut App) {
+    context.on_action(|_: &Quit, application| application.quit());
+    context.set_menus(vec![
+        Menu {
+            name: "Richmark".into(),
+            items: vec![
+                MenuItem::action("Settings…", OpenSettings),
+                MenuItem::action("Keyboard Shortcuts…", OpenKeymap),
+                MenuItem::separator(),
+                MenuItem::os_submenu("Services", SystemMenuType::Services),
+                MenuItem::separator(),
+                MenuItem::action("Quit Richmark", Quit),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "File".into(),
+            items: vec![
+                MenuItem::action("New Tab", NewTab),
+                MenuItem::action("Open File…", OpenFile),
+                MenuItem::action("Open Folder…", OpenFolder),
+                MenuItem::separator(),
+                MenuItem::action("Save", Save),
+                MenuItem::action("Save As…", SaveAs),
+                MenuItem::separator(),
+                MenuItem::action("Close Tab", CloseTab),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "Edit".into(),
+            items: vec![
+                MenuItem::os_action("Undo", Undo, OsAction::Undo),
+                MenuItem::os_action("Redo", Redo, OsAction::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action("Cut", Cut, OsAction::Cut),
+                MenuItem::os_action("Copy", Copy, OsAction::Copy),
+                MenuItem::os_action("Paste", Paste, OsAction::Paste),
+                MenuItem::separator(),
+                MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+            ],
+            disabled: false,
+        },
+        Menu {
+            name: "View".into(),
+            items: vec![
+                MenuItem::action("Toggle Sidebar", ToggleSidebar),
+                MenuItem::action("Toggle Source Mode", ToggleSourceMode),
+                MenuItem::separator(),
+                MenuItem::action("Command Palette…", OpenCommandLauncher),
+            ],
+            disabled: false,
+        },
+    ]);
 }

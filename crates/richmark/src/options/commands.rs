@@ -72,6 +72,7 @@ impl AppCommand {
             Self::OpenFilePath { .. } => "richmark.open_file_path",
             Self::SetFooterVisible(_) => "richmark.set_footer_visible",
             Self::SetAlwaysShowTabBar(_) => "richmark.set_always_show_tab_bar",
+            Self::SetWindowDecorations(_) => "richmark.set_window_decorations",
             Self::SetStatusMetric(_) => "richmark.set_status_metric",
             Self::CycleStatusMetric => "richmark.cycle_status_metric",
             Self::JumpToOffset(_) => "richmark.jump_to_offset",

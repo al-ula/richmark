@@ -6,6 +6,8 @@ use super::widgets::{
     render_theme_picker, theme_options_for_slot,
 };
 use crate::RichmarkApp;
+#[cfg(target_os = "linux")]
+use crate::app::commands::WindowDecorationsMode;
 use crate::app::commands::{AppCommand, LaunchBehavior, ThemeSelection};
 use crate::app::presentation::{
     DEFAULT_UI_FONT_SIZE_PX, DocumentLayoutMode, MAX_HEADING_FONT_SIZE_PT, MAX_LINE_SPACING,
@@ -233,6 +235,33 @@ pub(super) fn render_setting_control(
                         application,
                     );
                 })
+                .into_any_element()
+        }
+        #[cfg(target_os = "linux")]
+        SettingId::WindowDecorations => {
+            let selected_index = match snapshot.window_decorations {
+                WindowDecorationsMode::Server => 0,
+                WindowDecorationsMode::Client => 1,
+            };
+            let target_app = app.clone();
+            TabBar::new("settings-window-decorations")
+                .segmented()
+                .small()
+                .selected_index(selected_index)
+                .on_click(move |index: &usize, window, application| {
+                    let mode = match index {
+                        1 => WindowDecorationsMode::Client,
+                        _ => WindowDecorationsMode::Server,
+                    };
+                    dispatch_setting(
+                        &target_app,
+                        AppCommand::SetWindowDecorations(mode),
+                        window,
+                        application,
+                    );
+                })
+                .child(Tab::new().label("System (SSD)"))
+                .child(Tab::new().label("Client (CSD)"))
                 .into_any_element()
         }
         SettingId::UiFontFamily => render_font_picker(
@@ -635,6 +664,7 @@ pub(super) fn dispatch_setting_command(
         },
         AppCommand::SetFooterVisible(visible) => AppCommand::SetFooterVisible(*visible),
         AppCommand::SetAlwaysShowTabBar(visible) => AppCommand::SetAlwaysShowTabBar(*visible),
+        AppCommand::SetWindowDecorations(mode) => AppCommand::SetWindowDecorations(*mode),
         AppCommand::SetStatusMetric(metric) => AppCommand::SetStatusMetric(*metric),
         AppCommand::SetSoftBreaksVisible(visible) => AppCommand::SetSoftBreaksVisible(*visible),
         AppCommand::SetHardBreakMarkersVisible(visible) => {

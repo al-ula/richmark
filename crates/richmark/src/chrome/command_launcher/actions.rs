@@ -1,6 +1,8 @@
 //! Typed command launcher subcommands, actions, and dispatch against [`RichmarkApp`].
 
 use crate::RichmarkApp;
+#[cfg(target_os = "linux")]
+use crate::app::commands::WindowDecorationsMode;
 use crate::app::commands::{AppCommand, SidebarPanel, ThemeSelection};
 use crate::chrome::open_move_entry_dialog;
 use crate::frontmatter::{FrontmatterCardView, FrontmatterDisplayMode};
@@ -211,6 +213,8 @@ pub(super) enum LauncherAction {
     ShowSidebarPanel(SidebarPanel),
     SetFooterVisible(bool),
     SetAlwaysShowTabBar(bool),
+    #[cfg(target_os = "linux")]
+    SetWindowDecorations(WindowDecorationsMode),
     CycleStatusMetric,
     SetCollapsibleHeadings(bool),
     SetFrontmatterDisplay(FrontmatterDisplayMode),
@@ -310,6 +314,10 @@ impl LauncherAction {
             }
             Action::SetAlwaysShowTabBar(visible) => {
                 policy.allows_user_command(&AppCommand::SetAlwaysShowTabBar(*visible))
+            }
+            #[cfg(target_os = "linux")]
+            Action::SetWindowDecorations(mode) => {
+                policy.allows_user_command(&AppCommand::SetWindowDecorations(*mode))
             }
             Action::CycleStatusMetric => policy.allows_user_command(&AppCommand::CycleStatusMetric),
             Action::SetCollapsibleHeadings(enabled) => {
@@ -450,6 +458,10 @@ pub(super) fn execute_action(
                 LauncherAction::SetFooterVisible(visible) => AppCommand::SetFooterVisible(visible),
                 LauncherAction::SetAlwaysShowTabBar(visible) => {
                     AppCommand::SetAlwaysShowTabBar(visible)
+                }
+                #[cfg(target_os = "linux")]
+                LauncherAction::SetWindowDecorations(mode) => {
+                    AppCommand::SetWindowDecorations(mode)
                 }
                 LauncherAction::CycleStatusMetric => AppCommand::CycleStatusMetric,
                 LauncherAction::SetCollapsibleHeadings(enabled) => {

@@ -18,7 +18,9 @@ pub(crate) mod syntax_theme;
 pub(crate) mod theme_settings;
 mod window;
 
-use self::commands::{AppCommand, AppQuery, LaunchBehavior, SidebarPanel, SourceRevealed};
+use self::commands::{
+    AppCommand, AppQuery, LaunchBehavior, SidebarPanel, SourceRevealed, WindowDecorationsMode,
+};
 #[cfg(not(target_family = "wasm"))]
 use self::files::spawn_file_watch_task;
 #[cfg(not(target_family = "wasm"))]
@@ -69,6 +71,10 @@ pub struct RichmarkApp {
     pub(crate) navigation_history: NavigationHistory,
     footer_visible: bool,
     always_show_tab_bar: bool,
+    window_decorations: WindowDecorationsMode,
+    #[cfg(target_os = "linux")]
+    pub(super) last_requested_decorations: WindowDecorationsMode,
+    pub(super) last_window_title: SharedString,
     soft_breaks_visible: bool,
     hard_break_markers_visible: bool,
     collapsible_headings: bool,
@@ -186,9 +192,10 @@ impl RichmarkApp {
         context: &mut Context<Self>,
     ) -> Self {
         theme_settings::follow_appearance(window.appearance(), context);
-        let appearance_subscription = context
-            .observe_window_appearance(window, |_, window, context| {
-                theme_settings::follow_appearance(window.appearance(), context)
+        let appearance_subscription =
+            context.observe_window_appearance(window, |_, window, context| {
+                theme_settings::follow_appearance(window.appearance(), context);
+                context.notify();
             });
 
         #[cfg(not(target_family = "wasm"))]
@@ -268,6 +275,10 @@ impl RichmarkApp {
             navigation_history: NavigationHistory::default(),
             footer_visible: true,
             always_show_tab_bar: false,
+            window_decorations: WindowDecorationsMode::default(),
+            #[cfg(target_os = "linux")]
+            last_requested_decorations: WindowDecorationsMode::default(),
+            last_window_title: SharedString::default(),
             soft_breaks_visible: false,
             hard_break_markers_visible: false,
             collapsible_headings: true,
@@ -375,6 +386,7 @@ impl RichmarkApp {
                 | AppCommand::SetThemeSelection(_)
                 | AppCommand::SetFooterVisible(_)
                 | AppCommand::SetAlwaysShowTabBar(_)
+                | AppCommand::SetWindowDecorations(_)
                 | AppCommand::SetSoftBreaksVisible(_)
                 | AppCommand::SetHardBreakMarkersVisible(_)
                 | AppCommand::SetCollapsibleHeadings(_)
@@ -505,6 +517,10 @@ impl RichmarkApp {
                 }
                 if self.always_show_tab_bar != defaults.always_show_tab_bar {
                     self.always_show_tab_bar = defaults.always_show_tab_bar;
+                    changed = true;
+                }
+                if self.window_decorations != defaults.window_decorations {
+                    self.window_decorations = defaults.window_decorations;
                     changed = true;
                 }
                 if self.soft_breaks_visible != defaults.soft_breaks_visible {
@@ -817,6 +833,14 @@ impl RichmarkApp {
                     return CommandOutcome::NoOp;
                 }
                 self.always_show_tab_bar = visible;
+                context.notify();
+                CommandOutcome::Executed
+            }
+            AppCommand::SetWindowDecorations(mode) => {
+                if self.window_decorations == mode {
+                    return CommandOutcome::NoOp;
+                }
+                self.window_decorations = mode;
                 context.notify();
                 CommandOutcome::Executed
             }
@@ -1218,6 +1242,10 @@ impl RichmarkApp {
             crate::TabBarMode::Always => true,
             crate::TabBarMode::Hidden => false,
         }
+    }
+
+    pub(crate) fn window_decorations(&self) -> WindowDecorationsMode {
+        self.window_decorations
     }
 
     pub(crate) fn soft_breaks_visible(&self) -> bool {
