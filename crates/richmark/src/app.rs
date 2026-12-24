@@ -274,7 +274,7 @@ impl RichmarkApp {
             book_index,
             navigation_history: NavigationHistory::default(),
             footer_visible: true,
-            always_show_tab_bar: false,
+            always_show_tab_bar: true,
             window_decorations: WindowDecorationsMode::default(),
             #[cfg(target_os = "linux")]
             last_requested_decorations: WindowDecorationsMode::default(),

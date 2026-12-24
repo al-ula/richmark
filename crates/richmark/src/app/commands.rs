@@ -74,9 +74,9 @@ pub enum LaunchBehavior {
 #[serde(rename_all = "snake_case")]
 pub enum WindowDecorationsMode {
     /// Use native server-side window decorations when the desktop supports them.
-    #[default]
     Server,
     /// Render client-side window decorations inside Richmark's title bar.
+    #[default]
     Client,
 }
 
