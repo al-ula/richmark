@@ -6,6 +6,7 @@ use super::endpoint::{
 };
 use super::server::MAX_RPC_LINE_BYTES;
 use crate::app::rpc::{RpcRequest, RpcResponse, SessionInfo};
+use gpui_rich::gpui::completion::fuzzy_match_label;
 #[cfg(not(windows))]
 use interprocess::local_socket::tokio::{Stream as IpcStream, prelude::*};
 use std::io;
@@ -190,7 +191,10 @@ pub(crate) async fn resolve_target_endpoint_async(
 }
 
 pub(crate) fn retain_title_matches(sessions: &mut Vec<DiscoveredSession>, title: &str) {
-    sessions.retain(|session| session.info.active_title == title);
+    let query = title.trim();
+    sessions.retain(|session| {
+        !query.is_empty() && fuzzy_match_label(query, &session.info.active_title).is_some()
+    });
 }
 
 /// Selects the unique live session or produces an actionable error listing active sessions.
@@ -205,7 +209,7 @@ fn select_session(
     match sessions.as_slice() {
         [] => Err(match title {
             Some(title) => format!(
-                "no running Richmark session has title {title:?}. Run richmark ctl list to see current titles."
+                "no running Richmark session matches title query {title:?}. Run richmark ctl list to see current titles."
             ),
             None => "no running richmark sessions found".to_owned(),
         }),
@@ -213,7 +217,7 @@ fn select_session(
         _ => {
             let mut lines = vec![match title {
                 Some(title) => format!(
-                    "multiple Richmark sessions have title {title:?}; specify --pid <PID> or --socket <PATH>:"
+                    "multiple Richmark sessions match title query {title:?}; specify --pid <PID> or --socket <PATH>:"
                 ),
                 None => "multiple richmark sessions are running; specify --pid <PID>, --socket <PATH>, or --title <TITLE>:".to_owned(),
             }];
@@ -247,5 +251,43 @@ async fn probe_endpoint(endpoint: &ProcessEndpoint) -> Option<SessionInfo> {
     match exchange(stream, &RpcRequest::Ping).await {
         Ok(RpcResponse::Ok { data }) => serde_json::from_value(data).ok(),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fuzzy_title_search_requires_a_unique_match_to_target_a_session() {
+        let sessions: Vec<_> = [
+            (11, "Project Notes - Richmark"),
+            (22, "Project Network - Richmark"),
+            (33, "Scratch - Richmark"),
+        ]
+        .into_iter()
+        .map(|(pid, title)| DiscoveredSession {
+            endpoint: ProcessEndpoint::for_pid_in_dir(pid, Path::new("runtime")),
+            info: SessionInfo {
+                pid,
+                version: String::new(),
+                active_title: title.to_owned(),
+                open_directory: None,
+                tab_count: 1,
+                active_tab_index: 0,
+            },
+        })
+        .collect();
+
+        let mut unique = sessions.clone();
+        retain_title_matches(&mut unique, "  PJ NTS  ");
+        let selected = select_session(unique, Some("PJ NTS")).expect("one matching session");
+        assert_eq!(selected.pid, Some(11));
+
+        let mut ambiguous = sessions;
+        retain_title_matches(&mut ambiguous, "pjn");
+        let error = select_session(ambiguous, Some("pjn")).expect_err("ambiguous query");
+        assert!(error.contains("pid 11") && error.contains("pid 22"));
+        assert!(!error.contains("pid 33"));
     }
 }

@@ -37,8 +37,8 @@ pub struct CtlArgs {
     )]
     pub socket: Option<String>,
 
-    /// Target a window by its exact, case-sensitive title, or filter the session list.
-    #[arg(long, global = true, conflicts_with_all = ["pid", "socket"], value_name = "TITLE")]
+    /// Search window titles by case-insensitive fuzzy match.
+    #[arg(long, global = true, conflicts_with_all = ["pid", "socket"], value_name = "QUERY")]
     pub title: Option<String>,
 
     /// Print machine-readable JSON output.
@@ -424,7 +424,7 @@ fn print_sessions(
 
     if sessions.is_empty() {
         if let Some(title) = title {
-            println!("No running Richmark sessions have title {title:?}.");
+            println!("No running Richmark sessions match title query {title:?}.");
         } else {
             println!("No running richmark sessions.");
         }

@@ -27,7 +27,7 @@ pub enum EndpointTarget {
     Pid(u32),
     /// Contact an explicit socket path or Windows named pipe name.
     Explicit(String),
-    /// Discover the session with this exact window title.
+    /// Discover a unique session whose window title fuzzy-matches this query.
     Title(String),
     /// Resolve from environment variables or auto-discover a single running session.
     #[default]

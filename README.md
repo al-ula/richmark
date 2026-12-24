@@ -96,8 +96,8 @@ Control running Richmark windows over local IPC:
 
 ```bash
 richmark ctl list
-richmark ctl list --title 'notes.md'
-richmark ctl --title 'notes.md' status
+richmark ctl list --title 'nts'
+richmark ctl --title 'nts' status
 richmark ctl status --json
 richmark ctl open docs/guide.md:10
 richmark ctl mode source
@@ -107,7 +107,7 @@ richmark ctl save
 richmark ctl focus
 ```
 
-Use `--pid PID`, `--socket PATH`, or `--title TITLE` to target a session. Title matching is exact and case-sensitive. `list --title` shows all matches, and other commands require a unique match. Use `richmark ctl command` and `richmark ctl query` to dispatch raw JSON commands and queries.
+Use `--pid PID`, `--socket PATH`, or `--title QUERY` to target a session. Title searches ignore case and match characters in order, so `nts` matches `Notes.md - Richmark`. `list --title` shows all matches, and other commands require a unique match. Use `richmark ctl command` and `richmark ctl query` to dispatch raw JSON commands and queries.
 
 #### MCP clients
 
