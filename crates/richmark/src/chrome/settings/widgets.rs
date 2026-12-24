@@ -2,7 +2,7 @@
 
 use super::catalog::dispatch_setting;
 use crate::RichmarkApp;
-use crate::app::commands::{AppCommand, ThemeChoice};
+use crate::app::commands::{AppCommand, LaunchBehavior, ThemeChoice};
 use crate::app::presentation::MarginPreset;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -77,6 +77,47 @@ pub(super) fn render_custom_margins_strip(
     }
 
     row.into_any_element()
+}
+
+const LAUNCH_BEHAVIOR_OPTIONS: [(LaunchBehavior, &str); 3] = [
+    (LaunchBehavior::RestoreSession, "Restore session"),
+    (LaunchBehavior::NewDocument, "New document"),
+    (LaunchBehavior::EmptyWindow, "Empty window"),
+];
+
+pub(super) fn render_launch_behavior_picker(
+    current: LaunchBehavior,
+    app: WeakEntity<RichmarkApp>,
+) -> AnyElement {
+    let label = LAUNCH_BEHAVIOR_OPTIONS
+        .iter()
+        .find_map(|(behavior, text)| (*behavior == current).then_some(*text))
+        .unwrap_or("Restore session");
+    Button::new("settings-launch-behavior")
+        .outline()
+        .small()
+        .max_w(px(170.0))
+        .label(label)
+        .dropdown_caret(true)
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            LAUNCH_BEHAVIOR_OPTIONS
+                .into_iter()
+                .fold(menu, |menu, (behavior, text)| {
+                    let checked = behavior == current;
+                    let target_app = app.clone();
+                    menu.item(PopupMenuItem::new(text).checked(checked).on_click(
+                        move |_, window, application| {
+                            dispatch_setting(
+                                &target_app,
+                                AppCommand::SetLaunchBehavior(behavior),
+                                window,
+                                application,
+                            );
+                        },
+                    ))
+                })
+        })
+        .into_any_element()
 }
 
 pub(super) fn render_margin_preset_picker(

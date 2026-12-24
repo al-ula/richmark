@@ -2,13 +2,13 @@
 
 use super::catalog::{SettingId, SettingsSnapshot, dispatch_setting};
 use super::widgets::{
-    format_pt, render_font_picker, render_margin_preset_picker, render_stepper,
-    render_theme_picker, theme_options_for_slot,
+    format_pt, render_font_picker, render_launch_behavior_picker, render_margin_preset_picker,
+    render_stepper, render_theme_picker, theme_options_for_slot,
 };
 use crate::RichmarkApp;
 #[cfg(target_os = "linux")]
 use crate::app::commands::WindowDecorationsMode;
-use crate::app::commands::{AppCommand, LaunchBehavior, ThemeSelection};
+use crate::app::commands::{AppCommand, ThemeSelection};
 use crate::app::presentation::{
     DEFAULT_UI_FONT_SIZE_PX, DocumentLayoutMode, MAX_HEADING_FONT_SIZE_PT, MAX_LINE_SPACING,
     MAX_PARAGRAPH_FONT_SIZE_PT, MAX_PARAGRAPH_SPACING_PT, MAX_UI_FONT_SIZE_PX,
@@ -35,33 +35,7 @@ pub(super) fn render_setting_control(
 ) -> AnyElement {
     match id {
         SettingId::LaunchBehavior => {
-            let selected_index = match snapshot.launch_behavior {
-                LaunchBehavior::RestoreSession => 0,
-                LaunchBehavior::NewDocument => 1,
-                LaunchBehavior::EmptyWindow => 2,
-            };
-            let target_app = app.clone();
-            TabBar::new("settings-launch-behavior")
-                .segmented()
-                .small()
-                .selected_index(selected_index)
-                .on_click(move |index: &usize, window, application| {
-                    let behavior = match index {
-                        1 => LaunchBehavior::NewDocument,
-                        2 => LaunchBehavior::EmptyWindow,
-                        _ => LaunchBehavior::RestoreSession,
-                    };
-                    dispatch_setting(
-                        &target_app,
-                        AppCommand::SetLaunchBehavior(behavior),
-                        window,
-                        application,
-                    );
-                })
-                .child(Tab::new().label("Restore session"))
-                .child(Tab::new().label("New document"))
-                .child(Tab::new().label("Empty window"))
-                .into_any_element()
+            render_launch_behavior_picker(snapshot.launch_behavior, app.clone())
         }
         #[cfg(not(target_family = "wasm"))]
         SettingId::LaunchTargetsOverrideSession => {
