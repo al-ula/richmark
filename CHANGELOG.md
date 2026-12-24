@@ -4,6 +4,25 @@ All notable changes to Richmark are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.0] - 2026-12-24
+
+### Added
+
+- Run a stdio MCP server via `richmark ctl mcp` to discover, inspect, navigate, and save live desktop sessions over local IPC, with bounded IPC timeouts and case-insensitive fuzzy window-title matching in `richmark ctl`.
+- Choose between client-side and server-side window decorations on Linux in Settings, the Command Palette, and remote queries, with native OS window title syncing and OS app menu registration.
+- Expose remaining settings, navigation commands, and app queries across the Command Palette and `RemoteQuery`.
+- Zoom the active media overlay using trackpad pinch gestures and `ZoomIn`, `ZoomOut`, and `ZoomReset` shortcuts.
+
+### Changed
+
+- Default Linux window decorations to client-side decorations and enable **Always show tab bar** by default. Under server-side decorations on Linux, the top bar embeds the segmented tab strip and omits duplicate window title text.
+- Set the default Mermaid node wrapping width to 200px while preserving explicit diagram-level init directives and frontmatter overrides.
+- Use a dropdown picker for the **On launch** setting to prevent label overlap.
+
+### Fixed
+
+- Enforce user command policy on compound Command Palette actions and keymap dialog buttons, and apply frontmatter settings when restoring untitled native recovery tabs.
+
 ## [0.2.1] - 2026-12-23
 
 ### Added
@@ -76,6 +95,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Fixed rich-mode Markdown projection, soft-break handling, decoration run colors, clickable footnote references, and scroll/focus on internal link jumps.
 - Fixed outline sidebar scrolling and inline Markdown labels.
 
+[0.3.0]: https://github.com/al-ula/richmark/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/al-ula/richmark/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/al-ula/richmark/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/al-ula/richmark/compare/v0.1.0-pre.3...v0.1.0

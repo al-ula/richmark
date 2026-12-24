@@ -70,3 +70,7 @@ On Linux, `gpui-kit` transitively uses `yeslogic-fontconfig-sys`, which queries 
 * Keep `src/model` and `src/layout` strictly free of `gpui-kit` imports so `cargo test --no-default-features -j 4` compiles and passes without GPUI.
 * Be conservative when writing tests: create tests only for critical architectural invariants or essential safety contracts. Avoid trivial, redundant, or fixture-heavy tests.
 * Use a headless browser against `crates/richmark/examples/docs_viewer_web/` for `gpui-rich` UI testing. Prefer the harness browser, falling back to installed headless Chromium.
+
+## Git & Commit Rules
+
+\- Name branches and git commits by feature rather than phase numbers or worktree names
