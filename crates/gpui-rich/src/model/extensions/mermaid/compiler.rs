@@ -10,7 +10,10 @@ use merman::svg::{
     TextMeasurementPolicy, TextMeasurementProfile, TextMeasurementProfileIdentity,
     TextMeasurer as _, TextStyle, ThemeTextStyle, TypographySpec,
 };
-use merman::{MermaidThemeId, OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest};
+use merman::{
+    MermaidConfig, MermaidThemeId, OperationControl, RenderOutput, RenderRequest, Renderer,
+    SemanticParser, SvgRequest,
+};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, RwLock};
 use ttf_parser::{Face, Tag};
@@ -22,6 +25,10 @@ const REAL_FONT_WIDTH_MARGIN: f64 = 1.02;
 // Horizontal breathing room added to every visible label so resvg's overflow:hidden foreignObject
 // fallback never clips outer characters.
 const LABEL_HORIZONTAL_PADDING_PX: f64 = 8.0;
+// Classic Mermaid node wrapping width (px). Merman's built-in schema defaults to 120px with a
+// 120px minimum node width, which wraps multi-word node labels into tall, narrow columns.
+const DEFAULT_NODE_WRAPPING_WIDTH_PX: f64 = 200.0;
+const DEFAULT_MIN_NODE_WIDTH_PX: f64 = 0.0;
 
 // Ordered list of proportional Latin sans-serif fonts to prefer over fontdb's generic sans-serif
 // alias, which on Linux can resolve to a non-Latin fontconfig alias (causing usvg to fall back to
@@ -274,6 +281,23 @@ impl SystemFontMeasurer {
 
 static SYSTEM_FONT_MEASURER: LazyLock<SystemFontMeasurer> = LazyLock::new(SystemFontMeasurer::new);
 
+fn build_mermaid_renderer() -> Renderer {
+    let node_layout = serde_json::json!({
+        "wrappingWidth": DEFAULT_NODE_WRAPPING_WIDTH_PX,
+        "minNodeWidth": DEFAULT_MIN_NODE_WIDTH_PX,
+    });
+    let site_config = MermaidConfig::from_value(serde_json::json!({
+        "flowchart": node_layout,
+        "state": node_layout,
+        "agentflow": node_layout,
+        "usecase": node_layout,
+        "c4": { "flowchart": node_layout },
+    }));
+    Renderer::new().with_semantic_parser(SemanticParser::new().with_site_config(site_config))
+}
+
+static MERMAID_RENDERER: LazyLock<Renderer> = LazyLock::new(build_mermaid_renderer);
+
 enum ParsedFontFamily<'a> {
     SansSerif,
     Serif,
@@ -462,7 +486,7 @@ impl MermaidBackend for BuiltInMermaidBackend {
             request = request.with_theme(compiled_theme);
         }
 
-        let output = Renderer::new()
+        let output = MERMAID_RENDERER
             .render(request)
             .map_err(|error| MermaidRenderError::new(error.to_string()))?;
 
@@ -531,6 +555,39 @@ mod tests {
             f64::from(references.width) >= measured - 1.0,
             "expected SVG label box width ({}) >= measured width ({measured})",
             references.width
+        );
+    }
+
+    #[test]
+    fn flowchart_nodes_use_classic_wrapping_width_and_allow_diagram_overrides() {
+        let source = r#"flowchart TD
+    A["Domain modules<br/>Views, controls, command descriptors"] --> B["Footer"]
+"#;
+        let svg = BuiltInMermaidBackend::new()
+            .render_svg(source, &MermaidThemePalette::light())
+            .expect("compile flowchart");
+        assert!(
+            svg.intrinsic_width > 200.0,
+            "expected wider node layout at 200px wrapping width, got {}x{}",
+            svg.intrinsic_width,
+            svg.intrinsic_height
+        );
+
+        let narrow_override = r#"%%{init: {"flowchart": {"wrappingWidth": 100}}}%%
+flowchart TD
+    A["Domain modules<br/>Views, controls, command descriptors"] --> B["Footer"]
+"#;
+        let narrow_svg = BuiltInMermaidBackend::new()
+            .render_svg(narrow_override, &MermaidThemePalette::light())
+            .expect("compile flowchart with explicit wrappingWidth override");
+        assert!(
+            narrow_svg.intrinsic_width < svg.intrinsic_width
+                && narrow_svg.intrinsic_height > svg.intrinsic_height,
+            "expected explicit wrappingWidth override ({}x{}) to be narrower and taller than default ({}x{})",
+            narrow_svg.intrinsic_width,
+            narrow_svg.intrinsic_height,
+            svg.intrinsic_width,
+            svg.intrinsic_height
         );
     }
 }
