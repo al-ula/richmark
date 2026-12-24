@@ -56,11 +56,13 @@ pub fn decide_external_change(
 }
 
 /// A Markdown heading entry shown in the document outline sidebar.
+#[cfg_attr(not(target_family = "wasm"), derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct OutlineHeading {
     /// Heading depth from 1 (`#`) to 6 (`######`).
     pub level: u8,
     /// Display text of the heading without leading or trailing `#` markers.
+    #[cfg_attr(not(target_family = "wasm"), schemars(with = "String"))]
     pub text: SharedString,
     /// Byte offset of the heading line start inside the active `SourceBuffer`.
     pub line_offset: usize,
@@ -69,6 +71,7 @@ pub struct OutlineHeading {
 }
 
 /// Live cursor and size statistics computed from the active document's source buffer.
+#[cfg_attr(not(target_family = "wasm"), derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DocumentStats {
     /// One-based line number of the active cursor.

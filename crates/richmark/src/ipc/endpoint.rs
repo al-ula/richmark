@@ -27,6 +27,8 @@ pub enum EndpointTarget {
     Pid(u32),
     /// Contact an explicit socket path or Windows named pipe name.
     Explicit(String),
+    /// Discover the session with this exact window title.
+    Title(String),
     /// Resolve from environment variables or auto-discover a single running session.
     #[default]
     Auto,
@@ -140,6 +142,13 @@ impl ProcessEndpoint {
                     .map_err(|error| format!("invalid named pipe '{}': {error}", self.display))
             }
         }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn named_pipe_path(&self) -> String {
+        self.pipe_name
+            .as_ref()
+            .map_or_else(|| self.display.clone(), |name| format!(r"\\.\pipe\{name}"))
     }
 
     /// Ensures the parent directory exists and prepares any platform marker file before binding.

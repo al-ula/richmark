@@ -10,6 +10,8 @@ use std::path::{Component, Path, PathBuf};
 /// An empty string (`""`) denotes the directory root. Non-root paths contain one or more
 /// validated segments separated by `/`, with no leading or trailing slashes, `.` or `..`
 /// segments, backslashes, or NUL bytes.
+#[cfg_attr(not(target_family = "wasm"), derive(schemars::JsonSchema))]
+#[cfg_attr(not(target_family = "wasm"), schemars(transparent))]
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VfsPath(String);
 

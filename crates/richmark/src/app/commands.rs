@@ -46,6 +46,7 @@ pub fn register_keybindings(context: &mut App) {
 }
 
 /// Which panel is active inside the collapsible sidebar.
+#[cfg_attr(not(target_family = "wasm"), derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SidebarPanel {

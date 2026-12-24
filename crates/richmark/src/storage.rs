@@ -177,6 +177,7 @@ impl StorageCapabilities {
 ///
 /// Never carries secret credentials so it can be persisted safely in `state.json`,
 /// `localStorage`, recent lists, and RPC payloads.
+#[cfg_attr(not(target_family = "wasm"), derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StorageLocation {
@@ -246,6 +247,7 @@ impl StorageLocation {
 }
 
 /// Identifies where an open document tab or navigation target resides.
+#[cfg_attr(not(target_family = "wasm"), derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DocumentLocation {

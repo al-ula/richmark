@@ -96,6 +96,8 @@ Control running Richmark windows over local IPC:
 
 ```bash
 richmark ctl list
+richmark ctl list --title 'notes.md'
+richmark ctl --title 'notes.md' status
 richmark ctl status --json
 richmark ctl open docs/guide.md:10
 richmark ctl mode source
@@ -105,7 +107,26 @@ richmark ctl save
 richmark ctl focus
 ```
 
-Use `--pid PID` or `--socket PATH` to target a specific session, or `richmark ctl command` and `richmark ctl query` to dispatch raw JSON commands and queries.
+Use `--pid PID`, `--socket PATH`, or `--title TITLE` to target a session. Title matching is exact and case-sensitive. `list --title` shows all matches, and other commands require a unique match. Use `richmark ctl command` and `richmark ctl query` to dispatch raw JSON commands and queries.
+
+#### MCP clients
+
+Configure a local stdio server with your installed `richmark` executable and the arguments `ctl mcp`. This example uses an `mcpServers` configuration map.
+
+```json
+{
+  "mcpServers": {
+    "richmark": {
+      "command": "/absolute/path/to/richmark",
+      "args": ["ctl", "mcp"]
+    }
+  }
+}
+```
+
+The bridge can start before you open the desktop app. It resolves the target on the first tool call that needs a window and keeps that endpoint for the life of the bridge. To select a window when several are open, configure arguments such as `["ctl", "--title", "notes.md", "mcp"]`.
+
+The tools list sessions, inspect status and outline, open files or a directory, move the cursor, switch views, and save the active tab. Relative paths use the MCP subprocess working directory. Opening a file preserves window focus by default.
 
 ## Embedding on the Web
 

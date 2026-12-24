@@ -1,10 +1,15 @@
 //! `richmark ctl` subcommands for discovering and controlling live Richmark sessions.
 
+mod mcp;
+
 use super::{
     AppearanceOption, CliArgs, SidebarOption, parse_positive_usize, resolve_launch_config,
 };
 use crate::app::commands::{AppCommand, SidebarPanel};
-use crate::app::rpc::{RemoteQuery, RpcRequest, RpcResponse, SessionStatus, TabSummary};
+use crate::app::rpc::{
+    RemoteQuery, RpcRequest, RpcResponse, SessionInfo, SessionStatus, TabSummary,
+};
+use crate::ipc::client::retain_title_matches;
 use crate::ipc::{
     DiscoveredSession, EndpointTarget, list_live_sessions, resolve_target_endpoint, send_request,
 };
@@ -32,6 +37,10 @@ pub struct CtlArgs {
     )]
     pub socket: Option<String>,
 
+    /// Target a window by its exact, case-sensitive title, or filter the session list.
+    #[arg(long, global = true, conflicts_with_all = ["pid", "socket"], value_name = "TITLE")]
+    pub title: Option<String>,
+
     /// Print machine-readable JSON output.
     #[arg(long = "json", global = true)]
     pub json: bool,
@@ -42,20 +51,24 @@ pub struct CtlArgs {
 }
 
 impl CtlArgs {
-    /// Builds the [`EndpointTarget`] selected by `--pid` / `--socket` (or automatic discovery).
-    pub fn endpoint_target(&self) -> EndpointTarget {
-        if let Some(socket) = &self.socket {
-            EndpointTarget::Explicit(socket.clone())
-        } else if let Some(pid) = self.pid {
-            EndpointTarget::Pid(pid)
-        } else {
-            EndpointTarget::Auto
+    /// Builds the [`EndpointTarget`] selected by the explicit flags or automatic discovery.
+    pub fn endpoint_target(&self) -> Result<EndpointTarget, String> {
+        // Clap checks conflicts at each command level before propagating global flags.
+        match (&self.socket, self.pid, &self.title) {
+            (Some(socket), None, None) => Ok(EndpointTarget::Explicit(socket.clone())),
+            (None, Some(pid), None) => Ok(EndpointTarget::Pid(pid)),
+            (None, None, Some(title)) => Ok(EndpointTarget::Title(title.clone())),
+            (None, None, None) => Ok(EndpointTarget::Auto),
+            _ => Err("--pid, --socket, and --title cannot be used together".to_owned()),
         }
     }
 }
 
 /// View mode argument for `richmark ctl mode`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, ValueEnum, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum ModeArg {
     /// Projected rich Markdown view.
     Rich,
@@ -63,11 +76,21 @@ pub enum ModeArg {
     Source,
 }
 
+impl ModeArg {
+    fn request(self) -> RpcRequest {
+        RpcRequest::Command {
+            command: AppCommand::SetSourceRevealed(matches!(self, Self::Source)),
+        }
+    }
+}
+
 /// Subcommands available under `richmark ctl`.
 #[derive(Debug, Subcommand)]
 pub enum CtlAction {
     /// List running Richmark sessions.
     List,
+    /// Serve live-session tools for an MCP client over stdin and stdout.
+    Mcp,
     /// Inspect the active window, tabs, and cursor of a running session.
     Status,
     /// Bring the target Richmark window to the front.
@@ -145,13 +168,17 @@ pub enum CtlAction {
 /// Executes a `richmark ctl` invocation against a live session and prints its output.
 pub fn run_ctl(args: CtlArgs) -> Result<(), String> {
     let json_output = args.json;
-    let target = args.endpoint_target();
+    let target = args.endpoint_target()?;
 
     match args.action {
         CtlAction::List => {
-            let sessions = list_live_sessions()?;
-            print_sessions(&sessions, json_output)
+            let mut sessions = list_live_sessions()?;
+            if let Some(title) = args.title.as_deref() {
+                retain_title_matches(&mut sessions, title);
+            }
+            print_sessions(&sessions, json_output, args.title.as_deref())
         }
+        CtlAction::Mcp => mcp::run(target),
         CtlAction::Status => {
             let endpoint = resolve_target_endpoint(&target)?;
             let data = unwrap_rpc(send_request(&endpoint, &RpcRequest::Status)?)?;
@@ -253,13 +280,7 @@ pub fn run_ctl(args: CtlArgs) -> Result<(), String> {
         }
         CtlAction::Mode { mode } => {
             let endpoint = resolve_target_endpoint(&target)?;
-            let revealed = matches!(mode, ModeArg::Source);
-            let data = unwrap_rpc(send_request(
-                &endpoint,
-                &RpcRequest::Command {
-                    command: AppCommand::SetSourceRevealed(revealed),
-                },
-            )?)?;
+            let data = unwrap_rpc(send_request(&endpoint, &mode.request())?)?;
             print_command_result(&data, json_output)
         }
         CtlAction::Sidebar { state } => {
@@ -373,27 +394,40 @@ fn print_command_result(data: &serde_json::Value, json_output: bool) -> Result<(
     }
 }
 
-fn print_sessions(sessions: &[DiscoveredSession], json_output: bool) -> Result<(), String> {
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct SessionListing<'a> {
+    #[serde(flatten)]
+    info: &'a SessionInfo,
+    endpoint: &'a str,
+}
+
+impl<'a> From<&'a DiscoveredSession> for SessionListing<'a> {
+    fn from(session: &'a DiscoveredSession) -> Self {
+        Self {
+            info: &session.info,
+            endpoint: &session.endpoint.display,
+        }
+    }
+}
+
+fn print_sessions(
+    sessions: &[DiscoveredSession],
+    json_output: bool,
+    title: Option<&str>,
+) -> Result<(), String> {
     if json_output {
-        let items: Vec<serde_json::Value> = sessions
-            .iter()
-            .map(|session| {
-                serde_json::json!({
-                    "pid": session.info.pid,
-                    "version": session.info.version,
-                    "active_title": session.info.active_title,
-                    "open_directory": session.info.open_directory,
-                    "tab_count": session.info.tab_count,
-                    "active_tab_index": session.info.active_tab_index,
-                    "endpoint": session.endpoint.display,
-                })
-            })
-            .collect();
-        return print_json(&serde_json::Value::Array(items));
+        let items: Vec<_> = sessions.iter().map(SessionListing::from).collect();
+        let value = serde_json::to_value(items)
+            .map_err(|error| format!("failed to serialize session list: {error}"))?;
+        return print_json(&value);
     }
 
     if sessions.is_empty() {
-        println!("No running richmark sessions.");
+        if let Some(title) = title {
+            println!("No running Richmark sessions have title {title:?}.");
+        } else {
+            println!("No running richmark sessions.");
+        }
         return Ok(());
     }
     for session in sessions {
@@ -445,6 +479,7 @@ fn print_status(status: &SessionStatus) {
 mod tests {
     use super::{CtlAction, ModeArg, parse_line_column};
     use crate::cli::{CliArgs, CliCommand};
+    use crate::ipc::EndpointTarget;
     use clap::Parser as _;
 
     #[test]
@@ -473,5 +508,30 @@ mod tests {
         assert_eq!(parse_line_column("15"), Ok((15, None)));
         assert_eq!(parse_line_column("15:8"), Ok((15, Some(8))));
         assert!(parse_line_column("0:1").is_err());
+    }
+
+    #[test]
+    fn title_targets_are_global_and_exclusive() {
+        for action in ["status", "list", "mcp"] {
+            let args = CliArgs::try_parse_from(["richmark", "ctl", action, "--title", "My Notes"])
+                .expect("parse title selector");
+            let Some(CliCommand::Ctl(ctl_args)) = args.command else {
+                panic!("expected ctl subcommand");
+            };
+            assert_eq!(
+                ctl_args.endpoint_target(),
+                Ok(EndpointTarget::Title("My Notes".to_owned()))
+            );
+        }
+        for (selector, value) in [("--pid", "42"), ("--socket", "session.sock")] {
+            let args = CliArgs::try_parse_from([
+                "richmark", "ctl", selector, value, "status", "--title", "My Notes",
+            ])
+            .expect("parse selectors across command levels");
+            let Some(CliCommand::Ctl(ctl_args)) = args.command else {
+                panic!("expected ctl subcommand");
+            };
+            assert!(ctl_args.endpoint_target().is_err());
+        }
     }
 }

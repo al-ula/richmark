@@ -86,6 +86,7 @@ pub enum RemoteEditorQuery {
 }
 
 /// Read-only summary of an open document tab.
+#[cfg_attr(not(target_family = "wasm"), derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabSummary {
     pub id: u64,
@@ -243,6 +244,7 @@ pub fn execute_remote_query(
 
 /// Lightweight identity and liveness snapshot returned by `RpcRequest::Ping`.
 #[cfg(not(target_family = "wasm"))]
+#[cfg_attr(not(target_family = "wasm"), derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionInfo {
     pub pid: u32,
@@ -255,6 +257,7 @@ pub struct SessionInfo {
 
 /// Detailed live-session snapshot returned by `RpcRequest::Status`.
 #[cfg(not(target_family = "wasm"))]
+#[cfg_attr(not(target_family = "wasm"), derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionStatus {
     pub session: SessionInfo,
