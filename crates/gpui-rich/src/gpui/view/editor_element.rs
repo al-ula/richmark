@@ -115,7 +115,8 @@ impl Element for RichEditor {
                     .cursor_default()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .on_scroll(|_, _, cx| cx.stop_propagation()),
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .on_pinch(|_, _, cx| cx.stop_propagation()),
             );
         }
         let mut element = container.into_any_element();

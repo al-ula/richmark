@@ -281,6 +281,9 @@ pub(super) fn build_emoji_picker_overlay_spec(
                 view.remove_overlay(&OverlayId::new(EMOJI_PICKER_OVERLAY_ID), cx);
                 OverlayKeyResult::Handled
             }
+            OverlayKeyAction::ZoomIn | OverlayKeyAction::ZoomOut | OverlayKeyAction::ZoomReset => {
+                OverlayKeyResult::PassThrough
+            }
             OverlayKeyAction::Tab | OverlayKeyAction::Enter => {
                 let selected_entry = {
                     let runtime = key_state.borrow();

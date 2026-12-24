@@ -216,6 +216,9 @@ fn build_table_picker_overlay_spec(state: Rc<RefCell<TableSizePickerState>>) -> 
                     .remove_overlay(&OverlayId::new(TABLE_PICKER_OVERLAY_ID), document_context);
                 OverlayKeyResult::Handled
             }
+            OverlayKeyAction::ZoomIn | OverlayKeyAction::ZoomOut | OverlayKeyAction::ZoomReset => {
+                OverlayKeyResult::PassThrough
+            }
         },
     )
 }

@@ -64,7 +64,11 @@ impl RichDocumentView {
                 cx.notify();
                 OverlayKeyResult::Handled
             }
-            OverlayKeyAction::Left | OverlayKeyAction::Right => OverlayKeyResult::PassThrough,
+            OverlayKeyAction::Left
+            | OverlayKeyAction::Right
+            | OverlayKeyAction::ZoomIn
+            | OverlayKeyAction::ZoomOut
+            | OverlayKeyAction::ZoomReset => OverlayKeyResult::PassThrough,
             OverlayKeyAction::Escape => {
                 self.dismiss_completion(cx);
                 OverlayKeyResult::Handled

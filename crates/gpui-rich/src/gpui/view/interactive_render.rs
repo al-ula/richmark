@@ -117,13 +117,28 @@ impl Render for RichDocumentView {
                 }
                 this.dispatch_command(RichCommand::ClearSelection, cx);
             }))
-            .on_action(cx.listener(|this, _: &ZoomIn, _window, cx| {
+            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
+                if this.route_overlay_key(OverlayKeyAction::ZoomIn, window, cx)
+                    == OverlayKeyResult::Handled
+                {
+                    return;
+                }
                 this.dispatch_command(RichCommand::AdjustZoom(0.1), cx);
             }))
-            .on_action(cx.listener(|this, _: &ZoomOut, _window, cx| {
+            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
+                if this.route_overlay_key(OverlayKeyAction::ZoomOut, window, cx)
+                    == OverlayKeyResult::Handled
+                {
+                    return;
+                }
                 this.dispatch_command(RichCommand::AdjustZoom(-0.1), cx);
             }))
-            .on_action(cx.listener(|this, _: &ZoomReset, _window, cx| {
+            .on_action(cx.listener(|this, _: &ZoomReset, window, cx| {
+                if this.route_overlay_key(OverlayKeyAction::ZoomReset, window, cx)
+                    == OverlayKeyResult::Handled
+                {
+                    return;
+                }
                 this.dispatch_command(RichCommand::ResetZoom, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleDebugOverlay, _window, cx| {

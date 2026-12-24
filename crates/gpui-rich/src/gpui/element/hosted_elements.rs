@@ -311,6 +311,7 @@ impl RichDocumentElement {
                 .on_mouse_down(MouseButton::Left, |_, _window, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _window, cx| cx.stop_propagation())
                 .on_scroll(|_, _window, cx| cx.stop_propagation())
+                .on_pinch(|_, _window, cx| cx.stop_propagation())
                 .child(inner)
                 .into_any_element();
             let popover_size = if let Some((width, height)) = fixed_size {
@@ -381,6 +382,7 @@ impl RichDocumentElement {
                     .on_mouse_down(MouseButton::Left, |_, _window, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _window, cx| cx.stop_propagation())
                     .on_scroll(|_, _window, cx| cx.stop_propagation())
+                    .on_pinch(|_, _window, cx| cx.stop_propagation())
                     .child(inner)
                     .into_any_element();
                 wrapped.layout_as_root(
@@ -422,7 +424,8 @@ impl RichDocumentElement {
             let mut wrapped_div = div()
                 .on_mouse_down(MouseButton::Left, |_, _window, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _window, cx| cx.stop_propagation())
-                .on_scroll(|_, _window, cx| cx.stop_propagation());
+                .on_scroll(|_, _window, cx| cx.stop_propagation())
+                .on_pinch(|_, _window, cx| cx.stop_propagation());
             if overlay.hover_bridge {
                 // Block canvas hitboxes underneath so pointer movement over the popup
                 // neither bleeds canvas cursors nor triggers hover targets behind it.

@@ -1050,6 +1050,7 @@ impl RichDocumentView {
         let dismiss_noop: Rc<dyn Fn()> = Rc::new(|| {});
         crate::gpui::overlay::zoom_viewer::register_media_zoom_overlay(
             self,
+            Rc::clone(&overlay_state),
             move |overlay_ctx, _window, _cx| {
                 let close_view = weak_view.clone();
                 let on_close: crate::gpui::overlay::zoom_viewer::OverlayCloseCallback =

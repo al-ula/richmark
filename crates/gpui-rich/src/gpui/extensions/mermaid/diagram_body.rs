@@ -373,6 +373,7 @@ pub(super) fn open_mermaid_zoom_overlay(
     view.update(cx, |view, cx| {
         register_media_zoom_overlay(
             view,
+            Rc::clone(&overlay_state),
             move |overlay_ctx, window, cx| {
                 let (source, caption) = overlay_ctx
                     .view

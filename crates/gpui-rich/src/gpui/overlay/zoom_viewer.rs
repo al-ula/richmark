@@ -9,11 +9,13 @@ use crate::gpui::view::RichDocumentView;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Bounds, Corners, CursorStyle, FontWeight, Hsla, InteractiveElement,
-    IntoElement, MouseButton, MouseMoveEvent, ParentElement, Pixels, RenderImage, ScrollDelta,
-    ScrollEvent, SharedString, Styled, Window, canvas, div, px,
+    IntoElement, MouseButton, MouseMoveEvent, ParentElement, PinchEvent, Pixels, RenderImage,
+    ScrollDelta, ScrollEvent, SharedString, Styled, Window, canvas, div, px,
 };
 
+mod state;
 mod trigger;
+pub(crate) use state::{MAX_ZOOM_SCALE, MIN_ZOOM_SCALE, ZoomOverlayState, ZoomPanDrag};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -22,121 +24,9 @@ pub(crate) use trigger::{build_media_trigger_button, build_zoom_trigger_button};
 /// Built-in overlay identifier for the full-viewport diagram and image zoom viewer.
 pub const MEDIA_ZOOM_OVERLAY_ID: &str = "gpui_rich.media_zoom_overlay";
 
-pub(crate) const ZOOM_STOPS: &[f32] = &[0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
-pub(crate) const MIN_ZOOM_SCALE: f32 = 0.25;
-pub(crate) const MAX_ZOOM_SCALE: f32 = 4.0;
-pub(crate) const MAX_FIT_SCALE: f32 = 1.25;
 const MODAL_INSET_PX: f32 = 56.0;
 const MODAL_HEADER_HEIGHT_PX: f32 = 38.0;
 const MODAL_HEADER_SIDE_WIDTH_PX: f32 = 88.0;
-const STAGE_FIT_PADDING_PX: f32 = 32.0;
-const TOOLBAR_CLEARANCE_PX: f32 = 52.0;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) enum ZoomOverlayMode {
-    #[default]
-    Fit,
-    Scale(f32),
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ZoomPanDrag {
-    pub(crate) start_x: f32,
-    pub(crate) start_y: f32,
-    pub(crate) start_pan_x: f32,
-    pub(crate) start_pan_y: f32,
-}
-
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ZoomOverlayState {
-    pub(crate) mode: ZoomOverlayMode,
-    pub(crate) pan_x: f32,
-    pub(crate) pan_y: f32,
-    pub(crate) drag: Option<ZoomPanDrag>,
-}
-
-impl ZoomOverlayState {
-    pub(crate) fn compute_fit_scale(
-        intrinsic_w: f32,
-        intrinsic_h: f32,
-        stage_w: f32,
-        stage_h: f32,
-    ) -> f32 {
-        let safe_w = intrinsic_w.max(1.0);
-        let safe_h = intrinsic_h.max(1.0);
-        let avail_w = (stage_w - STAGE_FIT_PADDING_PX * 2.0).max(48.0);
-        let avail_h = (stage_h - STAGE_FIT_PADDING_PX * 2.0 - TOOLBAR_CLEARANCE_PX).max(48.0);
-        (avail_w / safe_w)
-            .min(avail_h / safe_h)
-            .min(MAX_FIT_SCALE)
-            .clamp(MIN_ZOOM_SCALE, MAX_ZOOM_SCALE)
-    }
-
-    pub(crate) fn effective_scale(
-        &self,
-        intrinsic_w: f32,
-        intrinsic_h: f32,
-        stage_w: f32,
-        stage_h: f32,
-    ) -> f32 {
-        match self.mode {
-            ZoomOverlayMode::Fit => {
-                Self::compute_fit_scale(intrinsic_w, intrinsic_h, stage_w, stage_h)
-            }
-            ZoomOverlayMode::Scale(scale) => scale.clamp(MIN_ZOOM_SCALE, MAX_ZOOM_SCALE),
-        }
-    }
-
-    pub(crate) fn step_zoom(&mut self, direction: i8, current_effective: f32) {
-        let next = if direction > 0 {
-            ZOOM_STOPS
-                .iter()
-                .copied()
-                .find(|stop| *stop > current_effective + 0.01)
-                .unwrap_or(MAX_ZOOM_SCALE)
-        } else {
-            ZOOM_STOPS
-                .iter()
-                .rev()
-                .copied()
-                .find(|stop| *stop < current_effective - 0.01)
-                .unwrap_or(MIN_ZOOM_SCALE)
-        };
-        self.mode = ZoomOverlayMode::Scale(next);
-    }
-
-    pub(crate) fn zoom_around(
-        &mut self,
-        next_scale: f32,
-        prev_scale: f32,
-        pointer_from_center_x: f32,
-        pointer_from_center_y: f32,
-    ) {
-        let clamped = next_scale.clamp(MIN_ZOOM_SCALE, MAX_ZOOM_SCALE);
-        let ratio = clamped / prev_scale.max(0.01);
-        self.pan_x = pointer_from_center_x - (pointer_from_center_x - self.pan_x) * ratio;
-        self.pan_y = pointer_from_center_y - (pointer_from_center_y - self.pan_y) * ratio;
-        self.mode = ZoomOverlayMode::Scale(clamped);
-    }
-
-    pub(crate) fn reset_to_fit(&mut self) {
-        self.mode = ZoomOverlayMode::Fit;
-        self.pan_x = 0.0;
-        self.pan_y = 0.0;
-        self.drag = None;
-    }
-
-    pub(crate) fn toggle_fit_or_actual(&mut self) {
-        match self.mode {
-            ZoomOverlayMode::Scale(scale) if (scale - 1.0).abs() < 0.01 => self.reset_to_fit(),
-            _ => {
-                self.mode = ZoomOverlayMode::Scale(1.0);
-                self.pan_x = 0.0;
-                self.pan_y = 0.0;
-            }
-        }
-    }
-}
 
 fn modal_inset_px(viewport_bounds: Bounds<Pixels>) -> f32 {
     let viewport_w: f32 = viewport_bounds.size.width.into();
@@ -157,6 +47,7 @@ pub(crate) fn overlay_stage_size(viewport_bounds: Bounds<Pixels>) -> (f32, f32) 
 /// Registers a full-viewport modal zoom overlay on `view` using `MEDIA_ZOOM_OVERLAY_ID`.
 pub(crate) fn register_media_zoom_overlay(
     view: &mut RichDocumentView,
+    state: Rc<RefCell<ZoomOverlayState>>,
     render: impl Fn(&OverlayRenderContext<'_>, &mut Window, &mut App) -> AnyElement + 'static,
     on_dismiss: Rc<dyn Fn()>,
     cx: &mut gpui_kit::Context<RichDocumentView>,
@@ -170,6 +61,30 @@ pub(crate) fn register_media_zoom_overlay(
             OverlayKeyAction::Escape => {
                 dismiss_on_key();
                 view.remove_overlay(&OverlayId::new(MEDIA_ZOOM_OVERLAY_ID), cx);
+                OverlayKeyResult::Handled
+            }
+            OverlayKeyAction::ZoomIn | OverlayKeyAction::ZoomOut => {
+                let mut current = state.borrow_mut();
+                let effective = if current.last_effective_scale > 0.0 {
+                    current.last_effective_scale
+                } else {
+                    1.0
+                };
+                current.step_zoom(
+                    if action == OverlayKeyAction::ZoomIn {
+                        1
+                    } else {
+                        -1
+                    },
+                    effective,
+                );
+                drop(current);
+                cx.notify();
+                OverlayKeyResult::Handled
+            }
+            OverlayKeyAction::ZoomReset => {
+                state.borrow_mut().reset_to_fit();
+                cx.notify();
                 OverlayKeyResult::Handled
             }
             _ => OverlayKeyResult::PassThrough,
@@ -201,8 +116,9 @@ pub(crate) fn build_zoom_overlay_element(
 
     let (intrinsic_w, intrinsic_h) = (intrinsic_size.0.max(1.0), intrinsic_size.1.max(1.0));
     let (effective_scale, pan_x, pan_y, is_dragging) = {
-        let current = state.borrow();
+        let mut current = state.borrow_mut();
         let scale = current.effective_scale(intrinsic_w, intrinsic_h, stage_w, stage_h);
+        current.last_effective_scale = scale;
         (scale, current.pan_x, current.pan_y, current.drag.is_some())
     };
     let display_w = (intrinsic_w * effective_scale).max(16.0);
@@ -245,6 +161,8 @@ pub(crate) fn build_zoom_overlay_element(
     let drag_up_out_notify = Rc::clone(&on_notify);
     let scroll_state = Rc::clone(&state);
     let scroll_notify = Rc::clone(&on_notify);
+    let pinch_state = Rc::clone(&state);
+    let pinch_notify = Rc::clone(&on_notify);
 
     let hover_bg = theme.ui.control_hover_background;
     let fg = theme.ui.control_foreground;
@@ -431,22 +349,32 @@ pub(crate) fn build_zoom_overlay_element(
                 ScrollDelta::Pixels(pixels) => pixels.y.into(),
                 ScrollDelta::Lines(lines) => lines.y * 36.0,
             };
-            if delta_y.abs() < 0.01 {
-                cx.stop_propagation();
-                return;
+            if delta_y.abs() >= 0.01 {
+                // Positive scroll delta_y zooms in on natural scroll up / wheel up.
+                let factor = if delta_y > 0.0 { 1.12 } else { 1.0 / 1.12 };
+                scroll_state.borrow_mut().zoom_by_factor_at(
+                    factor,
+                    (intrinsic_w, intrinsic_h),
+                    (stage_origin_x, stage_origin_y),
+                    (stage_w, stage_h),
+                    (event.position.x.into(), event.position.y.into()),
+                );
+                scroll_notify(cx);
             }
-            let mut st = scroll_state.borrow_mut();
-            let prev_scale = st.effective_scale(intrinsic_w, intrinsic_h, stage_w, stage_h);
-            // Positive scroll delta_y zooms in on natural scroll up / wheel up.
-            let factor = if delta_y > 0.0 { 1.12 } else { 1.0 / 1.12 };
-            let next_scale = prev_scale * factor;
-            let px_x: f32 = event.position.x.into();
-            let px_y: f32 = event.position.y.into();
-            let from_center_x = px_x - (stage_origin_x + stage_w * 0.5);
-            let from_center_y = px_y - (stage_origin_y + stage_h * 0.5);
-            st.zoom_around(next_scale, prev_scale, from_center_x, from_center_y);
-            drop(st);
-            scroll_notify(cx);
+            cx.stop_propagation();
+        })
+        .on_pinch(move |event: &PinchEvent, _window, cx| {
+            if event.delta.is_finite() && event.delta != 0.0 {
+                let factor = (1.0 + event.delta).max(0.05);
+                pinch_state.borrow_mut().zoom_by_factor_at(
+                    factor,
+                    (intrinsic_w, intrinsic_h),
+                    (stage_origin_x, stage_origin_y),
+                    (stage_w, stage_h),
+                    (event.position.x.into(), event.position.y.into()),
+                );
+                pinch_notify(cx);
+            }
             cx.stop_propagation();
         })
         .child(stage_content)

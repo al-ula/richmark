@@ -317,6 +317,9 @@ pub enum OverlayKeyAction {
     ShiftTab,
     Enter,
     Escape,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
 }
 
 /// Result returned by an overlay key handler.
