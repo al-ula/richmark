@@ -3,12 +3,15 @@
 use super::{LauncherAction, LauncherCatalog, RootGroupBuilder};
 use crate::RichmarkApp;
 use crate::app::commands::{
-    ActiveFrontmatterDisplay, ActiveFrontmatterView, ActiveSidebarPanel, ActiveTabIsBinary,
-    AlwaysShowTabBar, CollapsibleHeadings, FooterVisible, HardBreakMarkersVisible, SidebarOpen,
-    SidebarPanel, SoftBreaksVisible, SourceRevealed, ToggleSidebar, ToggleSourceMode,
+    ActiveFrontmatterDisplay, ActiveFrontmatterView, ActivePresentationSettings,
+    ActiveSidebarPanel, ActiveStatusMetric, ActiveTabIsBinary, AlwaysShowTabBar,
+    CollapsibleHeadings, FooterVisible, HardBreakMarkersVisible, SidebarOpen, SidebarPanel,
+    SoftBreaksVisible, SourceRevealed, ToggleSidebar, ToggleSourceMode,
 };
 #[cfg(target_os = "linux")]
 use crate::app::commands::{ActiveWindowDecorations, WindowDecorationsMode};
+use crate::app::presentation::{DocumentLayoutMode, MarginPreset, PageSizePreset};
+use crate::document_tab::StatusMetric;
 use crate::frontmatter::{FrontmatterCardView, FrontmatterDisplayMode};
 use gpui_kit::App;
 use gpui_kit::assets::IconName;
@@ -16,6 +19,7 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::command::CommandItem;
 use gpui_rich::gpui::view::{ZoomIn, ZoomOut, ZoomReset};
 use gpui_rich::model::command::RichCommand;
+use gpui_rich::model::style::TextAlign;
 
 pub(super) fn append_view_group(
     catalog: &mut LauncherCatalog,
@@ -35,6 +39,8 @@ pub(super) fn append_view_group(
     let frontmatter_view = app.query(ActiveFrontmatterView, context);
     let soft_breaks_visible = app.query(SoftBreaksVisible, context);
     let hard_break_markers_visible = app.query(HardBreakMarkersVisible, context);
+    let status_metric = app.query(ActiveStatusMetric, context);
+    let presentation = app.query(ActivePresentationSettings, context);
     let active_is_binary = app.query(ActiveTabIsBinary, context);
 
     let mut group = RootGroupBuilder::new("View");
@@ -148,6 +154,106 @@ pub(super) fn append_view_group(
         &["words", "characters", "lines", "reading time", "footer"],
         LauncherAction::CycleStatusMetric,
     );
+
+    for (metric, label, keyword) in [
+        (StatusMetric::Words, "Status Bar Metric: Words", "words"),
+        (
+            StatusMetric::Characters,
+            "Status Bar Metric: Characters",
+            "characters",
+        ),
+        (
+            StatusMetric::WordsAndCharacters,
+            "Status Bar Metric: Words & Characters",
+            "both",
+        ),
+    ] {
+        group.push(
+            label,
+            CommandItem::new()
+                .label(label)
+                .icon(IconName::Search)
+                .checked(status_metric == metric),
+            &["status", "footer", "count", "metric", keyword],
+            LauncherAction::SetStatusMetric(metric),
+        );
+    }
+
+    for mode in [
+        DocumentLayoutMode::Fill,
+        DocumentLayoutMode::PaperContinuous,
+        DocumentLayoutMode::PaperPaged,
+    ] {
+        let label = format!("Layout: {}", mode.label());
+        group.push(
+            &label,
+            CommandItem::new()
+                .label(label.clone())
+                .icon(IconName::Monitor)
+                .checked(presentation.layout_mode == mode),
+            &["layout", "page", "paper", "fill", "paged", "continuous"],
+            LauncherAction::SetLayoutMode(mode),
+        );
+    }
+
+    let is_fill = presentation.layout_mode == DocumentLayoutMode::Fill;
+    for preset in PageSizePreset::ALL {
+        let label = format!("Page Size: {}", preset.label());
+        group.push(
+            &label,
+            CommandItem::new()
+                .label(label.clone())
+                .icon(IconName::File)
+                .checked(presentation.page_size == preset)
+                .disabled(is_fill),
+            &["page", "paper", "size", "print", "letter", "a4", "legal"],
+            LauncherAction::SetPageSize(preset),
+        );
+    }
+
+    let active_margin_preset = MarginPreset::from_edges(presentation.margins_pt);
+    for preset in MarginPreset::NAMED {
+        if let Some(edges) = preset.edges_pt() {
+            let label = format!("Margins: {}", preset.label());
+            group.push(
+                &label,
+                CommandItem::new()
+                    .label(label.clone())
+                    .icon(IconName::Minus)
+                    .checked(active_margin_preset == preset),
+                &[
+                    "margins", "padding", "page", "narrow", "moderate", "normal", "wide",
+                ],
+                LauncherAction::SetMargins(edges),
+            );
+        }
+    }
+
+    for (align, align_label) in [
+        (TextAlign::Left, "Left"),
+        (TextAlign::Center, "Center"),
+        (TextAlign::Right, "Right"),
+        (TextAlign::Justify, "Justify"),
+    ] {
+        let label = format!("Paragraph Alignment: {align_label}");
+        group.push(
+            &label,
+            CommandItem::new()
+                .label(label.clone())
+                .icon(IconName::Minus)
+                .checked(presentation.paragraph_align == align),
+            &[
+                "align",
+                "paragraph",
+                "text",
+                "left",
+                "center",
+                "right",
+                "justify",
+            ],
+            LauncherAction::SetParagraphAlign(align),
+        );
+    }
 
     group.push(
         "Toggle Collapsible Headings",

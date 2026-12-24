@@ -90,7 +90,15 @@ pub fn open_keymap_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, con
             return dialog;
         };
 
-        let snapshot = app_entity.read(context).query(KeymapSettings, context);
+        let app_view = app_entity.read(context);
+        let snapshot = app_view.query(KeymapSettings, context);
+        let can_reset_keymap = app_view
+            .policy
+            .allows_user_command(&AppCommand::ResetKeymap);
+        #[cfg(not(target_family = "wasm"))]
+        let can_open_keymap_file = app_view
+            .policy
+            .allows_user_command(&AppCommand::OpenKeymapFile);
         let dialog_state = state.read(context);
         let active_category = dialog_state.active_category;
         let active_section = dialog_state.active_section;
@@ -216,43 +224,51 @@ pub fn open_keymap_dialog(app: WeakEntity<RichmarkApp>, window: &mut Window, con
 
         let reset_app = app.clone();
         let reset_state = state.clone();
-        let footer_left = div().flex().items_center().gap_2().child(
-            Button::new("keymap-reset-all")
-                .ghost()
-                .small()
-                .label("Reset to Default")
-                .disabled(!snapshot.has_modifications)
-                .on_click(move |_, window, application| {
-                    reset_state.update(application, |dialog_state, _| {
-                        dialog_state.recording_action = None;
-                        dialog_state.captured_chord = None;
-                    });
-                    dispatch_keymap_command(
-                        &reset_app,
-                        AppCommand::ResetKeymap,
-                        window,
-                        application,
-                    );
-                }),
-        );
+        let footer_left = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .when(can_reset_keymap, |row| {
+                row.child(
+                    Button::new("keymap-reset-all")
+                        .ghost()
+                        .small()
+                        .label("Reset to Default")
+                        .disabled(!snapshot.has_modifications)
+                        .on_click(move |_, window, application| {
+                            reset_state.update(application, |dialog_state, _| {
+                                dialog_state.recording_action = None;
+                                dialog_state.captured_chord = None;
+                            });
+                            dispatch_keymap_command(
+                                &reset_app,
+                                AppCommand::ResetKeymap,
+                                window,
+                                application,
+                            );
+                        }),
+                )
+            });
 
         #[cfg(not(target_family = "wasm"))]
         let footer_left = {
             let open_file_app = app.clone();
-            footer_left.child(
-                Button::new("keymap-open-file")
-                    .outline()
-                    .small()
-                    .label("Open keymap.json")
-                    .on_click(move |_, window, application| {
-                        dispatch_keymap_command(
-                            &open_file_app,
-                            AppCommand::OpenKeymapFile,
-                            window,
-                            application,
-                        );
-                    }),
-            )
+            footer_left.when(can_open_keymap_file, |row| {
+                row.child(
+                    Button::new("keymap-open-file")
+                        .outline()
+                        .small()
+                        .label("Open keymap.json")
+                        .on_click(move |_, window, application| {
+                            dispatch_keymap_command(
+                                &open_file_app,
+                                AppCommand::OpenKeymapFile,
+                                window,
+                                application,
+                            );
+                        }),
+                )
+            })
         };
 
         let footer = div()

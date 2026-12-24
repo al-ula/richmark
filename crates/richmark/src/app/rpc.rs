@@ -1,13 +1,15 @@
 //! Shared JSON RPC protocol for live Richmark sessions across native IPC and WebAssembly.
 
 use super::commands::{
-    ActiveDirectoryLocation, ActiveDisabledCommands, ActiveDocumentStats,
-    ActiveExternalChangePending, ActiveFrontmatterDisplay, ActiveFrontmatterView,
-    ActiveLaunchBehavior, ActiveOutlineHeadings, ActiveSidebarPanel, ActiveStatusMetric,
-    ActiveStorageUsage, ActiveTabIndex, ActiveTabIsBinary, ActiveTabIsReadOnly, ActiveUiOptions,
-    ActiveWindowDecorations, ActiveWindowTitle, AlwaysShowTabBar, CollapsibleHeadings, EditorQuery,
-    FooterVisible, HardBreakMarkersVisible, KeymapSettings, LaunchTargetsOverrideSession,
-    SidebarOpen, SoftBreaksVisible, SourceRevealed, TabCount, ThemeSettings,
+    ActiveBacklinks, ActiveDirectoryCapabilities, ActiveDirectoryLocation, ActiveDisabledCommands,
+    ActiveDocumentStats, ActiveExternalChangePending, ActiveFrontmatterDisplay,
+    ActiveFrontmatterView, ActiveLaunchBehavior, ActiveOutlineHeadings, ActivePresentationSettings,
+    ActiveSidebarPanel, ActiveStatusMetric, ActiveStorageUsage, ActiveTabCanSave, ActiveTabIndex,
+    ActiveTabIsBinary, ActiveTabIsReadOnly, ActiveUiOptions, ActiveWindowDecorations,
+    ActiveWindowTitle, AlwaysShowTabBar, CanNavigateBack, CanNavigateForward, CollapsibleHeadings,
+    EditorQuery, FooterVisible, HardBreakMarkersVisible, KeymapSettings,
+    LaunchTargetsOverrideSession, SidebarOpen, SoftBreaksVisible, SourceRevealed, TabCount,
+    ThemeSettings,
 };
 #[cfg(not(target_family = "wasm"))]
 use super::commands::{
@@ -43,6 +45,7 @@ pub enum RemoteQuery {
     LaunchTargetsOverrideSession,
     TabCount,
     ActiveTabIndex,
+    ActiveTabCanSave,
     ActiveTabIsBinary,
     ActiveTabIsReadOnly,
     ActiveWindowTitle,
@@ -54,13 +57,18 @@ pub enum RemoteQuery {
     UiOptions,
     DisabledCommands,
     ActiveStatusMetric,
+    ActivePresentationSettings,
     ActiveDocumentStats,
     ActiveOutlineHeadings,
+    ActiveBacklinks,
+    CanNavigateBack,
+    CanNavigateForward,
     ActiveExternalChangePending,
     ThemeSettings,
     KeymapSettings,
     Tabs,
     ActiveDirectoryLocation,
+    ActiveDirectoryCapabilities,
     ActiveStorageUsage,
     #[cfg(not(target_family = "wasm"))]
     OpenDirectoryPath,
@@ -161,6 +169,7 @@ pub fn execute_remote_query(
         }
         RemoteQuery::TabCount => serde_json::to_value(app.query(TabCount, context)),
         RemoteQuery::ActiveTabIndex => serde_json::to_value(app.query(ActiveTabIndex, context)),
+        RemoteQuery::ActiveTabCanSave => serde_json::to_value(app.query(ActiveTabCanSave, context)),
         RemoteQuery::ActiveTabIsBinary => {
             serde_json::to_value(app.query(ActiveTabIsBinary, context))
         }
@@ -186,11 +195,19 @@ pub fn execute_remote_query(
         RemoteQuery::ActiveStatusMetric => {
             serde_json::to_value(app.query(ActiveStatusMetric, context))
         }
+        RemoteQuery::ActivePresentationSettings => {
+            serde_json::to_value(app.query(ActivePresentationSettings, context))
+        }
         RemoteQuery::ActiveDocumentStats => {
             serde_json::to_value(app.query(ActiveDocumentStats, context))
         }
         RemoteQuery::ActiveOutlineHeadings => {
             serde_json::to_value(app.query(ActiveOutlineHeadings, context))
+        }
+        RemoteQuery::ActiveBacklinks => serde_json::to_value(app.query(ActiveBacklinks, context)),
+        RemoteQuery::CanNavigateBack => serde_json::to_value(app.query(CanNavigateBack, context)),
+        RemoteQuery::CanNavigateForward => {
+            serde_json::to_value(app.query(CanNavigateForward, context))
         }
         RemoteQuery::ActiveExternalChangePending => {
             serde_json::to_value(app.query(ActiveExternalChangePending, context))
@@ -200,6 +217,9 @@ pub fn execute_remote_query(
         RemoteQuery::Tabs => serde_json::to_value(tab_summaries(app, context)),
         RemoteQuery::ActiveDirectoryLocation => {
             serde_json::to_value(app.query(ActiveDirectoryLocation, context))
+        }
+        RemoteQuery::ActiveDirectoryCapabilities => {
+            serde_json::to_value(app.query(ActiveDirectoryCapabilities, context))
         }
         RemoteQuery::ActiveStorageUsage => {
             serde_json::to_value(app.query(ActiveStorageUsage, context))

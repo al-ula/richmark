@@ -10,11 +10,14 @@ use crate::RichmarkApp;
 use crate::app::commands::ExportDocument;
 use crate::app::commands::{
     ActiveDirectoryCapabilities, ActiveDirectoryLocation, ActiveExternalChangePending,
-    ActiveOutlineHeadings, ActiveTabIsBinary, ActiveTabIsReadOnly, CloseTab, NewTab, OpenFile,
-    OpenKeymap, OpenSettings, RefreshDirectory, Save, SaveAs,
+    ActiveLaunchBehavior, ActiveOutlineHeadings, ActiveTabIsBinary, ActiveTabIsReadOnly,
+    CanNavigateBack, CanNavigateForward, CloseTab, LaunchBehavior, NewTab, OpenFile, OpenKeymap,
+    OpenSettings, RefreshDirectory, Save, SaveAs,
 };
 #[cfg(not(target_family = "wasm"))]
-use crate::app::commands::{OpenFolder, RecentDirectories, RecentFiles};
+use crate::app::commands::{
+    LaunchTargetsOverrideSession, OpenFolder, RecentDirectories, RecentFiles,
+};
 use crate::storage::{DocumentLocation, StorageMultiplicity};
 use gpui_kit::App;
 use gpui_kit::assets::IconName;
@@ -144,7 +147,7 @@ fn build_root_catalog(app: &RichmarkApp, query: &str, context: &App) -> Launcher
 
     append_file_group(&mut catalog, app, trimmed, context);
     append_view_group(&mut catalog, app, trimmed, context);
-    append_appearance_group(&mut catalog, app, trimmed);
+    append_appearance_group(&mut catalog, app, trimmed, context);
     append_edit_format_group(&mut catalog, app, trimmed, context);
     append_navigation_group(&mut catalog, app, trimmed, context);
 
@@ -345,10 +348,35 @@ fn append_file_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &s
         );
     }
 
+    #[cfg(target_family = "wasm")]
+    group.push(
+        "Clear Browser Storage…",
+        CommandItem::new()
+            .label("Clear Browser Storage…")
+            .icon(IconName::Trash),
+        &[
+            "storage",
+            "clear",
+            "reset",
+            "delete",
+            "wipe",
+            "localstorage",
+        ],
+        LauncherAction::ClearWebStorage,
+    );
+
     group.finish(app, query, catalog);
 }
 
-fn append_appearance_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, query: &str) {
+fn append_appearance_group(
+    catalog: &mut LauncherCatalog,
+    app: &RichmarkApp,
+    query: &str,
+    context: &App,
+) {
+    let launch_behavior = app.query(ActiveLaunchBehavior, context);
+    #[cfg(not(target_family = "wasm"))]
+    let launch_targets_override = app.query(LaunchTargetsOverrideSession, context);
     let mut group = RootGroupBuilder::new("Appearance");
 
     group.push_subcommand(SubcommandId::SwitchTheme, IconName::Palette, false, &[]);
@@ -361,6 +389,15 @@ fn append_appearance_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, que
             .action(Box::new(OpenSettings)),
         &["preferences", "config", "theme", "options"],
         LauncherAction::OpenSettings,
+    );
+
+    group.push(
+        "Reset Settings to Default",
+        CommandItem::new()
+            .label("Reset Settings to Default")
+            .icon(IconName::Undo2),
+        &["preferences", "config", "options", "restore", "defaults"],
+        LauncherAction::ResetSettings,
     );
 
     group.push(
@@ -378,6 +415,21 @@ fn append_appearance_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, que
             "hotkey",
         ],
         LauncherAction::OpenKeymap,
+    );
+
+    group.push(
+        "Reset Keymap to Default",
+        CommandItem::new()
+            .label("Reset Keymap to Default")
+            .icon(IconName::Undo2),
+        &[
+            "keyboard",
+            "shortcuts",
+            "keybindings",
+            "restore",
+            "defaults",
+        ],
+        LauncherAction::ResetKeymap,
     );
 
     #[cfg(not(target_family = "wasm"))]
@@ -398,6 +450,45 @@ fn append_appearance_group(catalog: &mut LauncherCatalog, app: &RichmarkApp, que
             .icon(IconName::FolderOpen),
         &["custom", "json", "directory", "appearance", "theme"],
         LauncherAction::OpenThemeDirectory,
+    );
+
+    for (behavior, label, extra_term) in [
+        (
+            LaunchBehavior::RestoreSession,
+            "On Launch: Restore Session",
+            "restore",
+        ),
+        (
+            LaunchBehavior::NewDocument,
+            "On Launch: New Document",
+            "blank",
+        ),
+        (
+            LaunchBehavior::EmptyWindow,
+            "On Launch: Empty Window",
+            "empty",
+        ),
+    ] {
+        group.push(
+            label,
+            CommandItem::new()
+                .label(label)
+                .icon(IconName::Settings)
+                .checked(launch_behavior == behavior),
+            &["startup", "launch", "session", extra_term],
+            LauncherAction::SetLaunchBehavior(behavior),
+        );
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    group.push(
+        "Toggle Replace Session on File or Folder Launch",
+        CommandItem::new()
+            .label("Toggle Replace Session on File or Folder Launch")
+            .icon(IconName::Check)
+            .checked(launch_targets_override),
+        &["startup", "launch", "session", "cli", "override", "replace"],
+        LauncherAction::SetLaunchTargetsOverrideSession(!launch_targets_override),
     );
 
     group.finish(app, query, catalog);
@@ -456,7 +547,29 @@ fn append_navigation_group(
     query: &str,
     context: &App,
 ) {
+    let can_go_back = app.query(CanNavigateBack, context);
+    let can_go_forward = app.query(CanNavigateForward, context);
     let mut group = RootGroupBuilder::new("Navigation");
+
+    group.push(
+        "Navigate Back",
+        CommandItem::new()
+            .label("Navigate Back")
+            .icon(IconName::ChevronLeft)
+            .disabled(!can_go_back),
+        &["back", "history", "previous", "link", "jump"],
+        LauncherAction::NavigateBack,
+    );
+
+    group.push(
+        "Navigate Forward",
+        CommandItem::new()
+            .label("Navigate Forward")
+            .icon(IconName::ChevronRight)
+            .disabled(!can_go_forward),
+        &["forward", "history", "next", "link", "jump"],
+        LauncherAction::NavigateForward,
+    );
 
     if app.tabs().len() > 1 {
         group.push_subcommand(

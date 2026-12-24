@@ -66,7 +66,7 @@ pub struct OutgoingLink {
 }
 
 /// An incoming wikilink pointing to a target note from another note in the book.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BacklinkEntry {
     pub source_path: VfsPath,
     pub source_relative_path: String,

@@ -372,6 +372,8 @@ impl RichmarkApp {
             tab.set_recovery_id(Some(snapshot.id));
             tab.set_hard_break_markers_visible(self.hard_break_markers_visible, context);
             tab.set_collapsible_headings(self.collapsible_headings, context);
+            tab.set_frontmatter_display(self.frontmatter_display, context);
+            tab.set_frontmatter_view(self.frontmatter_view, context);
             tab.apply_presentation(&self.presentation, context);
             if entry.source_revealed {
                 tab.set_source_revealed(true, &self.presentation, context);

@@ -69,7 +69,8 @@ impl StorageKind {
 }
 
 /// Multiplicity semantics governing how the app opens, switches, and lists roots of a storage type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StorageMultiplicity {
     /// Single canonical root per environment (excluded from folder pickers and recent lists).
     Singular,
@@ -80,7 +81,8 @@ pub enum StorageMultiplicity {
 }
 
 /// How deletion behaves for a storage backend.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DeleteCapability {
     /// Moves entries into the operating system trash.
     Trash,
@@ -89,7 +91,8 @@ pub enum DeleteCapability {
 }
 
 /// External change notification model supported by a storage backend.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum WatchCapability {
     /// Native OS filesystem watcher (`notify`).
     NativeFs,
@@ -102,7 +105,7 @@ pub enum WatchCapability {
 }
 
 /// Capability matrix describing UI and behavioral affordances for a [`DirectoryBackend`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StorageCapabilities {
     pub kind: StorageKind,
     pub multiplicity: StorageMultiplicity,

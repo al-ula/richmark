@@ -3,8 +3,10 @@
 use crate::RichmarkApp;
 #[cfg(target_os = "linux")]
 use crate::app::commands::WindowDecorationsMode;
-use crate::app::commands::{AppCommand, SidebarPanel, ThemeSelection};
+use crate::app::commands::{AppCommand, LaunchBehavior, SidebarPanel, ThemeSelection};
+use crate::app::presentation::{DocumentLayoutMode, PageSizePreset};
 use crate::chrome::open_move_entry_dialog;
+use crate::document_tab::StatusMetric;
 use crate::frontmatter::{FrontmatterCardView, FrontmatterDisplayMode};
 use crate::slash_commands::InsertCodeBlock;
 #[cfg(not(target_family = "wasm"))]
@@ -19,6 +21,7 @@ use gpui_rich::gpui::view::{
 };
 use gpui_rich::model::block::{ListKind, NumberStyle};
 use gpui_rich::model::command::{ExtensionCommand as _, RichCommand};
+use gpui_rich::model::style::{Edges, TextAlign};
 #[cfg(not(target_family = "wasm"))]
 use std::path::PathBuf;
 
@@ -202,6 +205,8 @@ pub(super) enum LauncherAction {
     SaveDocumentAs,
     #[cfg(target_family = "wasm")]
     ExportDocument,
+    #[cfg(target_family = "wasm")]
+    ClearWebStorage,
     SetReadOnly(bool),
     ReloadFromDisk(u64),
     CloseTab(u64),
@@ -215,14 +220,24 @@ pub(super) enum LauncherAction {
     SetAlwaysShowTabBar(bool),
     #[cfg(target_os = "linux")]
     SetWindowDecorations(WindowDecorationsMode),
+    SetStatusMetric(StatusMetric),
     CycleStatusMetric,
+    SetLayoutMode(DocumentLayoutMode),
+    SetPageSize(PageSizePreset),
+    SetMargins(Edges),
+    SetParagraphAlign(TextAlign),
+    SetLaunchBehavior(LaunchBehavior),
+    #[cfg(not(target_family = "wasm"))]
+    SetLaunchTargetsOverrideSession(bool),
     SetCollapsibleHeadings(bool),
     SetFrontmatterDisplay(FrontmatterDisplayMode),
     SetFrontmatterView(FrontmatterCardView),
     SetSoftBreaksVisible(bool),
     SetHardBreakMarkersVisible(bool),
     OpenSettings,
+    ResetSettings,
     OpenKeymap,
+    ResetKeymap,
     #[cfg(not(target_family = "wasm"))]
     OpenKeymapFile,
     SetThemeSelection(ThemeSelection),
@@ -241,6 +256,8 @@ pub(super) enum LauncherAction {
     InsertCodeBlock(Option<String>),
     SelectTab(usize),
     JumpToOffset(usize),
+    NavigateBack,
+    NavigateForward,
     #[cfg(not(target_family = "wasm"))]
     OpenRecentFile(PathBuf),
     #[cfg(not(target_family = "wasm"))]
@@ -248,6 +265,87 @@ pub(super) enum LauncherAction {
 }
 
 impl LauncherAction {
+    fn to_app_command(&self) -> Option<AppCommand> {
+        use LauncherAction as Action;
+
+        Some(match self {
+            Action::NewTab => AppCommand::NewTab,
+            Action::SaveDocument => AppCommand::SaveDocument,
+            Action::SaveDocumentAs => AppCommand::SaveDocumentAs,
+            #[cfg(target_family = "wasm")]
+            Action::ExportDocument => AppCommand::ExportDocument,
+            Action::SetReadOnly(value) => AppCommand::SetReadOnly(*value),
+            Action::ReloadFromDisk(tab_id) => AppCommand::ReloadFromDisk(*tab_id),
+            Action::CloseTab(tab_id) => AppCommand::CloseTab(*tab_id),
+            Action::RefreshDirectory => AppCommand::RefreshDirectory,
+            Action::CloseDirectory => AppCommand::CloseDirectory,
+            Action::SetSourceRevealed(revealed) => AppCommand::SetSourceRevealed(*revealed),
+            Action::SetSidebarOpen(open) => AppCommand::SetSidebarOpen(*open),
+            Action::SetFooterVisible(visible) => AppCommand::SetFooterVisible(*visible),
+            Action::SetAlwaysShowTabBar(visible) => AppCommand::SetAlwaysShowTabBar(*visible),
+            #[cfg(target_os = "linux")]
+            Action::SetWindowDecorations(mode) => AppCommand::SetWindowDecorations(*mode),
+            Action::SetStatusMetric(metric) => AppCommand::SetStatusMetric(*metric),
+            Action::CycleStatusMetric => AppCommand::CycleStatusMetric,
+            Action::SetLayoutMode(mode) => AppCommand::SetLayoutMode(*mode),
+            Action::SetPageSize(size) => AppCommand::SetPageSize(*size),
+            Action::SetMargins(edges) => AppCommand::SetMargins(*edges),
+            Action::SetParagraphAlign(align) => AppCommand::SetParagraphAlign(*align),
+            Action::SetLaunchBehavior(behavior) => AppCommand::SetLaunchBehavior(*behavior),
+            #[cfg(not(target_family = "wasm"))]
+            Action::SetLaunchTargetsOverrideSession(override_session) => {
+                AppCommand::SetLaunchTargetsOverrideSession(*override_session)
+            }
+            Action::SetCollapsibleHeadings(enabled) => AppCommand::SetCollapsibleHeadings(*enabled),
+            Action::SetFrontmatterDisplay(display) => AppCommand::SetFrontmatterDisplay(*display),
+            Action::SetFrontmatterView(card_view) => AppCommand::SetFrontmatterView(*card_view),
+            Action::SetSoftBreaksVisible(visible) => AppCommand::SetSoftBreaksVisible(*visible),
+            Action::SetHardBreakMarkersVisible(visible) => {
+                AppCommand::SetHardBreakMarkersVisible(*visible)
+            }
+            Action::ResetSettings => AppCommand::ResetSettings,
+            Action::ResetKeymap => AppCommand::ResetKeymap,
+            #[cfg(not(target_family = "wasm"))]
+            Action::OpenKeymapFile => AppCommand::OpenKeymapFile,
+            Action::SetThemeSelection(selection) => AppCommand::SetThemeSelection(*selection),
+            #[cfg(not(target_family = "wasm"))]
+            Action::OpenThemeDirectory => AppCommand::OpenThemeDirectory,
+            Action::Editor(command) => AppCommand::Editor(command.clone()),
+            Action::InsertTable { rows, columns } => AppCommand::Editor(RichCommand::InsertTable {
+                rows: *rows,
+                columns: *columns,
+                with_header: true,
+            }),
+            Action::InsertCodeBlock(language) => AppCommand::Editor(RichCommand::extension(
+                InsertCodeBlock::new(language.clone()),
+            )),
+            Action::SelectTab(index) => AppCommand::SelectTab(*index),
+            Action::JumpToOffset(offset) => AppCommand::JumpToOffset(*offset),
+            Action::NavigateBack => AppCommand::NavigateBack,
+            Action::NavigateForward => AppCommand::NavigateForward,
+            #[cfg(not(target_family = "wasm"))]
+            Action::OpenRecentFile(path) => AppCommand::OpenFilePath {
+                path: path.clone(),
+                preview: false,
+            },
+            #[cfg(not(target_family = "wasm"))]
+            Action::OpenRecentDirectory(path) => {
+                AppCommand::OpenDirectory(StorageLocation::Native { path: path.clone() })
+            }
+            Action::OpenSubcommand(_)
+            | Action::OpenFile
+            | Action::MoveActiveFile(_)
+            | Action::ShowSidebarPanel(_)
+            | Action::OpenSettings
+            | Action::OpenKeymap
+            | Action::ApplyTheme { .. } => return None,
+            #[cfg(target_family = "wasm")]
+            Action::ClearWebStorage => return None,
+            #[cfg(not(target_family = "wasm"))]
+            Action::OpenDirectory => return None,
+        })
+    }
+
     pub(super) fn allowed(&self, app: &RichmarkApp) -> bool {
         use crate::EditableSetting;
         use LauncherAction as Action;
@@ -277,29 +375,14 @@ impl LauncherAction {
                     && (policy.allows_user_command_id("richmark.open_file_path")
                         || policy.allows_user_command_id("richmark.open_directory"))
             }
-            Action::NewTab => policy.allows_user_command(&AppCommand::NewTab),
             Action::OpenFile => policy.allows_local_open(),
             #[cfg(not(target_family = "wasm"))]
             Action::OpenDirectory => policy.allows_open_folder(),
-            Action::SaveDocument => policy.allows_user_command(&AppCommand::SaveDocument),
-            Action::SaveDocumentAs => policy.allows_user_command(&AppCommand::SaveDocumentAs),
             #[cfg(target_family = "wasm")]
-            Action::ExportDocument => policy.allows_user_command(&AppCommand::ExportDocument),
-            Action::SetReadOnly(value) => {
-                policy.allows_user_command(&AppCommand::SetReadOnly(*value))
-            }
-            Action::ReloadFromDisk(tab_id) => {
-                policy.allows_user_command(&AppCommand::ReloadFromDisk(*tab_id))
-            }
-            Action::CloseTab(tab_id) => policy.allows_user_command(&AppCommand::CloseTab(*tab_id)),
-            Action::RefreshDirectory => policy.allows_user_command(&AppCommand::RefreshDirectory),
+            Action::ClearWebStorage => policy.allows_user_command(&AppCommand::ClearWebStorage),
             Action::MoveActiveFile(_) => {
                 policy.book.is_none_or(|actions| actions.move_entries)
                     && policy.allows_user_command_id("richmark.move_directory_entry")
-            }
-            Action::CloseDirectory => policy.allows_user_command(&AppCommand::CloseDirectory),
-            Action::SetSourceRevealed(revealed) => {
-                policy.allows_user_command(&AppCommand::SetSourceRevealed(*revealed))
             }
             Action::SetSidebarOpen(open) => {
                 policy.ui.sidebar.is_available()
@@ -308,65 +391,36 @@ impl LauncherAction {
             Action::ShowSidebarPanel(panel) => {
                 policy.ui.sidebar.allows_panel(*panel)
                     && policy.allows_user_command(&AppCommand::SetSidebarPanel(*panel))
-            }
-            Action::SetFooterVisible(visible) => {
-                policy.allows_user_command(&AppCommand::SetFooterVisible(*visible))
-            }
-            Action::SetAlwaysShowTabBar(visible) => {
-                policy.allows_user_command(&AppCommand::SetAlwaysShowTabBar(*visible))
-            }
-            #[cfg(target_os = "linux")]
-            Action::SetWindowDecorations(mode) => {
-                policy.allows_user_command(&AppCommand::SetWindowDecorations(*mode))
-            }
-            Action::CycleStatusMetric => policy.allows_user_command(&AppCommand::CycleStatusMetric),
-            Action::SetCollapsibleHeadings(enabled) => {
-                policy.allows_user_command(&AppCommand::SetCollapsibleHeadings(*enabled))
-            }
-            Action::SetFrontmatterDisplay(display) => {
-                policy.allows_user_command(&AppCommand::SetFrontmatterDisplay(*display))
-            }
-            Action::SetFrontmatterView(view) => {
-                policy.allows_user_command(&AppCommand::SetFrontmatterView(*view))
-            }
-            Action::SetSoftBreaksVisible(visible) => {
-                policy.allows_user_command(&AppCommand::SetSoftBreaksVisible(*visible))
-            }
-            Action::SetHardBreakMarkersVisible(visible) => {
-                policy.allows_user_command(&AppCommand::SetHardBreakMarkersVisible(*visible))
+                    && (app.sidebar_open()
+                        || policy.allows_user_command(&AppCommand::SetSidebarOpen(true)))
             }
             Action::OpenSettings => policy.allows_settings_dialog(),
             Action::OpenKeymap => policy.allows_keymap_dialog(),
-            #[cfg(not(target_family = "wasm"))]
-            Action::OpenKeymapFile => policy.allows_user_command(&AppCommand::OpenKeymapFile),
-            Action::SetThemeSelection(selection) => {
-                policy.allows_user_command(&AppCommand::SetThemeSelection(*selection))
-            }
-            Action::ApplyTheme { mode, name, .. } => {
-                policy.allows_user_command(&AppCommand::AssignTheme {
+            Action::ApplyTheme {
+                mode,
+                name,
+                switch_selection,
+            } => {
+                let can_assign = policy.allows_user_command(&AppCommand::AssignTheme {
                     mode: *mode,
                     name: name.clone(),
-                })
+                });
+                if !can_assign {
+                    return false;
+                }
+                if *switch_selection {
+                    let selection = match mode {
+                        ThemeMode::Light => ThemeSelection::Light,
+                        ThemeMode::Dark => ThemeSelection::Dark,
+                    };
+                    policy.allows_user_command(&AppCommand::SetThemeSelection(selection))
+                } else {
+                    true
+                }
             }
-            #[cfg(not(target_family = "wasm"))]
-            Action::OpenThemeDirectory => {
-                policy.allows_user_command(&AppCommand::OpenThemeDirectory)
-            }
-            Action::Editor(command) => policy.allows_user_command_id(command.command_id()),
-            Action::InsertTable { .. } => policy.allows_user_command_id("rich.table.insert"),
-            Action::InsertCodeBlock(_) => policy.allows_user_command_id(InsertCodeBlock::ID),
-            Action::SelectTab(index) => policy.allows_user_command(&AppCommand::SelectTab(*index)),
-            Action::JumpToOffset(offset) => {
-                policy.allows_user_command(&AppCommand::JumpToOffset(*offset))
-            }
-            #[cfg(not(target_family = "wasm"))]
-            Action::OpenRecentFile(_) => {
-                policy.book.is_none() && policy.allows_user_command_id("richmark.open_file_path")
-            }
-            #[cfg(not(target_family = "wasm"))]
-            Action::OpenRecentDirectory(_) => {
-                policy.book.is_none() && policy.allows_user_command_id("richmark.open_directory")
-            }
+            action => action
+                .to_app_command()
+                .is_some_and(|command| policy.allows_user_command(&command)),
         }
     }
 }
@@ -393,6 +447,12 @@ pub(super) fn execute_action(
             .map(|directory| directory.known_directories())
             .unwrap_or_default();
         open_move_entry_dialog(app.clone(), from, known_directories, window, context);
+        return;
+    }
+
+    #[cfg(target_family = "wasm")]
+    if let LauncherAction::ClearWebStorage = action {
+        crate::chrome::open_clear_web_storage_dialog(app.clone(), window, context);
         return;
     }
 
@@ -440,85 +500,9 @@ pub(super) fn execute_action(
             }
         }
         action => {
-            let command = match action {
-                LauncherAction::NewTab => AppCommand::NewTab,
-                LauncherAction::SaveDocument => AppCommand::SaveDocument,
-                LauncherAction::SaveDocumentAs => AppCommand::SaveDocumentAs,
-                #[cfg(target_family = "wasm")]
-                LauncherAction::ExportDocument => AppCommand::ExportDocument,
-                LauncherAction::SetReadOnly(read_only) => AppCommand::SetReadOnly(read_only),
-                LauncherAction::ReloadFromDisk(tab_id) => AppCommand::ReloadFromDisk(tab_id),
-                LauncherAction::CloseTab(tab_id) => AppCommand::CloseTab(tab_id),
-                LauncherAction::RefreshDirectory => AppCommand::RefreshDirectory,
-                LauncherAction::CloseDirectory => AppCommand::CloseDirectory,
-                LauncherAction::SetSourceRevealed(revealed) => {
-                    AppCommand::SetSourceRevealed(revealed)
-                }
-                LauncherAction::SetSidebarOpen(open) => AppCommand::SetSidebarOpen(open),
-                LauncherAction::SetFooterVisible(visible) => AppCommand::SetFooterVisible(visible),
-                LauncherAction::SetAlwaysShowTabBar(visible) => {
-                    AppCommand::SetAlwaysShowTabBar(visible)
-                }
-                #[cfg(target_os = "linux")]
-                LauncherAction::SetWindowDecorations(mode) => {
-                    AppCommand::SetWindowDecorations(mode)
-                }
-                LauncherAction::CycleStatusMetric => AppCommand::CycleStatusMetric,
-                LauncherAction::SetCollapsibleHeadings(enabled) => {
-                    AppCommand::SetCollapsibleHeadings(enabled)
-                }
-                LauncherAction::SetFrontmatterDisplay(display) => {
-                    AppCommand::SetFrontmatterDisplay(display)
-                }
-                LauncherAction::SetFrontmatterView(card_view) => {
-                    AppCommand::SetFrontmatterView(card_view)
-                }
-                LauncherAction::SetSoftBreaksVisible(visible) => {
-                    AppCommand::SetSoftBreaksVisible(visible)
-                }
-                LauncherAction::SetHardBreakMarkersVisible(visible) => {
-                    AppCommand::SetHardBreakMarkersVisible(visible)
-                }
-                #[cfg(not(target_family = "wasm"))]
-                LauncherAction::OpenKeymapFile => AppCommand::OpenKeymapFile,
-                LauncherAction::SetThemeSelection(selection) => {
-                    AppCommand::SetThemeSelection(selection)
-                }
-                #[cfg(not(target_family = "wasm"))]
-                LauncherAction::OpenThemeDirectory => AppCommand::OpenThemeDirectory,
-                LauncherAction::Editor(command) => AppCommand::Editor(command),
-                LauncherAction::InsertTable { rows, columns } => {
-                    AppCommand::Editor(RichCommand::InsertTable {
-                        rows,
-                        columns,
-                        with_header: true,
-                    })
-                }
-                LauncherAction::InsertCodeBlock(language) => {
-                    AppCommand::Editor(RichCommand::extension(InsertCodeBlock::new(language)))
-                }
-                LauncherAction::SelectTab(index) => AppCommand::SelectTab(index),
-                LauncherAction::JumpToOffset(offset) => AppCommand::JumpToOffset(offset),
-                #[cfg(not(target_family = "wasm"))]
-                LauncherAction::OpenRecentFile(path) => AppCommand::OpenFilePath {
-                    path,
-                    preview: false,
-                },
-                #[cfg(not(target_family = "wasm"))]
-                LauncherAction::OpenRecentDirectory(path) => {
-                    AppCommand::OpenDirectory(StorageLocation::Native { path })
-                }
-                LauncherAction::OpenSubcommand(_)
-                | LauncherAction::MoveActiveFile(_)
-                | LauncherAction::OpenFile
-                | LauncherAction::OpenSettings
-                | LauncherAction::OpenKeymap
-                | LauncherAction::ShowSidebarPanel(_)
-                | LauncherAction::ApplyTheme { .. } => return,
-                #[cfg(not(target_family = "wasm"))]
-                LauncherAction::OpenDirectory => return,
-            };
-            app.dispatch_user_command_in_window(command, window, app_context);
+            if let Some(command) = action.to_app_command() {
+                app.dispatch_user_command_in_window(command, window, app_context);
+            }
         }
     });
 }
